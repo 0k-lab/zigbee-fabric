@@ -19,6 +19,11 @@ cargo fetch --locked --manifest-path coordinator/Cargo.toml
 cargo test --offline --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml -- --nocapture
 ```
 
+For the [pilot AP compatibility check](../docs/evidence/upstream.md#pilot-ap-compatibility),
+also fetch the root dependencies with `cargo fetch --locked`, set the
+[mbedTLS paths](../tools/README.md#integration-tests) and run
+`sh tools/test-compat.sh`. It starts the pilot simulator as a separate process.
+
 To start an empty PAN on channel 20, use a fresh private directory.
 Stop with Ctrl-C. Repeat only the last command to restart.
 

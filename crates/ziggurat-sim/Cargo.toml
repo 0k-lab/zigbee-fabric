@@ -8,6 +8,9 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+loopback-test = ["ziggurat-phy-zloe/loopback-test"]
+
 [dependencies]
 parking_lot = "0.12.5"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }

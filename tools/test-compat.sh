@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run the two pinned stacks in separate processes with synthetic credentials.
+set -eu
+cd "$(dirname "$0")/.."
+export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+mkdir -p build
+out=$(mktemp -d "$PWD/build/compat.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+export ZLS2_PEER="$out/zls2-peer"
+sh firmware/esp32-slzb/tests/build-peer.sh "$ZLS2_PEER"
+metadata="$out/artifacts.json"
+cargo test --offline --locked -p ziggurat-sim --features loopback-test --test distributed --no-run --message-format=json > "$metadata"
+FABRIC_PILOT_PEER=$(python3 -c 'import json, sys
+print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "distributed"))' < "$metadata")
+export FABRIC_PILOT_PEER
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --bin fabric-coordinator \
+    tests::compat::pilot_ap_compatibility -- --ignored --exact --nocapture

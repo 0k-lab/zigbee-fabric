@@ -33,7 +33,7 @@ struct Pan {
 }
 
 impl Pan {
-    fn create(&self, dir: &Path, key: Key) -> Result<(), Error> {
+    fn create(&self, dir: &Path, key: Key, seq: u8) -> Result<(), Error> {
         let initial = vec![
             Row::DeviceType(NwkDeviceType::Coordinator),
             Row::Depth(0),
@@ -41,7 +41,7 @@ impl Pan {
             Row::ExtendedPanId(self.extended),
             Row::NwkAddress(Nwk(0)),
             Row::IeeeAddress(self.eui),
-            Row::NetworkKey { key, seq: 0 },
+            Row::NetworkKey { key, seq },
             Row::TcLinkKey(WELL_KNOWN_LINK_KEY),
             Row::TrustCenterAddress(self.eui),
             Row::Channel(self.channel),
@@ -228,7 +228,7 @@ async fn main() -> Result<(), Error> {
                 extended: Eui64(random_array::<TokioRuntime, 8>()),
                 channel: channel.parse()?,
             };
-            pan.create(Path::new(dir), Key(random_array::<TokioRuntime, 16>()))?;
+            pan.create(Path::new(dir), Key(random_array::<TokioRuntime, 16>()), 0)?;
             println!(
                 "Initialized test PAN {:?} on channel {}",
                 pan.id, pan.channel

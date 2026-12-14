@@ -168,6 +168,45 @@ with `--test-threads=1 --nocapture`. For the separate CLI check use
 binary and signal only the child started for the test. Local logs are
 `build/guard-ct-verified.log` and `build/guard-linux-record.md`.
 
+## Pilot AP compatibility
+
+**Simulated runtime behavior, 2026-12-15.** From the Fabric root on
+Darwin 27.2 arm64, Rust 1.100.1, Apple Clang 21 and mbedTLS 3.6.7,
+run `sh tools/test-compat.sh` with [both dependency caches and the
+C library](../../tools/README.md#integration-tests). The [coordinator](../../coordinator/src/tests/compat.rs)
+uses the unmodified public pin above. A [separate process](../../crates/ziggurat-sim/tests/distributed.rs)
+runs the pilot driver from Fabric `c3be4fb` with simulated radios. All
+addresses, keys and counters are synthetic. Traffic stays on loopback.
+
+- [ZigbeeStack::open_network](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/zdp.rs#L824)
+  opened both APs for 60 seconds. A sleepy child joined through the Linux
+  AP with a pinned coordinator. A router joined through a single-peer AP.
+  Both checked the transported key and sequence 255. The TC observed the
+  expected parents. A zero-duration broadcast closed both APs.
+- Both children exchanged tagged payloads with the coordinator before
+  and after a planned stop and disk reload. Only the coordinator restarted.
+  The test checks receipt at each end, unchanged child addresses and no
+  second join. Each child uses its own AP as first hop. The coordinator
+  chooses its own routes.
+- The second AP uses a host Rust transport. For both directions the
+  [SLZB host fixture](../../firmware/esp32-slzb/tests/zls2_peer.c) opened
+  and re-sealed captured datagrams byte for byte with the firmware C codec.
+  The test rejects repeated sender/counter pairs and a modified tag.
+
+Two fresh runs each delivered 8/8 payloads. The C codec verified 81 and
+75 packets. Local logs are `build/mixed-final-{1,2}.log`. The commands below
+also passed 46 coordinator and 383 root tests (`build/mixed-coordinator.log`,
+`build/mixed-root.log`). The mixed test runs separately. mDNS was excluded.
+
+**Timing limits.** A single poll missed the key. The sleepy actor now
+polls again while data is pending within the original two-second deadline.
+An accelerated AP run lost the router exchange after restart. An early
+downlink with default AP timing hit `RouteDiscoveryTimeout`. The final
+test uses normal timers on all nodes and waits one link-status period
+plus one second before the first exchange. Immediate delivery after
+joining remains open. This test excludes real RF, the ESP runtime,
+unique link key negotiation, pilot state import and Zigbee2MQTT.
+
 ## Reproduce
 
 Darwin 27.2 arm64, Rust 1.100.1, Git and the cached dependencies

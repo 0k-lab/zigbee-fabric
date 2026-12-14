@@ -26,6 +26,7 @@ Run from the repository root. These checks use simulated endpoints.
 | `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
 | `python3 -B tools/test_ap_registry.py` | AP registry checks on private temporary files | Python 3.11+ |
 | `python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer` | Pilot timing summaries | Python 3.11+ |
+| `sh tools/test-compat.sh` | [Public driver with pilot APs](../docs/evidence/upstream.md#pilot-ap-compatibility), restart and SLZB codec | Both Cargo lockfiles cached, Rust 1.98+, Python 3, C17 and mbedTLS |
 | `sh tools/test-host.sh` | C codec, native coordinator, provisioning CLI, Rust suite and client interoperability | Client check first, C17 compiler, Rust 1.98+, cached Cargo dependencies and mbedTLS |
 | `sh tools/build-linux.sh` | Cross-build the server, CLI and distributed test binary for Linux arm64 | cargo-zigbuild, Zig, aarch64-unknown-linux-musl target, cached Cargo dependencies, Python 3 |
 | `sh tools/test-linux.sh 64` | Three distributed simulations and [authenticated APs](multi-ap.cjs) in disposable containers | Client check, Linux build and Docker with arm64 support |

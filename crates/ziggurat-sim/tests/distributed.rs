@@ -125,12 +125,20 @@ async fn start_node(
 }
 
 async fn start_stack(phy: Arc<ZloePhy<SimRadio>>, config: NetworkConfig) -> Arc<Stack> {
+    start_with_tunables(phy, config, fast_tunables()).await
+}
+
+async fn start_with_tunables(
+    phy: Arc<ZloePhy<SimRadio>>,
+    config: NetworkConfig,
+    tunables: Tunables,
+) -> Arc<Stack> {
     phy.set_extended_pan_id(EXTENDED_PAN_ID);
     let stack = ZigbeeStack::new(
         phy,
         config,
         Application::default(),
-        fast_tunables(),
+        tunables,
         TokioSpawner::default(),
     );
     stack.start_network().await.unwrap();
@@ -353,9 +361,28 @@ async fn join_child(
     child_eui: Eui64,
     device_type: AssociationRequestDeviceType,
 ) -> Arc<Child> {
-    let router = device_type == AssociationRequestDeviceType::FullFunctionDevice;
     coordinator.permit_joins(30, false);
     sleep(Duration::from_millis(500)).await;
+    let child = associate(
+        satellite_a,
+        child_radio,
+        child_eui,
+        device_type,
+        fast_tunables(),
+    )
+    .await;
+    wait_for_join(coordinator, satellite_a.state.network_address, child_eui).await;
+    child
+}
+
+async fn associate(
+    satellite_a: &Stack,
+    child_radio: SimRadio,
+    child_eui: Eui64,
+    device_type: AssociationRequestDeviceType,
+    tunables: Tunables,
+) -> Arc<Child> {
+    let router = device_type == AssociationRequestDeviceType::FullFunctionDevice;
 
     child_radio
         .reconfigure(&RadioConfig {
@@ -428,23 +455,15 @@ async fn join_child(
         .await
         .unwrap();
 
-    wait_for_join(coordinator, satellite_a.state.network_address, child_eui).await;
-    // Both device classes poll for association. Only a sleepy child polls
-    // for the subsequent unicast Transport Key.
-    if !router {
-        poll_pending(
-            satellite_a,
-            &child_radio,
-            child_eui,
-            Ieee802154Address::Nwk(child_nwk),
-            3,
-            "tunneled key",
-        )
-        .await;
-    }
+    // A sleepy child may have to poll more than once before the key arrives.
     let key_raw = timeout(Duration::from_secs(2), async {
+        let polling = poll_while_pending(satellite_a, &child_radio, child_eui, child_nwk, 2);
+        tokio::pin!(polling);
         loop {
-            let raw = next_frame(&mut child_rx).await;
+            let raw = tokio::select! {
+                raw = next_frame(&mut child_rx) => raw,
+                () = &mut polling, if !router => unreachable!(),
+            };
             let frame = Ieee802154Frame::from_bytes_without_fcs(&raw.psdu).unwrap();
             if let Ieee802154Frame::Data(data) = frame
                 && let Ok(nwk) = EncryptedNwkFrame::from_bytes(data.payload)
@@ -502,9 +521,8 @@ async fn join_child(
             child_eui,
         ),
         Application::default(),
-        // A router child must advertise at the cadence the AP uses for
-        // aging. The default 15 s interval outlives the accelerated link.
-        fast_tunables(),
+        // Router children advertise at the cadence the AP uses for aging.
+        tunables,
         TokioSpawner::default(),
     );
     child.start_network().await.unwrap();
@@ -542,8 +560,7 @@ fn send_downlink(coordinator: &Stack, child: &Child, downlink: &[u8]) -> SendHan
     sent
 }
 
-async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, sequence: u8) {
-    let child_nwk = child.state.network_address;
+async fn send_uplink(satellite_a: &Stack, child: &Child, sequence: u8) -> Vec<u8> {
     let uplink = format!("satellite-uplink-{sequence}").into_bytes();
     let (sent, _) = child
         .send_aps_unicast(
@@ -563,6 +580,12 @@ async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, seque
         )
         .unwrap();
     sent.delivered().await.unwrap();
+    uplink
+}
+
+async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, sequence: u8) {
+    let child_nwk = child.state.network_address;
+    let uplink = send_uplink(satellite_a, child, sequence).await;
     wait_for_payload(coordinator, child_nwk, &uplink).await;
 
     if child.state.role == NwkDeviceType::Router {
@@ -595,23 +618,34 @@ async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, seque
 // A poll releases the oldest queued frame, which can be a late retry of
 // an earlier command. Keep polling while the parent advertises pending
 // data. The original payload deadline and duplicate filter still apply.
-async fn wait_for_sleepy_payload(parent: &Stack, child: &Child, mut sequence: u8, expected: &[u8]) {
+async fn poll_while_pending(
+    parent: &Stack,
+    radio: &SimRadio,
+    ieee: Eui64,
+    nwk: Nwk,
+    mut sequence: u8,
+) {
+    loop {
+        sleep(Duration::from_millis(50)).await;
+        if parent.radio.inner().frame_pending_for(ieee) {
+            sequence = sequence.wrapping_add(1);
+            let request = poll(
+                parent.state.network_address,
+                Ieee802154Address::Nwk(nwk),
+                sequence,
+            );
+            assert_eq!(
+                radio.transmit(request).await.unwrap(),
+                ziggurat_phy::TxResult::Acked
+            );
+        }
+    }
+}
+
+async fn wait_for_sleepy_payload(parent: &Stack, child: &Child, sequence: u8, expected: &[u8]) {
     tokio::select! {
         () = wait_for_payload(child, Nwk(0), expected) => {}
-        () = async {
-            loop {
-                sleep(Duration::from_millis(50)).await;
-                if parent.radio.inner().frame_pending_for(child.state.ieee_address) {
-                    sequence = sequence.wrapping_add(1);
-                    let source = Ieee802154Address::Nwk(child.state.network_address);
-                    let request = poll(parent.state.network_address, source, sequence);
-                    assert_eq!(
-                        child.radio.transmit(request).await.unwrap(),
-                        ziggurat_phy::TxResult::Acked
-                    );
-                }
-            }
-        } => unreachable!(),
+        () = poll_while_pending(parent, &child.radio, child.state.ieee_address, child.state.network_address, sequence) => unreachable!(),
     }
 }
 
@@ -1485,4 +1519,98 @@ async fn managed_two_zones_join_and_exchange() {
         let _guard = lock_after_shutdown(&entry.unwrap().path()).await;
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+// The coordinator test launches this binary separately so neither process
+// links a second Zigbee stack. Only synthetic peers on localhost are used.
+#[cfg(feature = "loopback-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launched by tools/test-compat.sh"]
+async fn pilot_ap_peer() {
+    use AssociationRequestDeviceType::{FullFunctionDevice, ReducedFunctionDevice};
+    let port = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
+    let medium = SimMedium::default();
+    let mut aps = Vec::new();
+    for (id, local, remote, key, sender, kind) in [
+        (2u8, "HUB", "HOST", 2, (1 << 63) | 1, ReducedFunctionDevice),
+        (3, "ESP", "PROXY", 0x42, 1 << 63, FullFunctionDevice),
+    ] {
+        let config = keyed_config(Path::new(local), sender, port(local), port(remote), key);
+        let radio = medium.radio();
+        let child_radio = medium.radio();
+        medium.connect(&radio, &child_radio);
+        let nwk = Nwk(id.into());
+        let eui = Eui64([id; 8]);
+        let phy = if id == 2 {
+            let tc = ziggurat_phy_zloe::Zls2Peer {
+                addr: config.static_peers[0],
+                eui64: Eui64([1; 8]),
+                nwk: Nwk(0),
+                state: config.psk_state.unwrap(),
+            };
+            ZloePhy::loopback_router(radio, config.port, tc, eui, nwk)
+                .await
+                .unwrap()
+        } else {
+            ZloePhy::new(radio, config).await.unwrap()
+        };
+        let ap = start_with_tunables(
+            Arc::new(phy),
+            network_config(NwkDeviceType::Router, nwk, eui),
+            Tunables::default(),
+        )
+        .await;
+        assert!(ap.state.core.lock().permitting_joins_until.is_none());
+        aps.push((ap, child_radio, kind));
+    }
+    fs::write("listening", []).unwrap();
+    let mut zones = Vec::new();
+    for (index, (ap, radio, kind)) in aps.into_iter().enumerate() {
+        timeout(Duration::from_secs(4), async {
+            while ap.state.core.lock().permitting_joins_until.is_none() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("missing coordinator permit-join broadcast");
+        let child = associate(
+            &ap,
+            radio,
+            Eui64([0xa0 + index as u8; 8]),
+            kind,
+            Tunables::default(),
+        )
+        .await;
+        zones.push((ap, child));
+    }
+    // Let the default router link status period elapse before routing.
+    sleep(Tunables::default().link_status_period() + Duration::from_secs(1)).await;
+    for round in [0, 1] {
+        if round == 1 {
+            fs::write("ready", []).unwrap();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            assert_eq!(line, "resume\n");
+            for (ap, _) in &zones {
+                assert!(
+                    ap.state.core.lock().permitting_joins_until.is_none(),
+                    "AP still permits joins"
+                );
+            }
+        }
+        for (i, (ap, child)) in zones.iter().enumerate() {
+            let tag = 10 + 2 * round + i as u8;
+            send_uplink(ap, child, tag).await;
+            let reply = format!("downlink-{tag}");
+            if child.state.role == NwkDeviceType::Router {
+                wait_for_payload(child, Nwk(0), reply.as_bytes()).await;
+            } else {
+                wait_for_sleepy_payload(ap, child, tag, reply.as_bytes()).await;
+            }
+            eprintln!(
+                "pilot child via {:?} received {reply}",
+                ap.state.network_address
+            );
+        }
+    }
 }

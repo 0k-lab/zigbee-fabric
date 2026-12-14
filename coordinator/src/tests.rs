@@ -1,6 +1,7 @@
 //! Fabric transport with an unmodified zigpy/ziggurat stack, synthetic state only.
 //! Provisioning and endpoint adapted from zigpy/ziggurat's simulator at 86662bd.
 //! Modified for Zigbee Fabric by kricha in 2026 (Apache-2.0).
+mod compat;
 #[allow(dead_code)]
 #[path = "../../crates/ziggurat-sim/src/lib.rs"]
 mod medium;
@@ -65,7 +66,7 @@ pub(crate) fn create_pan(dir: &Path) {
         extended: CREDENTIALS.extended_pan_id,
         channel: CHANNEL,
     };
-    pan.create(dir, CREDENTIALS.network_key).unwrap();
+    pan.create(dir, CREDENTIALS.network_key, 0).unwrap();
 }
 
 #[test]
@@ -208,6 +209,10 @@ async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
 
 #[test]
 fn fabric_on_public_ziggurat() {
+    run_trial(45, trial);
+}
+
+fn run_trial(seconds: u64, trial: impl AsyncFnOnce(&Fixture)) {
     // Tokio drains blocking ZLS2 writes when the runtime drops. Keep the
     // fixture alive until then, even if a simulated peer is still sending.
     let fixture = Fixture::new();
@@ -217,7 +222,7 @@ fn fabric_on_public_ziggurat() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        timeout(Duration::from_secs(45), trial(&fixture))
+        timeout(Duration::from_secs(seconds), trial(&fixture))
             .await
             .unwrap();
     });

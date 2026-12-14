@@ -13,11 +13,20 @@ int main(int argc, char **argv)
     uint8_t plain[SECURE_ZLOE_MAX_DATAGRAM];
     uint64_t sender, counter;
     size_t size;
-    if (argc == 1) {
+    const bool verify = argc == 2 && strcmp(argv[1], "--verify") == 0;
+    if (argc == 1 || verify) {
         size_t n = fread(wire, 1, sizeof(wire), stdin);
         if (getchar() != EOF || !secure_zloe_open(key, wire, n, plain, sizeof(plain),
-                                                  &size, &sender, &counter) || sender != 1) {
+                                                  &size, &sender, &counter) ||
+            (sender != 1 && !(verify && sender == (UINT64_C(1) << 63)))) {
             return 1;
+        }
+        if (verify) {
+            uint8_t copy[sizeof(wire)];
+            if (!secure_zloe_seal(key, sender, counter, plain, size, copy, sizeof(copy)) ||
+                memcmp(copy, wire, n) != 0) {
+                return 1;
+            }
         }
         return fwrite(plain, 1, size, stdout) != size;
     }

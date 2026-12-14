@@ -709,6 +709,27 @@ impl<P: RadioPhy> ZloePhy<P> {
         .await
     }
 
+    /// Exercise the Linux AP pin and session state with a loopback simulator.
+    #[cfg(not(public_phy))]
+    #[cfg(feature = "loopback-test")]
+    pub async fn loopback_router(
+        inner: P,
+        port: u16,
+        coordinator: Zls2Peer,
+        router_eui: Eui64,
+        router_nwk: Nwk,
+    ) -> std::io::Result<Self> {
+        if port == 0 || coordinator.addr.ip() != Ipv4Addr::LOCALHOST {
+            return Err(std::io::Error::other("expected a loopback test peer"));
+        }
+        Self::build(
+            inner,
+            Self::router_config(port),
+            Some(Enrollment::Coordinator(coordinator, router_eui, router_nwk)),
+        )
+        .await
+    }
+
     fn router_config(port: u16) -> ZloeConfig {
         ZloeConfig {
             port,
@@ -780,6 +801,9 @@ impl<P: RadioPhy> ZloePhy<P> {
             ..Shared::default()
         }));
 
+        let loopback = cfg!(public_phy)
+            || matches!(&managed, Some(Enrollment::Coordinator(p, ..)) if p.addr.ip().is_loopback())
+            || matches!(config.static_peers.as_slice(), [p] if config.psk_state.is_some() && p.ip().is_loopback());
         let ethernet_only = matches!(managed, Some(Enrollment::AccessPoints(_)));
         let mut router = None;
         let session = if let Some(enrollment) = managed {
@@ -834,7 +858,7 @@ impl<P: RadioPhy> ZloePhy<P> {
         } else {
             let local_net = config.interface.as_deref().map(local_net).transpose()?;
             let (udp, dual_stack) =
-                bind_socket(config.port, config.ipv4_only || session.is_some())?;
+                bind_socket(config.port, config.ipv4_only || session.is_some(), loopback)?;
             let socket = Arc::new(LinkSocket {
                 endpoint: Arc::new(udp),
                 session,
@@ -1424,9 +1448,9 @@ fn update_identity(shared: &mut Shared) -> Option<Identity> {
 
 /// One dual-stack IPv6 socket (IPv4 arrives v4-mapped); IPv4-only when the host has no
 /// IPv6.
-fn bind_socket(port: u16, ipv4_only: bool) -> std::io::Result<(UdpSocket, bool)> {
+fn bind_socket(port: u16, ipv4_only: bool, loopback: bool) -> std::io::Result<(UdpSocket, bool)> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let v6 = if ipv4_only || cfg!(public_phy) {
+    let v6 = if ipv4_only || loopback {
         Err(std::io::Error::other("IPv4 only requested"))
     } else {
         Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
@@ -1440,11 +1464,11 @@ fn bind_socket(port: u16, ipv4_only: bool) -> std::io::Result<(UdpSocket, bool)>
         Err(e) => {
             tracing::warn!("ZLOE: no IPv6 socket ({e}), using IPv4 only");
             let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-            // Keep the experimental coordinator isolated until recovery is proven.
-            #[cfg(public_phy)]
-            let bind = Ipv4Addr::LOCALHOST;
-            #[cfg(not(public_phy))]
-            let bind = Ipv4Addr::UNSPECIFIED;
+            let bind = if loopback {
+                Ipv4Addr::LOCALHOST
+            } else {
+                Ipv4Addr::UNSPECIFIED
+            };
             s.bind(&SocketAddr::from((bind, port)).into())?;
             (s, false)
         }
