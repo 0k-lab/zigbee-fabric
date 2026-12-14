@@ -15,7 +15,7 @@ from the repository root.
 | Client requests | [binary protocol](ziggurat-protocol/src/) | [WebSocket server](ziggurat-server/src/), [Zigbee2MQTT adapter](../integrations/zigbee2mqtt/ziggurat.cjs) |
 | Joins, routing and sleepy devices | [Zigbee state machines](ziggurat-zigbee/src/) | [async driver](ziggurat-driver/src/zigbee_stack/), [runtime](ziggurat-runtime/src/) |
 | Radio frames and hardware | [PHY interface](ziggurat-phy/src/) | [802.15.4 codec](ziggurat-ieee-802154/src/), [Spinel backend](ziggurat-phy-spinel/src/), [Spinel client](ziggurat-spinel/src/) |
-| Simulations and diagnostics | [software radio](ziggurat-sim/) | [standalone utilities](ziggurat-tools/src/bin/) |
+| Simulations and diagnostics | [software radio](ziggurat-sim/) | [distributed tests](ziggurat-sim/tests/distributed.rs) |
 
 The [ESP build](../firmware/esp32-slzb/build.sh) uses the
 [embedded static library](ziggurat-ot/). That crate, the
