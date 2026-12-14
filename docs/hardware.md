@@ -28,13 +28,13 @@ remote AP and the sleepy switch remained paired.
 | [AP USB update](evidence/update.md#usb-installation) | The owner-key build booted from OTA0 and committed a snapshot. The signed [Ethernet update](evidence/update.md#physical-ethernet-update) booted from OTA1. |
 | [Guest cutover](evidence/handover.md#physical-handover) | Five state reads succeeded through the same AP with the hub tunnel stopped. |
 | [Second AP](evidence/hub-ap.md#first-device-seen-through-slot-2) | A sixth device joined or rejoined through the hub. The next survey showed an active route via the hub while the plug and dimmer still routed through the SLZB. |
+| [Overlapping coverage](evidence/stability.md) | The plugs and dimmer recovered after initial failures when either path was interrupted. With both paths up, 60 parallel state reads succeeded in 20 rounds. |
 
 ## Using the available hardware
 
 The [second AP](evidence/hub-ap.md#live-ap) uses a distinct working
-address. Both APs saw the plug. The coordinator's active routes still
-used the SLZB for the four devices queried. Neighbor visibility does
-not prove association, handover or radio isolation.
+address. Both APs saw the Zbeacon plug at LQI 255 even as the active
+route used the hub. Neighbor visibility alone cannot identify the path.
 
 An optional [CC2531](https://www.ti.com/product/CC2531) USB dongle can
 help diagnose radio traffic with compatible firmware. TI lists it under

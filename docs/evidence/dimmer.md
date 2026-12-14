@@ -1,0 +1,75 @@
+# Reporting and client shutdown
+
+2026-12-14, base `47e237d` plus the adapter and converter changes.
+
+## Physical devices
+
+On the [two-AP pilot](stability.md), the YSRSAI ZB-DL01 acknowledged
+delivery but never sent the expected Configure Reporting Response.
+With Default Responses enabled, endpoint 1 on profile 0x0104 returned
+`06 82` and `08 82` in Default Responses (command 0x0b) to Configure
+Reporting and Read Reporting Configuration on both OnOff and Level.
+Status 0x82 means unsupported general command. Attribute 0 reads returned
+`00 00 00 10 00` and `00 00 00 20 fe` respectively. A separate read on
+profile 0xc05e timed out.
+
+The [staged converter](../../integrations/zigbee2mqtt/stage.cjs) handles
+only this manufacturer, model, endpoint and these two attributes under
+the restricted policies. It requires the matching negative response and
+a successful, in-range read. It records no reporting agreement. Timeouts
+and other failures propagate. At 15:42:33 UTC automatic setup logged
+`reporting unsupported (0x82), verified by read` twice and succeeded.
+A second MQTT configure request at 15:42:42 returned OK in 950 ms.
+Use explicit reads for verification. Unsolicited reports remain unproven.
+
+## Reading a timeout
+
+[YSRSAI ZB-DL01](https://unpkg.com/zigbee-herdsman-converters@26.125.0/dist/devices/ysrsai.js)
+uses `tuyaLight` with reporting enabled. In
+[herdsman 11.2.0](https://unpkg.com/zigbee-herdsman@11.2.0/dist/zspec/zcl/definition/foundation.js),
+`configReport` (0x06) requires `configReportRsp` (0x07) even with
+`disableDefaultResponse` set. Both sources inspected 2026-12-14.
+
+An old `Ziggurat reply timeout` alone cannot establish delivery. On the
+next timeout, check the [adapter](../../integrations/zigbee2mqtt/ziggurat.cjs)
+fields together.
+
+- `delivery=pending` means the send transaction was incomplete at timeout.
+  `confirmed` means the server replied and both send confirmations arrived.
+  The device may still have failed to configure reporting.
+- Compare `expected` with `observed`, the last header from that source
+  address and cluster during the wait. An unrelated report can replace it.
+  `none` means no such header reached the matcher. A mismatched sequence,
+  reversed direction or successful Default Response cannot complete the
+  request. No payload or automatic retry was added.
+
+## Metering and shutdown
+
+The [TS011F_plug_1_1 converter](https://unpkg.com/zigbee-herdsman-converters@26.125.0/dist/devices/tuya.js)
+and [reporting defaults](https://unpkg.com/zigbee-herdsman-converters@26.125.0/dist/lib/reporting.js)
+were inspected 2026-12-14. For Zbeacon TS011F endpoint 1 the pilot allows
+electrical and metering binds to coordinator endpoint 1, delivered energy,
+RMS voltage and RMS current reporting and four voltage and power scale
+reads. The converter skips active power reporting for Zbeacon.
+After earlier policy refusals, the physical Zbeacon returned MQTT
+configuration success at 15:38:01 UTC. Its database showed all three
+reporting records. This does not establish measurement accuracy.
+
+Previously, normal stop terminated the socket without a Close frame,
+consistent with the server warning about a missing closing handshake.
+The test peer received Close 1000 after admission closed. A silent peer
+has one second to close before forced termination.
+
+## Reproduction
+
+Darwin arm64, Node 24.13.0, Zigbee2MQTT 2.14.3, ws 8.22.0.
+From the repository root with a prepared npm cache run
+
+```sh
+sh tools/test-client.sh >build/stability-client.log 2>&1
+```
+
+34 client and 5 frontend tests passed. The [adapter tests](../../integrations/zigbee2mqtt/tests/adapter.test.cjs)
+use synthetic replies and a simulated device registry. For the physical
+run the operator retained private probe scripts and checked the endpoint,
+transaction number, command, attribute, type and status before logging success.

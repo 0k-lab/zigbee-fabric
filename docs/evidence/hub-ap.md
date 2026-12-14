@@ -166,9 +166,9 @@ This establishes simultaneous routes, without attributing every frame
 to one radio.
 
 Isolated zones, sleepy device delivery through the hub, on-air ACK timing
-and automatic hub restart remain unverified. For a supervised stop,
-create `stop` in the AP state directory and verify `AP_IDLE`. Never
-relaunch the retired coordinator or replay a kit.
+and full hub reboot remain unverified. Use the [enrolled supervisor](hub-restart.md)
+for planned shutdowns. A foreign stop invalidates restart permission.
+Never relaunch the retired coordinator or replay a kit.
 
 Host checks with the C peer from [test-host.sh](../../tools/test-host.sh),
 `ZLS2_PEER` set to its absolute path and the offline cache:

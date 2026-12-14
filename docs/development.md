@@ -38,12 +38,13 @@ Keep failed traces and report the exact revision and workload.
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
-| ZB-DL01 | [OnOff reporting setup](evidence/delivery.md#mixed-hardware-update) and one [post-maintenance neighbor query](evidence/update.md#ethernet-return) timed out. Compare a fresh state read with the next table query before diagnosing loss. |
+| ZB-DL01 | [Reporting configuration](evidence/dimmer.md) returned unsupported command for OnOff and Level. Verify state by reading. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
 | AP maintenance | [Signed OTA](evidence/update.md#physical-ethernet-update) booted OTA1. Lost HTTP replies require independent verification. No automatic rollback. |
-| Hub reuse | [Slot 2](evidence/hub-ap.md#first-device-seen-through-slot-2) served a router join or rejoin and appeared as the next hop. Startup is supervised and manual. Verify local ACKs, addressing and recovery on air. |
+| Hub reuse | [Slot 2 startup](evidence/hub-restart.md) is enabled after verified clean stops only. Verify full boot and local ACK timing without disrupting production. |
+| Failover | [Both paths recovered](evidence/stability.md) with radio overlap. Initial requests failed. Measure convergence under sustained traffic and test isolated zones. |
 
 ## Pilot safety
 

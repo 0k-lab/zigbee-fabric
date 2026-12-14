@@ -10,9 +10,10 @@ Zigbee2MQTT ── Linux coordinator ── Ethernet ┬── AP 1  )))  Switch
 ```
 
 **Experimental.** A Linux coordinator exchanged traffic with two physical
-APs, an SLZB-06Mg24U and SMHUB Essential Slot 2. A plug and a wall switch
-worked through the SLZB. Two isolated radio zones still need a physical
-test. Keep existing networks separate.
+APs, an SLZB-06Mg24U and SMHUB Essential Slot 2. With overlapping radio
+coverage, devices recovered through either AP after initial read failures.
+Two isolated radio zones still need a physical test. Keep existing
+networks separate.
 [Hardware results and limits](docs/hardware.md)
 
 ## Try it without hardware
