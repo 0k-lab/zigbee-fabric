@@ -7,7 +7,7 @@
 | Check a board or build its firmware | [Hardware and physical tests](hardware.md) · [Firmware](../firmware/README.md) |
 | Connect Zigbee2MQTT | [Adapter and observer](../integrations/zigbee2mqtt/README.md) |
 | Check the evidence | [Test records](evidence/README.md) · [Reproduction](evidence/monorepo.md) |
-| Work on the code | [Contributing](CONTRIBUTING.md) · [Rust source map](../crates/README.md) · [Open work](development.md) |
+| Work on the code | [Contributing](CONTRIBUTING.md) · [Rust source map](../crates/README.md) · [Roadmap](development.md#roadmap) |
 | Report a security issue | [Private reporting](SECURITY.md) |
 
 [Licenses and credits](licenses.md) · [Original research brief](research/RESEARCH_SPEC.md)

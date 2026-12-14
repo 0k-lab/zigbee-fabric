@@ -4,11 +4,43 @@ Updated 2026-12-14. The [Linux coordinator](adr/0009-coordinator-placement.md)
 is the active design. The [hardware pilot](hardware.md) runs on a Linux guest
 with two Ethernet APs. Keep production and lab identities separate.
 
+## Roadmap
+
+| When | Work and acceptance criteria |
+| --- | --- |
+| Now | [Automatic network key rotation](evidence/rotation.md). Monitor NWK and APS independently. Prove restart safety, delivery to sleepy devices and recovery from a missed update before enabling scheduled changes. |
+| In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
+| With approval | Prove isolated delivery and [power recovery](#next-test) one component at a time. |
+| Next | Add secure AP discovery and enrollment. Test duplicate identities, expired setup codes, interrupted setup and replacement while other APs carry traffic. |
+| Integration | Verify [MQTT discovery](../integrations/systemd/README.md) with a separate Home Assistant instance and restricted credentials. Check stable entity IDs, commands, physical reports, availability and restart. |
+| Maintenance | Allow brief downtime. Update one component at a time, check state compatibility, preserve PAN and counters and verify delivery without pairing again. Defer unattended, seamless updates. |
+| After the first public build | [Benchmark](evidence/load.md#guest-resource-limits) the coordinator alone on native amd64 at 0.5, 1 and 2 CPU, with a separate traffic generator. |
+| After the flows pass | Migrate one noncritical room first. Verify automations, coverage and recovery before moving further. Keep an explicit way back for each device. |
+
+## Fabric panel scenarios
+
+Proposed local workflows. Keep device controls in Zigbee2MQTT or Home
+Assistant. Start with a read-only view of the network.
+
+| Question | What the operator should see or do |
+| --- | --- |
+| Is the network healthy? | See coordinator, APs and affected rooms. Separate unavailable, stale and unknown data. Open the timeline for an outage. |
+| Which AP served my sensor? | Follow a dated report through its observed parent and reporting AP. Show the last command route separately. Compare delivery gaps and parent changes over 24 hours. Never infer a path from LQI alone. |
+| How do I add a room? | Discover a compatible AP on the LAN via mDNS or enter its IP. Verify possession with a one-time code or QR before issuing credentials over an authenticated channel. Name the AP and confirm bidirectional traffic. Discovery alone grants no access. |
+| What if an AP disappears? | Show affected devices and alternate paths. Separate temporary loss from retirement. Revoke the lost peer, flag PAN key exposure and verify a replacement with fresh credentials. |
+| Is maintenance safe? | Show version compatibility, [counter limits](operations.md#coordinator-counters), key update progress and backup age. Explain blocked recovery if freshness cannot be proven. Never display secrets. |
+
 ## Next test
 
-Verify a device using [Slot 2](evidence/hub-ap.md#live-ap) as its only radio path and check the guest after a
-full host restart under separate approval. Repeat the [constrained load test](evidence/load.md#guest-resource-limits)
-on native amd64. Separate the simulator's CPU budget from the coordinator's.
+Verify a device using [Slot 2](evidence/hub-ap.md#live-ap) as its only
+radio path. For a separate power test, first verify the installed build
+and recovery procedure. With approval, cut PoE only to the SLZB. Record
+its last traffic, downtime, reconnect, first device report and command
+readback through that AP. Check unchanged PAN and identities, forward
+counters and no re-pairing. Track the unaffected zone throughout.
+Test a guest restart separately. A shared host outage needs separate
+approval. Keep the production hub powered.
+
 The [delivery tests](evidence/delivery.md) cover cross-zone traffic,
 sleepy polls, Ethernet faults and the v2 coordinator snapshot.
 
@@ -35,6 +67,7 @@ Keep failed traces and report the exact revision and workload.
 | --- | --- |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
+| Key rotation | [APS commands and sequence 255](evidence/rotation.md) passed separate software tests. Durable staging, activation and recovery across the PAN remain open. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
