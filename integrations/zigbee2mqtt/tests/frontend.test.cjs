@@ -20,6 +20,11 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         lab.inventory=Buffer.from([1,17,17,...Array(8).fill(1)]);
     }
     const broker=require("aedes")();const server=net.createServer(broker.handle);
+    const discovery=[];
+    broker.on("publish",(packet,client)=>{
+        if (client && packet.topic.startsWith("slot2_ha/") && packet.topic.endsWith("/config") && packet.payload.length)
+            discovery.push({topic:packet.topic,retained:packet.retain,record:JSON.parse(packet.payload)});
+    });
     const tmp=net.createServer();
     let child,good,bad;
     t.after(async()=>{
@@ -46,6 +51,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         advanced:{channel:25,network_key:Array(16).fill(0),last_seen:"ISO_8601",log_output:["console"]},
     };
     cfg.mqtt.server="mqtt://127.0.0.1:"+server.address().port;
+    if(lab.color) cfg.homeassistant={enabled:true,discovery_topic:"slot2_ha",status_topic:"slot2_ha/status"};
     cfg.mqtt.password="fake";
     Object.assign(cfg.frontend,{host:"127.0.0.1",port,ssl_key:key,ssl_cert:cert,auth_token:"test"});
     cfg.serial.port=lab.url;
@@ -107,6 +113,10 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
     const stateKey=rocker?"state_right":"state";
     if (lab.color) {
         await wait("bridge/logging",x=>x.message.includes("Successfully configured"));
+        const light=()=>discovery.find(x=>x.topic.startsWith("slot2_ha/light/") &&
+            x.record.command_topic==="slot2/"+plug+"/set" && x.record.state_topic==="slot2/"+plug);
+        for(let i=0;!light() && i<100;i++) await new Promise(resolve=>setTimeout(resolve,25));
+        assert.equal(light()?.retained,true,JSON.stringify(discovery.map(x=>[x.topic,x.record.command_topic])));
         for (const id of [6,8,0x300]) assert(lab.history.includes("zcl-"+id+"-0-6"));
         assert(lab.history.filter(x=>String(x).endsWith("-33")).length>=3);
         const send=(topic,payload)=>good.send(JSON.stringify({topic,payload}));

@@ -3,7 +3,7 @@
 | I want to… | Start here |
 | --- | --- |
 | Understand one network across multiple APs | [Architecture](adr/0009-coordinator-placement.md) · [Decisions](adr/README.md) |
-| Build and run a private test network | [Build and test](../tools/README.md) · [Provision APs](operations.md) |
+| Build and run a private test network | [Build and test](../tools/README.md) · [Fresh Debian guest](../integrations/systemd/README.md) · [Provision APs](operations.md) |
 | Check a board or build its firmware | [Hardware and physical tests](hardware.md) · [Firmware](../firmware/README.md) |
 | Connect Zigbee2MQTT | [Adapter and observer](../integrations/zigbee2mqtt/README.md) |
 | Check the evidence | [Test records](evidence/README.md) · [Reproduction](evidence/monorepo.md) |

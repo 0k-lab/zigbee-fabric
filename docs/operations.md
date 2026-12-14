@@ -48,6 +48,29 @@ v1
    key or erase the removed device. Treat a lost AP as a separate Zigbee
    security incident.
 
+## AP registry
+
+Run as the fabric owner. Use one writer and provision first. `list` shows
+every issued identity. A reserved address stays reserved after revocation.
+Use the revision printed by the latest list for each change.
+
+```sh
+python3 tools/ap-registry.py --fabric "$dir" list
+python3 tools/ap-registry.py --fabric "$dir" enroll "$id" 127.0.0.1:20001 --revision "$revision"
+python3 tools/ap-registry.py --fabric "$dir" check
+# After server reload, with a trusted staged Zigbee2MQTT client
+python3 tools/ap-registry.py --fabric "$dir" check --client build/zigbee2mqtt --port 9999
+# To remove this AP, list again and supply the new revision
+python3 tools/ap-registry.py --fabric "$dir" revoke "$id" --revision "$revision"
+```
+
+The tool replaces only `aps.txt`. It validates the proposed set against
+issuance, session and checkpoint files. Retry during a checkpoint change.
+Persistent mismatches require investigation. The optional live check uses
+the existing adapter to compare AP EUIs and NWKs over loopback (0x7d).
+It cannot establish endpoint reachability, radio coverage or full disk
+freshness. Run offline tests with `python3 -B tools/test_ap_registry.py`.
+
 ## Restart and upgrade
 
 For a fresh Linux guest, [install the boot services](../integrations/systemd/README.md).

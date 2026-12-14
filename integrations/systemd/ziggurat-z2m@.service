@@ -11,9 +11,10 @@ Group=zigbee2mqtt
 UMask=0077
 WorkingDirectory=/opt/zigbee-fabric/build/zigbee2mqtt
 Environment=NODE_ENV=production ZIGBEE2MQTT_DATA=/var/lib/zigbee2mqtt
-Environment=ZIGGURAT_EXPECTED_IEEE=0x%i ZIGGURAT_LIGHTING=1
+Environment=PATH=/opt/zigbee-fabric/bin:/usr/bin:/bin
+Environment=ZIGGURAT_EXPECTED_IEEE=0x%i ZIGGURAT_LIGHTING=1 ZIGGURAT_TEST_WRITES=0
 ExecStartPre=/usr/bin/test -s /var/lib/zigbee2mqtt/configuration.yaml
-ExecStart=/usr/bin/node --max-old-space-size=256 node_modules/zigbee2mqtt/index.js
+ExecStart=/opt/zigbee-fabric/bin/node --max-old-space-size=256 node_modules/zigbee2mqtt/index.js
 Restart=always
 RestartSec=15
 NoNewPrivileges=true

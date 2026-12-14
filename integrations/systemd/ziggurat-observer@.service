@@ -1,0 +1,21 @@
+[Unit]
+Description=Read-only Zigbee Fabric observer %i
+Wants=ziggurat@%i.service
+After=ziggurat@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+User=ziggurat-observer
+Group=ziggurat-observer
+UMask=0077
+WorkingDirectory=/var/lib/ziggurat-observer
+Environment=ZIGGURAT_EXPECTED_IEEE=0x%i
+ExecStart=/opt/zigbee-fabric/bin/node --max-old-space-size=128 /opt/zigbee-fabric/build/zigbee2mqtt/watch.cjs
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
