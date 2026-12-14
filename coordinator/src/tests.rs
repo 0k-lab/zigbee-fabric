@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 #[path = "../../crates/ziggurat-sim/src/lib.rs"]
 mod medium;
-use super::{Coordinator, Host, Pan, Store, ZloePhy, Zls2Peer, application, config};
+use super::{Coordinator, Host, Pan, Storage, Store, ZloePhy, Zls2Peer, application, config};
 use medium::{SimMedium, SimRadio};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -54,7 +54,11 @@ impl Drop for Fixture {
 type Node<P> = Arc<Ziggurat<P, TokioRuntime, MemoryNvram>>;
 const TC: Eui64 = Eui64([1; 8]);
 
-fn create_pan(dir: &Path) {
+pub(crate) fn simulated_peer(source: &[u8]) -> bool {
+    [2, 3, 0xa0, 0xa1].iter().any(|&id| source == [id; 8])
+}
+
+pub(crate) fn create_pan(dir: &Path) {
     let pan = Pan {
         eui: TC,
         id: CREDENTIALS.pan_id,
@@ -301,7 +305,7 @@ async fn trial(fixture: &Fixture) {
     send(&zones[0].1, &zones[1].1, 48).await;
     send(&zones[1].1, &zones[0].1, 49).await;
 
-    let counters = |coordinator: &Arc<Ziggurat<Host, TokioRuntime, Store>>| {
+    let counters = |coordinator: &Arc<Ziggurat<Host, TokioRuntime, Storage>>| {
         let stack = coordinator.stack().unwrap();
         let core = stack.state.core.lock();
         (
@@ -321,6 +325,12 @@ async fn trial(fixture: &Fixture) {
     let before = counters(coordinator);
     drop(host);
     first.stop().await.unwrap();
+    {
+        let disk = Store::open(&dir).unwrap();
+        for id in [2, 3] {
+            assert!(disk.saw_relayer([id; 8]));
+        }
+    }
     // Reload disk state, reopen the UDP socket and reacquire all session locks.
     let second = Coordinator::start(&dir, host_port, registry).await.unwrap();
     let coordinator = &second.driver;

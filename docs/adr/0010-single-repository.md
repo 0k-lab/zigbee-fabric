@@ -14,6 +14,12 @@ adapters and client integration. Test upgrades in the [isolated trial](../eviden
 before changing the shipped stack. Retain the current implementation until
 recovery, security, firmware and client tests pass on the candidate.
 
+**2026-12-15.** Enforce [counter safety](../evidence/upstream.md#local-counter-guards)
+in Fabric. Check outgoing counters at Ziggurat’s public crypto interface
+and keep incoming NWK replay history at managed Ethernet ingress. This
+keeps the pinned source intact at the cost of an extra authentication
+and disk sync per accepted secured frame.
+
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store
 sensitive records and retired prototypes privately. Record the next step

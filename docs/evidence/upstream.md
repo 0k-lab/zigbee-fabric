@@ -91,14 +91,52 @@ The APS allocator in `ziggurat-zigbee/src/aps/security.rs` calls
 `test_exhausted_reservation_is_overrun` exercises this path.
 A stalled writer followed by a crash could therefore invalidate the
 [existing counter guarantee](recovery.md#bounded-coordinator-restarts).
-Require a hard stop or backpressure before APS encryption.
+Fabric now checks this boundary before encryption.
 
 `NwkSecurity::note_inbound_frame_counter` can record a sender, but the
 incoming table is private and has no iterator or corresponding
-`Persisted` row. Require a way to save and recover replay state.
-Test the separate eight-bit APS sequence, which starts randomly.
-Keep the current stack until both security boundaries hold under fault
-injection and the existing firmware, rotation and client checks pass.
+`Persisted` row. Fabric keeps a separate replay table. The eight-bit
+APS duplicate sequence still starts randomly.
+
+### Local counter guards
+
+**Simulated runtime behavior, 2026-12-15.** The [transmit guard](../../coordinator/src/guard.rs)
+uses the pinned [CryptoBackend](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/crypto.rs)
+and delegates to `SoftwareBackend`. One coordinator owns the process.
+It verifies backend installation and checks the local sender, header and
+nonce against separate NWK and APS windows. The upper limit changes only
+after durable storage. This relies on this revision's outbound APS
+link-key classes and NWK network-key frames. Recheck on driver updates.
+
+The [ingress guard](../../coordinator/src/store/replay.rs) verifies secured
+NWK frames after ZLS2 authentication and queue reservation, before driver
+delivery, observer delivery or transport acknowledgement. A global
+decrypt hook would also see APS and other simulated nodes. Each sender's
+highest counter is stored under the network key fingerprint in the same
+snapshot as the PAN. The key sequence alone can wrap. Pre-guard test
+snapshots lack this evidence and are refused without modification.
+
+[Fault tests](../../coordinator/src/store/tests.rs) used synthetic keys and
+isolated child processes.
+
+- With the next reservation held back, APS 4095 encrypted and 4096
+  stopped the process before CCM (exit 78). The same 4096 succeeded
+  with a committed extension. A fresh process resumed at 4097.
+- NWK 17 was rejected after restart and 18 passed. Eight concurrent
+  copies yielded one acceptance. Invalid authentication, PAN or key
+  sequence left state unchanged. An injected write failure exited
+  before delivery. Switching test key material isolated histories even
+  when sequences matched. Reusing a key retained its earlier history.
+- An initial immediate restart hit a busy PAN directory during a pending
+  write. Shutdown now drains the authenticated receive workers. Both
+  AP senders were present on disk in the two-zone test.
+
+**Limits.** CCM encryption cannot return an error, so exhaustion causes
+downtime. Each accepted secured NWK frame requires an extra authentication
+and a synchronous snapshot write under the shared transport lock. Measure
+latency and contention before deployment. A crash after persistence but
+before delivery can lose that frame. Disk rollback, power loss, crashes
+during live multi-AP traffic, live key rotation and real APs remain open.
 
 ## Reproduce
 
@@ -113,7 +151,13 @@ cargo test --offline --locked --manifest-path coordinator/Cargo.toml fabric_on_p
 sh tools/test-host.sh
 ```
 
-All 42 tests passed (10 host, one process, 31 transport). The two-zone
+With the guards enabled, the workspace passed 46 tests (14 host, one
+process, 31 transport). Two runs verified all 16 deliveries each.
+Root checks passed 383 Rust tests with mDNS discovery excluded.
+See `build/guard-verified.log`, `build/guard-repeat.log` and
+`build/guard-root.log`.
+
+The earlier unguarded two-zone
 test passed four consecutive runs including three repeats. Each verified
 16 payloads. The first run logged `NWK/APS before (57, 10), after (4097, 4096)`.
 The root host suite passed 383 Rust tests with mDNS discovery excluded.

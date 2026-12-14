@@ -28,7 +28,12 @@ cargo run --locked --manifest-path coordinator/Cargo.toml -- init "$lab/pan" 20
 cargo run --locked --manifest-path coordinator/Cargo.toml -- run "$lab/pan" 19790
 ```
 
-The PAN directory contains cleartext test keys. The first start needs
-no AP or client. Recovery waits nine seconds for duplicate entries to
-expire. The tests provision synthetic APs internally. Real AP enrollment,
+The PAN directory contains cleartext test keys. Use fresh state for this
+build. Older trial snapshots lack the [replay history](../docs/evidence/upstream.md#local-counter-guards)
+and will be refused. One coordinator owns the process. Exit 78 means the
+transmit guard stopped before encryption. Check storage and the driver
+revision before restarting. Never reset counters to recover.
+
+The first start needs no AP or client. Recovery waits nine seconds for
+duplicate entries to expire. The tests provision synthetic APs internally. Real AP enrollment,
 client access and safe migration remain [open](../docs/evidence/upstream.md).

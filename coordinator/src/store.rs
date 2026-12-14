@@ -2,12 +2,20 @@
 //! keys in cleartext. SHA-256 detects corruption. Replacement and rollback
 //! require a trust anchor outside this directory.
 mod codec;
+mod replay;
 
+use crate::guard::Limits;
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use ziggurat_driver::zigbee_stack::{Nvram, Persisted, PersistedKey};
+
+use std::sync::{Arc, Mutex};
+
+// Scope a sender to the actual network key. Its 8-bit sequence can wrap.
+type Replay = BTreeMap<([u8; 32], [u8; 8]), u32>;
 
 const STATE: &str = "pan.state";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -16,6 +24,7 @@ pub(crate) struct Store {
     path: PathBuf,
     directory: File,
     entries: Vec<Persisted>,
+    replay: Replay,
 }
 
 fn invalid() -> io::Error {
@@ -59,6 +68,7 @@ impl Store {
             path,
             directory,
             entries: Vec::new(),
+            replay: Replay::new(),
         })
     }
 
@@ -84,8 +94,18 @@ impl Store {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid());
         }
-        store.entries = codec::decode(&bytes).ok_or_else(invalid)?;
+        if bytes.starts_with(b"FABN\x01") {
+            return Err(io::Error::other(
+                "legacy test PAN lacks replay state, use a fresh test directory",
+            ));
+        }
+        (store.entries, store.replay) = codec::decode(&bytes).ok_or_else(invalid)?;
         Ok(store)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn saw_relayer(&self, sender: [u8; 8]) -> bool {
+        self.replay.keys().any(|(_, eui)| *eui == sender)
     }
 
     pub(crate) fn entries(&self) -> &[Persisted] {
@@ -107,7 +127,7 @@ impl Store {
     }
 
     fn save(&self) -> io::Result<()> {
-        let bytes = codec::encode(&self.entries).ok_or_else(invalid)?;
+        let bytes = codec::encode(&self.entries, &self.replay).ok_or_else(invalid)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid());
         }
@@ -152,16 +172,46 @@ impl Store {
 
 // Nvram::commit has no error return. A detached Tokio task panic can leave
 // the transmitter alive. Exit without acknowledging an uncommitted write.
-fn require_durable(result: io::Result<()>) {
-    if let Err(err) = result {
+fn require_durable<T>(result: io::Result<T>) -> T {
+    result.unwrap_or_else(|err| {
         let _ = writeln!(io::stderr(), "Coordinator state commit failed: {err}");
         std::process::exit(1);
+    })
+}
+
+// The driver and authenticated ingress update the same atomic snapshot.
+// Keep the store lock through sync and limit publication.
+pub(crate) struct Storage {
+    inner: Arc<Mutex<Store>>,
+    limits: Arc<Limits>,
+}
+
+impl Storage {
+    pub(crate) fn arm(store: Store) -> Result<Self, crate::Error> {
+        let limits = Limits::install(store.entries())?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(store)),
+            limits,
+        })
+    }
+
+    pub(crate) fn ingress(&self) -> impl Fn(&[u8]) -> bool + Send + Sync + 'static {
+        let owner = Arc::downgrade(&self.inner);
+        move |psdu| {
+            let Some(store) = owner.upgrade() else {
+                return false;
+            };
+            let mut locked = store.lock().unwrap();
+            require_durable(locked.receive(psdu))
+        }
     }
 }
 
-impl Nvram for Store {
+impl Nvram for Storage {
     async fn commit(&mut self, row: Persisted) {
-        require_durable(self.upsert(row));
+        let mut store = self.inner.lock().unwrap();
+        require_durable(store.upsert(row.clone()));
+        self.limits.committed(&row);
     }
 
     async fn write(&mut self, row: Persisted) {
@@ -169,27 +219,42 @@ impl Nvram for Store {
     }
 
     async fn load(&mut self) -> Vec<Persisted> {
-        // Only the first restart uses the host's route hints. The driver
-        // manages its own SourceRoute rows separately.
-        let entries = self.entries.clone();
-        require_durable(self.filter_routes(|_| false));
+        let mut store = self.inner.lock().unwrap();
+        let entries = store.entries.clone();
+        require_durable(store.filter_routes(|_| false));
         entries
     }
 
     async fn erase(&mut self, key: PersistedKey) {
-        self.entries.retain(|row| row.key() != key);
-        require_durable(self.save());
+        let mut store = self.inner.lock().unwrap();
+        if matches!(
+            key,
+            PersistedKey::ApsFrameCounter
+                | PersistedKey::NwkFrameCounter
+                | PersistedKey::NetworkKey
+                | PersistedKey::IeeeAddress
+        ) {
+            self.limits.close();
+        }
+        store.entries.retain(|row| row.key() != key);
+        require_durable(store.save());
     }
 
     async fn erase_network(&mut self) {
-        self.entries
+        self.limits.close();
+        let mut store = self.inner.lock().unwrap();
+        store
+            .entries
             .retain(|row| row.key() == PersistedKey::NwkFrameCounter);
-        require_durable(self.save());
+        require_durable(store.save());
     }
 
     async fn erase_all(&mut self) {
-        self.entries.clear();
-        require_durable(self.save());
+        self.limits.close();
+        let mut store = self.inner.lock().unwrap();
+        store.entries.clear();
+        store.replay.clear();
+        require_durable(store.save());
     }
 }
 

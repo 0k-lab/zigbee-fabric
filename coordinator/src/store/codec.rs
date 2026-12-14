@@ -1,14 +1,21 @@
 //! The public driver exposes typed NVRAM rows without a storage encoding.
 //! Fixed-width little endian fields, one-byte tags, SHA-256 over the complete body.
+use super::Replay;
 use ring::digest::{SHA256, digest};
 use std::time::Duration;
 use ziggurat_driver::zigbee_stack::{NwkDeviceType, Persisted as P, TclkFlavor, TclkSeed};
 use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
 
-const MAGIC: &[u8] = b"FABN\x01";
+const MAGIC: &[u8] = b"FABN\x02";
 
-pub(super) fn encode(rows: &[P]) -> Option<Vec<u8>> {
+pub(super) fn encode(rows: &[P], replay: &Replay) -> Option<Vec<u8>> {
     let mut out = MAGIC.to_vec();
+    out.extend(u32::try_from(replay.len()).ok()?.to_le_bytes());
+    for ((key_hash, sender), counter) in replay {
+        out.extend(key_hash);
+        out.extend(sender);
+        out.extend(counter.to_le_bytes());
+    }
     for row in rows {
         match row {
             P::DeviceType(t) => out.extend([1, *t as u8]),
@@ -236,12 +243,20 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Option<Vec<P>> {
+pub(super) fn decode(bytes: &[u8]) -> Option<(Vec<P>, Replay)> {
     let (body, hash) = bytes.split_last_chunk::<32>()?;
     if digest(&SHA256, body).as_ref() != hash {
         return None;
     }
     let mut reader = Reader(body.strip_prefix(MAGIC)?);
+    let mut replay = Replay::new();
+    for _ in 0..u32::from_le_bytes(reader.take()?) {
+        let id = (reader.take()?, reader.take()?);
+        let counter = u32::from_le_bytes(reader.take()?);
+        if counter == u32::MAX || replay.insert(id, counter).is_some() {
+            return None;
+        }
+    }
     let mut rows = Vec::new();
     while !reader.0.is_empty() {
         let row = reader.row()?;
@@ -250,5 +265,5 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Vec<P>> {
         }
         rows.push(row);
     }
-    Some(rows)
+    Some((rows, replay))
 }

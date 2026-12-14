@@ -6,6 +6,21 @@ use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
 
 use crate::tests::Fixture;
 
+// Exercise the storage API independently of the singleton crypto backend.
+fn storage(store: Store) -> Storage {
+    Storage {
+        inner: Arc::new(Mutex::new(store)),
+        limits: Arc::new(
+            Limits::new(&[
+                P::IeeeAddress(Eui64([1; 8])),
+                P::NwkFrameCounter(0),
+                P::ApsFrameCounter(0),
+            ])
+            .unwrap(),
+        ),
+    }
+}
+
 #[test]
 fn all_rows_roundtrip_and_detect_corruption() {
     let ieee = Eui64([7; 8]);
@@ -59,17 +74,20 @@ fn all_rows_roundtrip_and_detect_corruption() {
             relays: vec![Nwk(18), Nwk(81)],
         },
     ];
-    let raw = codec::encode(&entries).unwrap();
-    let restored = codec::decode(&raw).unwrap();
+    let replay = Replay::from([(([11; 32], ieee.0), 65)]);
+    let raw = codec::encode(&entries, &replay).unwrap();
+    let (restored, counters) = codec::decode(&raw).unwrap();
+    assert_eq!(counters, replay);
     assert!(P::hold_network(&restored));
-    assert!(codec::encode(&restored).unwrap() == raw);
+    assert!(codec::encode(&restored, &counters).unwrap() == raw);
     for n in 0..raw.len() {
         assert!(codec::decode(&raw[..n]).is_none());
         let mut damaged = raw.clone();
         damaged[n] ^= 1;
         assert!(codec::decode(&damaged).is_none());
     }
-    let duplicate = codec::encode(&[P::NwkFrameCounter(8), P::NwkFrameCounter(1)]).unwrap();
+    let duplicate =
+        codec::encode(&[P::NwkFrameCounter(8), P::NwkFrameCounter(1)], &replay).unwrap();
     assert!(codec::decode(&duplicate).is_none());
 }
 
@@ -77,17 +95,32 @@ fn all_rows_roundtrip_and_detect_corruption() {
 async fn durable_updates_and_single_owner() {
     let fixture = Fixture::new();
     let dir = fixture.path();
-    let mut store =
+    let store =
         Store::create(&dir, vec![P::NwkFrameCounter(200), P::ApsFrameCounter(100)]).unwrap();
     assert!(Store::open(&dir).is_err());
     assert!(Store::create(&dir, vec![]).is_err());
     fs::write(dir.join("pan.state.next"), b"incomplete").unwrap();
+    let mut store = storage(store);
     store.commit(P::NwkFrameCounter(400)).await;
     store.write(P::Channel(25)).await;
-    assert!(store.upsert(P::ApsFrameCounter(99)).is_err());
-    assert!(store.upsert(P::NwkFrameCounter(399)).is_err());
+    assert!(
+        store
+            .inner
+            .lock()
+            .unwrap()
+            .upsert(P::ApsFrameCounter(99))
+            .is_err()
+    );
+    assert!(
+        store
+            .inner
+            .lock()
+            .unwrap()
+            .upsert(P::NwkFrameCounter(399))
+            .is_err()
+    );
     drop(store);
-    let mut reopened = Store::open(&dir).unwrap();
+    let reopened = Store::open(&dir).unwrap();
     assert!(matches!(
         reopened.entries(),
         [
@@ -96,10 +129,14 @@ async fn durable_updates_and_single_owner() {
             P::Channel(25)
         ]
     ));
+    let mut reopened = storage(reopened);
     reopened.erase(PersistedKey::Channel).await;
-    assert_eq!(reopened.entries().len(), 2);
+    assert_eq!(reopened.inner.lock().unwrap().entries().len(), 2);
     reopened.erase_network().await;
-    assert!(matches!(reopened.entries(), [P::NwkFrameCounter(400)]));
+    assert!(matches!(
+        reopened.inner.lock().unwrap().entries(),
+        [P::NwkFrameCounter(400)]
+    ));
     reopened.erase_all().await;
     drop(reopened);
     assert!(Store::open(&dir).unwrap().entries().is_empty());
@@ -131,7 +168,7 @@ async fn failed_commit_stops_the_process() {
     const FLAG: &str = "FABRIC_STORE_FAILURE_TEST";
     if std::env::var_os(FLAG).is_some() {
         assert!(Path::new("pan.state.next").is_dir());
-        let mut store = Store::open(Path::new(".")).unwrap();
+        let mut store = storage(Store::open(Path::new(".")).unwrap());
         store.commit(P::NwkFrameCounter(1000)).await;
         panic!("a failed commit returned");
     }
@@ -180,6 +217,7 @@ async fn route_hints_are_consumed_once_and_source_routes_survive() {
     )
     .unwrap();
     store.filter_routes(|hop| hop == next_hop).unwrap();
+    let mut store = storage(store);
     assert!(matches!(
         store.load().await.as_slice(),
         [
@@ -192,7 +230,7 @@ async fn route_hints_are_consumed_once_and_source_routes_survive() {
         ]
     ));
     drop(store);
-    let mut reopened = Store::open(&dir).unwrap();
+    let mut reopened = storage(Store::open(&dir).unwrap());
     assert!(matches!(
         reopened.load().await.as_slice(),
         [P::SourceRoute {
@@ -214,4 +252,236 @@ fn replaced_directory_does_not_receive_old_state() {
         Store::open(&dir).unwrap().entries(),
         [P::NwkFrameCounter(900)]
     ));
+}
+
+fn secured(sender: u8, counter: u32, key: &Key, seq: u8) -> Vec<u8> {
+    use ziggurat_driver::ziggurat_zigbee::nwk::frame::{
+        EncryptedNwkFrame, Nsdu, NwkFrame, NwkPayload,
+    };
+    // Short-address MAC unicast and secured NWK data with extended nonce.
+    let mut mac = vec![0x41, 0x88, 1, 0x2b, 0x1a, 0, 0, sender, 0];
+    let mut nwk = vec![8, 2, 0, 0, sender, 0, 15, 4, 0x28];
+    nwk.extend(counter.to_le_bytes());
+    nwk.extend([sender; 8]);
+    nwk.push(seq);
+    let header = EncryptedNwkFrame::from_bytes(&nwk).unwrap();
+    let data = NwkFrame {
+        nwk_header: header.nwk_header,
+        aux_header: header.aux_header,
+        payload: NwkPayload::Opaque(Nsdu::from_slice(&[1, 2, 3]).unwrap()),
+    };
+    mac.extend_from_slice(&data.encrypt(key));
+    mac
+}
+
+#[test]
+fn replay_is_authenticated_and_scoped_to_sender_and_key() {
+    use ziggurat_sim::network::CREDENTIALS;
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    crate::tests::create_pan(&dir);
+    let mut db = Store::open(&dir).unwrap();
+    let first = CREDENTIALS.network_key;
+    let other = Key([8; 16]);
+    let mut bad = secured(2, 80, &first, 0);
+    *bad.last_mut().unwrap() ^= 1;
+    let mut wrong_pan = secured(2, 90, &first, 0);
+    wrong_pan[3] ^= 1;
+    for frame in [
+        bad,
+        wrong_pan,
+        secured(2, 90, &first, 1),
+        secured(2, 90, &other, 0),
+        secured(2, u32::MAX, &first, 0),
+    ] {
+        assert!(!db.receive(&frame).unwrap());
+    }
+    assert!(db.replay.is_empty());
+    assert!(db.receive(&secured(2, 17, &first, 0)).unwrap());
+    assert!(db.receive(&secured(3, 17, &first, 0)).unwrap());
+    drop(db);
+    let mut db = Store::open(&dir).unwrap();
+    for n in [17, 16] {
+        assert!(!db.receive(&secured(2, n, &first, 0)).unwrap());
+    }
+    assert!(db.receive(&secured(2, 18, &first, 0)).unwrap());
+    // A different key with the same 8-bit sequence has its own history.
+    db.upsert(P::NetworkKey {
+        key: other.clone(),
+        seq: 0,
+    })
+    .unwrap();
+    assert!(db.receive(&secured(2, 1, &other, 0)).unwrap());
+    db.upsert(P::NetworkKey {
+        key: first.clone(),
+        seq: 1,
+    })
+    .unwrap();
+    assert!(!db.receive(&secured(2, 18, &first, 1)).unwrap());
+    assert!(db.receive(&secured(2, 19, &first, 1)).unwrap());
+}
+
+#[test]
+fn simultaneous_copies_only_advance_once() {
+    use std::sync::Barrier;
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    crate::tests::create_pan(&dir);
+    let db = storage(Store::open(&dir).unwrap());
+    let receive = db.ingress();
+    let frame = secured(2, 1, &ziggurat_sim::network::CREDENTIALS.network_key, 0);
+    let gate = Barrier::new(8);
+    let count = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    receive(&frame)
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap() as usize)
+            .sum::<usize>()
+    });
+    assert_eq!(count, 1);
+    drop(db);
+    assert!(!receive(&frame));
+    assert!(!Store::open(&dir).unwrap().receive(&frame).unwrap());
+}
+
+#[test]
+fn legacy_snapshot_does_not_reset_replay_state() {
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    crate::tests::create_pan(&dir);
+    let file = dir.join(STATE);
+    // Reconstruct the old format with its correct checksum.
+    let mut old = fs::read(&file).unwrap();
+    old.truncate(old.len() - 32);
+    old.drain(5..9);
+    old[4] = 1;
+    old.extend_from_slice(ring::digest::digest(&ring::digest::SHA256, &old).as_ref());
+    fs::write(&file, &old).unwrap();
+    assert!(Store::open(&dir).is_err());
+    assert_eq!(fs::read(file).unwrap(), old);
+}
+
+#[tokio::test]
+async fn stalled_aps_commit_stops_before_ccm_and_replay_survives_exit() {
+    use std::process::Command;
+    use ziggurat_driver::ziggurat_zigbee::{
+        aps::{frame::*, security::ApsSecurity},
+        nwk::frame::NwkSecurityHeaderKeyId as KeyId,
+    };
+    use ziggurat_sim::network::CREDENTIALS;
+
+    const MODE: &str = "FABRIC_GUARD_CHILD";
+    if let Ok(mode) = std::env::var(MODE) {
+        let store = Store::open(Path::new(".")).unwrap();
+        if mode == "occupied" {
+            use ziggurat_driver::ziggurat_zigbee::crypto::{SoftwareBackend, install};
+            install(&SoftwareBackend);
+            assert!(Storage::arm(store).is_err());
+            return;
+        }
+        let mut db = Storage::arm(store).unwrap();
+        assert!(Limits::install(&db.load().await).is_err());
+        let receive = db.ingress();
+        let packet = secured(2, 17, &CREDENTIALS.network_key, 0);
+        let key = Key([6; 16]);
+        let mut aps = ApsSecurity::new(key.clone(), Eui64([1; 8]));
+        let cmd = ApsCommandFrame {
+            frame_control: ApsFrameControl {
+                frame_type: ApsFrameType::Command,
+                delivery_mode: ApsDeliveryMode::Unicast,
+                reserved1: 0,
+                security: true,
+                ack_request: false,
+                extended_header: false,
+            },
+            counter: 1,
+            command: ApsCommandFrameCommand::RequestKey(ApsRequestKeyCommandFrame {
+                key_type: ApsRequestKeyType::TrustCenterLinkKey,
+                partner_address: None,
+            }),
+        };
+        let encrypt = |aps: &mut ApsSecurity| {
+            aps.encrypt_command_with_link_key(&key, KeyId::DataKey, &cmd)
+                .to_bytes()
+        };
+        if mode == "restart" {
+            assert!(!receive(&packet));
+            assert!(receive(&secured(2, 18, &CREDENTIALS.network_key, 0)));
+            let rows = db.load().await;
+            assert!(
+                rows.iter()
+                    .any(|row| matches!(row, P::ApsFrameCounter(4096)))
+            );
+            aps.restore_outgoing_frame_counter(4096);
+            let next = aps.request_frame_counter_reservation().unwrap();
+            db.commit(P::ApsFrameCounter(next)).await;
+            aps.frame_counter_reservation_stored(next);
+            let _ = encrypt(&mut aps);
+            assert_eq!(aps.outgoing_frame_counter(), 4097);
+            return;
+        }
+        if mode == "disk_error" {
+            receive(&packet);
+            panic!("failed replay write returned");
+        }
+        assert!(receive(&packet));
+        db.commit(P::NwkFrameCounter(8192)).await;
+        db.commit(P::ApsFrameCounter(4096)).await;
+        aps.restore_outgoing_frame_counter(4094);
+        aps.frame_counter_reservation_stored(4096);
+        let _ = encrypt(&mut aps);
+        assert_eq!(aps.outgoing_frame_counter(), 4095);
+        let next = aps.request_frame_counter_reservation().unwrap();
+        if mode == "renew" {
+            db.commit(P::ApsFrameCounter(next)).await;
+            aps.frame_counter_reservation_stored(next);
+            let _ = encrypt(&mut aps);
+            assert_eq!(aps.outgoing_frame_counter(), 4096);
+            return;
+        }
+        // Deliberately hold back the next write while upstream issues 4096.
+        let _pending = db.commit(P::ApsFrameCounter(next));
+        eprintln!("APS 4095 encrypted, next reservation pending");
+        let _ = encrypt(&mut aps);
+        panic!("unreserved APS counter reached CCM");
+    }
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    crate::tests::create_pan(&dir);
+    let run = |mode, dir: &Path| {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["stalled_aps_commit_stops", "--nocapture"])
+            .current_dir(dir)
+            .env(MODE, mode)
+            .output()
+            .unwrap()
+    };
+    let control = fixture.0.join("control");
+    crate::tests::create_pan(&control);
+    assert!(run("occupied", &control).status.success());
+    assert!(run("renew", &control).status.success());
+    fs::create_dir(dir.join("pan.state.next")).unwrap();
+    assert_eq!(run("disk_error", &dir).status.code(), Some(1));
+    fs::remove_dir(dir.join("pan.state.next")).unwrap();
+    assert!(Store::open(&dir).unwrap().replay.is_empty());
+    let child = run("stall", &dir);
+    let log = String::from_utf8_lossy(&child.stderr);
+    assert_eq!(child.status.code(), Some(78), "{log}");
+    assert!(log.contains("4095 encrypted") && log.contains("stopped before CCM"));
+    let restart = run("restart", &dir);
+    assert!(
+        restart.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    eprintln!(
+        "APS 4095 encrypted, 4096 refused, 4097 after restart. NWK 17 refused after restart, 18 accepted."
+    );
 }

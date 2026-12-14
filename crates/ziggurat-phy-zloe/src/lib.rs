@@ -349,6 +349,8 @@ struct Shared {
     // or cause the backbone to acknowledge a frame the driver cannot accept.
     #[cfg(public_phy)]
     observers: Vec<(mpsc::Sender<RxFrame>, u64)>,
+    #[cfg(public_phy)]
+    ingress: Option<Box<dyn Fn(&[u8]) -> bool + Send + Sync>>,
     mdns_fullname: Option<String>,
     /// Coordinators seen on the backbone (mDNS `role=coordinator`), kept even before
     /// we have an identity of our own: satellites bootstrap from them
@@ -644,6 +646,21 @@ impl<P: RadioPhy> ZloePhy<P> {
     /// Must be called from within a Tokio runtime.
     pub async fn new(inner: P, config: ZloeConfig) -> std::io::Result<Self> {
         Self::build(inner, config, None).await
+    }
+
+    /// Check managed frames in the blocking receive worker after reserving
+    /// queue space and before delivery to either the driver or observers.
+    #[cfg(public_phy)]
+    pub fn set_ingress_guard(
+        &self,
+        check: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
+    ) -> std::io::Result<()> {
+        let mut state = self.shared.lock();
+        if !self.ethernet_only || state.rx_tx.is_some() || state.ingress.is_some() {
+            return Err(std::io::Error::other("guard requires an idle managed PHY"));
+        }
+        state.ingress = Some(Box::new(check));
+        Ok(())
     }
 
     /// Software coordinator with an offline-provisioned set of Ethernet APs.
@@ -1255,8 +1272,16 @@ fn process_datagram(
             {
                 let state = &mut *shared;
                 let slot = state.rx_tx.as_ref()?.try_reserve().ok()?;
-                state.observers.retain_mut(|(tx, dropped)| {
-                    match tx.try_send(frame.clone()) {
+                if state
+                    .ingress
+                    .as_ref()
+                    .is_some_and(|accept| !accept(&frame.psdu))
+                {
+                    return None;
+                }
+                state
+                    .observers
+                    .retain_mut(|(tx, dropped)| match tx.try_send(frame.clone()) {
                         Ok(()) => true,
                         Err(mpsc::error::TrySendError::Closed(_)) => false,
                         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -1264,8 +1289,7 @@ fn process_datagram(
                             tracing::debug!(dropped = *dropped, "ZLOE observer lagged");
                             true
                         }
-                    }
-                });
+                    });
                 slot.send(frame);
             }
             #[cfg(not(public_phy))]

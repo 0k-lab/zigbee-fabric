@@ -1,4 +1,5 @@
 //! Loopback-only coordinator migration trial. Never load a pilot backup here.
+mod guard;
 mod radio;
 mod store;
 #[cfg(test)]
@@ -8,7 +9,7 @@ use fabric_transport::{DenyList, ZloeConfig, ZloePhy, Zls2Peer};
 use radio::EthernetOnly;
 use std::path::Path;
 use std::sync::Arc;
-use store::Store;
+use store::{Storage, Store};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 use ziggurat_driver::rng::{random_array, random_u16};
@@ -133,7 +134,7 @@ fn application() -> Application {
 }
 
 struct Coordinator {
-    driver: Arc<Ziggurat<Host, TokioRuntime, Store>>,
+    driver: Arc<Ziggurat<Host, TokioRuntime, Storage>>,
     task: JoinHandle<()>,
 }
 
@@ -156,6 +157,8 @@ impl Coordinator {
         let host = ZloePhy::new_managed(EthernetOnly::new(pan.eui), config(port), peers).await?;
         let registered = host.managed_ap_ids().ok_or("missing AP registry")?;
         store.filter_routes(|hop| registered.iter().any(|p| p.0 == hop))?;
+        let store = Storage::arm(store)?;
+        host.set_ingress_guard(store.ingress())?;
         host.set_extended_pan_id(pan.extended);
         let driver = Arc::new(Ziggurat::new(
             Arc::new(host),
@@ -179,6 +182,9 @@ impl Coordinator {
         let stack = self.driver.stack().ok_or("network is down")?;
         self.driver.shutdown().await?;
         let peers = stack.radio.managed_ap_ids().ok_or("missing AP registry")?;
+        // The registry write lock drains in-flight authenticated receives,
+        // including their disk writes, before releasing the PAN directory.
+        stack.radio.replace_peers(Vec::new())?;
         let routes = {
             let core = stack.state.core.lock();
             core.nib

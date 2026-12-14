@@ -1,6 +1,6 @@
 # Development status
 
-Updated 2026-12-14. The [Linux coordinator](adr/0009-coordinator-placement.md)
+Updated 2026-12-15. The [Linux coordinator](adr/0009-coordinator-placement.md)
 is the active design. The [hardware pilot](hardware.md) runs on a Linux guest
 with two Ethernet APs. Keep production and lab identities separate.
 
@@ -9,7 +9,7 @@ with two Ethernet APs. Keep production and lab identities separate.
 | When | Work and acceptance criteria |
 | --- | --- |
 | Now | [Counter monitoring](evidence/counter-status.md) and [ESP recovery diagnostics](evidence/esp-recovery.md#startup-diagnostics). Limit restart loops and plan APS exhaustion separately. Extend [offline rotation](evidence/rotation.md#cold-rotation) to authenticated peer reports and sleepy devices before enabling automatic changes on a running PAN. |
-| In parallel | [Standalone host on public Ziggurat](../coordinator/). Test delayed APS commits and recovery of incoming counters before migrating APs or clients. |
+| In parallel | [Standalone host on public Ziggurat](../coordinator/). Measure [counter guard](evidence/upstream.md#local-counter-guards) latency and test process loss under multi-AP traffic before migrating APs or clients. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
 | Before publication | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Demonstrate attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
 | Once the repository is ready to demonstrate | Propose `fabric` to zigbee-herdsman, then propose external adapters separately. Verify with a stock client once supported. |
@@ -68,7 +68,7 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| Upstream compatibility | [Two simulated zones](evidence/upstream.md) survived a planned restart. Process kill covered an empty PAN only. Resolve APS bounds, replay recovery, fast restarts and admission policy. Verify sleepy devices, firmware, rotation and clients before switching. |
+| Upstream compatibility | [Two simulated zones](evidence/upstream.md) survived a planned restart. Process kill covered an empty PAN only. Local guards stop on APS exhaustion and sync each accepted secured NWK frame. Check contention, fast restarts and admission policy. Verify sleepy devices, firmware, rotation and clients before switching. |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
 | Key rotation | [Two simulated APs](evidence/rotation.md#cold-rotation) switched from sequence 255 to 0 offline. Live distribution, proof of durable acceptance, independent rollback protection and standard device recovery remain open. |
