@@ -24,7 +24,15 @@ PAN, restore counters, export keys or reset the coordinator. Authenticate
 remote clients and protect the channel before allowing network access.
 Keep the existing privileged WebSocket on loopback.
 
-Prefer a managed adapter accepted by upstream. A compatibility layer for
-an existing radio protocol is a fallback to evaluate against the same
-ownership rules. [Stock client checks](../evidence/clients.md) identify
-the current blockers. Neither path has shipped. See [pilot results](../hardware.md#physical-results).
+Use `fabric` as the proposed client identifier. Keep `ziggurat` for the
+existing pilot. The [local Rust stack](../licenses.md) descends from a
+pinned Ziggurat revision. Upstream changes require deliberate review,
+integration and regression tests. The client targets the Fabric protocol,
+including its managed identity and AP inventory, independently of the
+stack's implementation.
+
+Once the repository is ready to demonstrate, propose the adapter to
+zigbee-herdsman and coordinate configuration support in Zigbee2MQTT and
+its HA app. Follow with a separate proposal for an external adapter
+interface. Keep the first proposal independent of the second.
+[Stock client checks](../evidence/clients.md) identify the current blockers.

@@ -7,8 +7,22 @@ const {Zcl} = require("zigbee-herdsman");
 const {fixture,network,expected,plug,addr,aps,fabric} = require("./fixture.cjs");
 
 process.env.ZIGGURAT_EXPECTED_IEEE = expected;
-const create = (path,overrides={}) => Adapter.create({...network, networkKey:Array(16).fill(0), ...overrides},
-    {adapter:"ziggurat",path}, "", {});
+const create = (path,overrides={},adapter="fabric") => Adapter.create({...network, networkKey:Array(16).fill(0), ...overrides},
+    {adapter,path}, "", {});
+
+test("both managed adapter names are valid and preserve the legacy configuration", async t=>{
+    const ids = require("zigbee2mqtt/dist/util/settings.schema.json").properties.serial.properties.adapter.enum;
+    for (const id of ["fabric","ziggurat"]) {
+        assert(ids.includes(id));
+        const lab = await fixture();
+        t.after(()=>lab.close());
+        const client = await create(lab.url,{},id);
+        try {
+            await client.start();
+            assert.equal(client.identity,expected);
+        } finally { await client.stop(); }
+    }
+});
 async function setup(t, writes = true) {
     const lab = await fixture();
     t.after(()=>lab.close());

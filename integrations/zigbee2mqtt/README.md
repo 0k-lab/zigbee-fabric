@@ -54,7 +54,9 @@ events are independent of child `parent_change` events.
 
 ## Access and state
 
-Use the `ziggurat` adapter and a trusted loopback WebSocket. Check the
+In the staged client, select `fabric` and a trusted loopback WebSocket.
+The pilot alias `ziggurat` uses the same implementation. Neither name
+is available in [stock Zigbee2MQTT](../../docs/evidence/clients.md). Check the
 expected coordinator EUI, PAN, extended PAN and channel before attaching.
 The zero key placeholder satisfies the configuration schema. Never put
 the real network key in this client. It cannot restore coordinator state.

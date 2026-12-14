@@ -19,6 +19,8 @@ function edit(file, pin, replacements) {
     }
     edits.push([target, text]);
 }
+// Keep the original pilot ID while exercising the public adapter name.
+const managed = '["fabric", "ziggurat"]';
 const entry = "    static async create(networkOptions, transportOptions, backupPath, adapterOptions) {";
 edit("zigbee-herdsman/dist/adapter/adapter.js", "b3db038ada50c3a3937c64f56efd7a1e51980a18d41f6dbc0af0105a88879518", [
     // A managed WebSocket never uses the native serial transport. Defer
@@ -26,15 +28,15 @@ edit("zigbee-herdsman/dist/adapter/adapter.js", "b3db038ada50c3a3937c64f56efd7a1
     ['const adapterDiscovery_1 = require("./adapterDiscovery");',""],
     ['const transport_1 = require("./transport");',""],
     ['        this.transport = new transport_1.AdapterTransport(transportOptions);',
-        '        if (transportOptions.adapter === "ziggurat") return;\n        this.transport = new (require("./transport").AdapterTransport)(transportOptions);'],
-    [entry, entry + '\n        if (transportOptions.adapter === "ziggurat") return new (require("./ziggurat.cjs"))(networkOptions, transportOptions, backupPath, adapterOptions);\n        const adapterDiscovery_1 = require("./adapterDiscovery");']
+        '        if (' + managed + '.includes(transportOptions.adapter)) return;\n        this.transport = new (require("./transport").AdapterTransport)(transportOptions);'],
+    [entry, entry + '\n        if (' + managed + '.includes(transportOptions.adapter)) return new (require("./ziggurat.cjs"))(networkOptions, transportOptions, backupPath, adapterOptions);\n        const adapterDiscovery_1 = require("./adapterDiscovery");']
 ]);
 // The managed lab profile does not implement Green Power. Keep the ordinary
 // permit path, especially close on stop(), independent of the GP broadcast.
 edit("zigbee-herdsman/dist/controller/controller.js", "d6905398ec5d67c444a806726d6f71b6fa34a7ff92af44decf1c7496ab8c7b1e",
     ["time, device?.networkAddress", "0"].map(args => {
         const call = "await this.#greenPower.permitJoin(" + args + ");";
-        return [call, 'if (this.options.transport.adapter !== "ziggurat") ' + call];
+        return [call, 'if (!' + managed + '.includes(this.options.transport.adapter)) ' + call];
     }));
 // Apply the limit before Herdsman starts its countdown and the bridge replies.
 const restricted = '(process.env.ZIGGURAT_PILOT === "1" || process.env.ZIGGURAT_LIGHTING === "1")';
@@ -155,6 +157,6 @@ ${links}`],
                 if (neighbor.relationship > 3) {`]
 ]);
 edit("zigbee2mqtt/dist/util/settings.schema.json", "0ccecaa2d28e886e2d289948d950ac7b60790fb0712659b029e89c5820791249",
-    [['"zboss", "zoh"]', '"zboss", "zoh", "ziggurat"]']]);
+    [['"zboss", "zoh"]', '"zboss", "zoh", "fabric", "ziggurat"]']]);
 fs.copyFileSync(path.join(__dirname, "ziggurat.cjs"), path.join(modules, "zigbee-herdsman/dist/adapter/ziggurat.cjs"), fs.constants.COPYFILE_EXCL);
 for (const [file, text] of edits) fs.writeFileSync(file, text);

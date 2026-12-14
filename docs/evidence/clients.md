@@ -67,3 +67,14 @@ In `zigpy_ziggurat/zigbee/application.py`, `connect` sends a soft reset.
 filter](../../crates/ziggurat-server/src/main.rs) rejects Reset,
 GetNetworkInfo and Configure. Investigate an upstream attach mode that
 preserves server ownership before testing against an isolated PAN.
+
+## Staged adapter names
+
+2026-12-14, base `d691eb4` with the adapter changes. On Darwin 27.2 arm64,
+Node 24.13.0, run `sh tools/test-client.sh` from the repository root
+with the [client prerequisites](../../integrations/zigbee2mqtt/README.md#local-replay).
+The disposable patched Zigbee2MQTT 2.14.3 and herdsman 11.2.0 tree accepted
+both `fabric` and `ziggurat`. The two names attached to the same synthetic
+coordinator identity. Managed frontend fixtures used `fabric` and legacy
+ones retained `ziggurat`. All 35 client and five frontend tests passed
+(`build/fabric-adapter.log`). No stock package or live installation changed.

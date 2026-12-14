@@ -46,7 +46,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",key,"-out",cert],{stdio:"ignore"});
     const ca=fs.readFileSync(cert);
     const cfg={
-        version:5, mqtt:{base_topic:"slot2",user:"pilot"}, serial:{adapter:"ziggurat"},
+        version:5, mqtt:{base_topic:"slot2",user:"pilot"}, serial:{adapter:lab.revision===fabric?"fabric":"ziggurat"},
         frontend:{enabled:true}, homeassistant:{enabled:false},
         advanced:{channel:25,network_key:Array(16).fill(0),last_seen:"ISO_8601",log_output:["console"]},
     };

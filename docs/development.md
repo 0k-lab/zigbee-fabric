@@ -8,9 +8,10 @@ with two Ethernet APs. Keep production and lab identities separate.
 
 | When | Work and acceptance criteria |
 | --- | --- |
-| Now | [Coordinator](evidence/recovery.md#bounded-coordinator-restarts) and [AP counter lifetime](evidence/recovery.md#ap-restart-limits). Monitor each sender, limit restart loops and preserve a recovery channel. Plan APS exhaustion separately from [NWK rotation](evidence/rotation.md). Prove recovery from missed updates before scheduling changes. |
+| Now | [Counter monitoring](evidence/counter-status.md) and [ESP recovery diagnostics](evidence/esp-recovery.md#startup-diagnostics). Limit restart loops and plan APS exhaustion separately. Extend [offline rotation](evidence/rotation.md#cold-rotation) to authenticated peer reports and sleepy devices before enabling automatic changes on a running PAN. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
-| In parallel | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Validate one bidirectional interface with an unmodified client. Test attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
+| Before publication | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Demonstrate attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
+| Once the repository is ready to demonstrate | Propose `fabric` to zigbee-herdsman, then propose external adapters separately. Verify with a stock client once supported. |
 | With approval | Prove isolated delivery and [power recovery](#next-test) one component at a time. |
 | Next | Separate [board preparation](../firmware/README.md) from secure AP discovery and enrollment. Test duplicate identities, expired setup codes, interrupted setup and replacement while other APs carry traffic. |
 | After client compatibility | Verify [Home Assistant options](../integrations/zigbee2mqtt/README.md#home-assistant-deployment-options). Keep packaging optional. Check stable entity IDs, commands, physical reports, availability and restart. |
@@ -68,7 +69,7 @@ Keep failed traces and report the exact revision and workload.
 | --- | --- |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
-| Key rotation | [APS commands and sequence 255](evidence/rotation.md) passed separate software tests. Durable staging, activation and recovery across the PAN remain open. |
+| Key rotation | [Two simulated APs](evidence/rotation.md#cold-rotation) switched from sequence 255 to 0 offline. Live distribution, proof of durable acceptance, independent rollback protection and standard device recovery remain open. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |

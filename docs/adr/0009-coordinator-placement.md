@@ -42,7 +42,9 @@ does not establish embedded coordinator capability.
 - Support Ethernet APs by capability. Each board needs a supported runtime,
   compatible radio firmware, durable storage and the authenticated Fabric
   transport. Keep installation and recovery board-specific. Discovery and
-  enrollment share one protocol across vendors. Wi-Fi is out of scope.
+  enrollment share one protocol across vendors. Ethernet is the supported
+  path. Community Wi-Fi contributions are welcome under the same security
+  and delivery checks. No Wi-Fi implementation or testing is planned here.
 - One PAN has one coordinator at address zero and one Trust Center.
   No AP promotes itself on failure. The client owns device interviews.
   The coordinator owns network keys, admission policy and durable state.
