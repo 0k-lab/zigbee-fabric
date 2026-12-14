@@ -99,10 +99,10 @@ not provide confidentiality on an untrusted management LAN.
 
 ## Optional signed maintenance on U boards
 
-The installed pilot has no application upload route. The first compatible
-image requires a separately approved USB installation. Keep its private
-backup, recovery access and original app file. The existing bootloader
-does not automatically revert an app that fails to start.
+Boards running a build without the maintenance routes need a separately
+approved USB installation first. Keep the private backup, recovery access
+and the exact installed app file. The pilot bootloader does not
+automatically revert an app that fails to start.
 
 For an offline build, keep a dedicated P-256 private PEM outside the
 checkout, mode 0600. From the repository root with Node 24 and the build

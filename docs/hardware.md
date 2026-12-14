@@ -23,12 +23,12 @@ remote AP and the sleepy switch remained paired.
 | Zigbee2MQTT | 25 of 25 MQTT reads across two launches. One initial switch configuration read timed out. Both channels responded after restart. Separate tests verified plug control and four unsolicited button events. |
 | First 15 h 13 min | 886 complete device snapshots, one observed parent change and no reported leave. Five-minute samples can miss short outages. |
 | [In-place software update](evidence/delivery.md#mixed-hardware-update) | All five devices sent frames after restart. The PAN, coordinator and remote AP retained their identities. No device needed re-pairing. |
+| [AP USB update](evidence/update.md#usb-installation) | The owner-key build booted from OTA0 and committed a snapshot. Signed Ethernet installation remains untested. |
 
 ## Using the available hardware
 
 One SLZB is sufficient for the first [Linux guest](../integrations/systemd/README.md)
-test. The installed SLZB pins its first peer in NVS. The [new U build](evidence/update.md)
-adds optional signed maintenance. Its first installation needs USB.
+test. The SLZB still pins its first peer in NVS.
 Moving the server requires an [endpoint change](evidence/rebind.md) and
 [state handover](evidence/handover.md). The old coordinator keeps its
 IEEE address on Linux. [Slot 2 as a second AP](evidence/hub-ap.md)

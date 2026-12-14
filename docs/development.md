@@ -42,14 +42,16 @@ Keep failed traces and report the exact revision and workload.
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
 | Guest handover | [Synthetic transfer](evidence/handover.md) succeeded. Fence the old owner, authenticate the final state and verify endpoint recovery before a live move. |
-| AP maintenance | [Signed updates](evidence/update.md) need an initial USB installation. Confirm PSRAM headroom, NVS retention and selector recovery after power loss. No automatic boot rollback. |
+| AP maintenance | The [owner build](evidence/update.md#usb-installation) booted from OTA0. Test signed Ethernet upload, PSRAM headroom, counter retention and selector recovery after power loss. No automatic boot rollback. |
 | Hub reuse | [Slot 2 rehearsal](evidence/hub-ap.md) needs physical proof of a distinct radio address before a second AP can start. |
 
 ## Pilot safety
 
 The [mixed pilot](evidence/delivery.md#mixed-hardware-update) resumed on
-`1a2a4c5` with a v2 checkpoint. Continue the 24-hour observation from
-2026-12-14 13:23 UTC. Check for gaps, parent changes and missing devices.
+`1a2a4c5` with a v2 checkpoint. The 24-hour observation started at
+13:23 UTC on 2026-12-14. Planned AP removal for USB maintenance at
+about 14:08 UTC interrupted it. Record the gap separately and begin
+a fresh continuous window after Ethernet recovery.
 Migration to a radio-free Linux coordinator remains untested.
 
 Keep SMHUB Slot 1 untouched. Do not restart the shared hub, reflash the

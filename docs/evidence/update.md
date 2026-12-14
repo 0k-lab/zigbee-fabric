@@ -1,7 +1,9 @@
 # Signed SLZB application updates
 
 2026-12-14, sources in `4fe1ebc`. Darwin 27.2 arm64, Node 24.13.0,
-ESP-IDF 5.5.6 and its mbedTLS. Host tests and cross-builds only.
+ESP-IDF 5.5.6 and its mbedTLS.
+
+## Host checks
 Use the [U build prerequisites](../../firmware/esp32-slzb/README.md)
 and [host crypto library](monorepo.md#environment) from the repo root.
 
@@ -37,8 +39,35 @@ challenge. SHA-256 `6ab670f73ce3ebc8ce41ea85dfef8bbd83dcbe8f531e78a05fc908bbdac0
 Rebuilding with the pin unset removed all three routes. Local logs
 `build/maintenance-{u,off}.log`. The temporary key was discarded.
 
-**Hardware gate.** No USB installation, upload or flash change occurred.
-Confirm contiguous PSRAM, watchdog behavior, NVS and counter retention,
-recovery from interruption and actual boot selection. The owner signature
-authorizes an image. It does not establish version ordering, secure boot
-or automatic rollback. Preserve a USB recovery path.
+## USB installation
+
+2026-12-14, Darwin 27.2 arm64. On the provisioned SLZB-06Mg24U,
+the owner authorized one application replacement. Built `eb638ac` with
+the owner's public pin following the U procedure above. The C verifier
+accepted the signed app against a synthetic challenge. The ESP-IDF
+partition table matched the installed layout.
+
+| Application | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Previous | 1,184,544 | `367f9e4d9581fae24c8b67e36008a77d080525daf58c93242315c6e4ef0bfe60` |
+| Owner build | 1,194,592 | `83e1b89cae5bcef16971ef84581e80fc63ecbc6f04196ce3b696a65c66afc7e7` |
+
+The private USB helper used Python 3.9 and [esptool 4.14.0](https://github.com/espressif/esptool/blob/v4.14.0/esptool/cmds.py)
+(`write_flash`, checked 2026-12-14). It verified the backup and device
+identity, existing slot, boot selector, management token and other regions.
+Only the sector-padded OTA0 range `[0x20000, 0x144000)` was programmed.
+Before reset, device MD5 matched the entire target slot and both untouched
+ranges, including live NVS, the bootloader, OTA1 and selector.
+An independent USB read matched every byte of the programmed range.
+
+After reset the bootloader selected OTA0. A 60 s serial capture showed
+one stack start, the expected ELF prefix `6df6d4ef8`, 16 MiB flash,
+2 MiB PSRAM, UART1 at 460929 baud with RTS/CTS, management ready and
+a durable snapshot commit. No new token or fatal reset was observed.
+The MG24 application and coordinator were unchanged. This USB run
+did not exercise Ethernet upload or peer replacement.
+
+**Ethernet gate.** Verify contiguous PSRAM, watchdog behavior, NVS and
+counter retention, inactive-slot boot and recovery from interruption.
+Owner signatures do not establish version ordering, secure boot or
+automatic rollback. Preserve a USB recovery path.
