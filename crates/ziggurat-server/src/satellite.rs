@@ -244,6 +244,8 @@ async fn resume(
         proto::NodeRole::Router => proto::ROUTER_COUNTER_RESERVATION,
     };
     advance_reservation(&mut next_reservation, amount)?;
+    // An immediate second crash must also skip the outgoing APS sequence range.
+    next_reservation.reserve_aps_sequence();
     write_snapshot(path, &next_reservation)?;
     if let Some(fabric) = &server.fabric {
         fabric.checkpoint(&next_reservation.config.state)?;
@@ -333,7 +335,7 @@ fn read_snapshot(
     };
     let snapshot: proto::RouterSnapshot =
         proto::parse(&bytes).ok_or("malformed network state file")?;
-    if snapshot.version != proto::ROUTER_SNAPSHOT_VERSION
+    if !snapshot.supported()
         || proto::encode_router_snapshot(&snapshot).as_deref() != Some(bytes.as_slice())
     {
         return Err("unsupported or non-canonical network snapshot".into());
@@ -355,8 +357,12 @@ pub(crate) fn replace_snapshot(path: &Path, bytes: &[u8]) -> Result<(), BenchErr
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".tmp.{}", std::process::id()));
+    // A restarted container can reuse the same PID while a previous
+    // interrupted write is still present. Never consume or truncate it.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let temp = path.with_added_extension(format!("tmp.{}.{stamp}", std::process::id()));
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -626,6 +632,7 @@ mod tests {
             addresses: vec![],
             routes: vec![],
             replay: vec![],
+            aps_seq: None,
         }
     }
 
@@ -657,6 +664,79 @@ mod tests {
             change(&mut wrong.config.state);
             assert!(validate_coordinator(&wrong, &expected).is_err());
         }
+    }
+
+    #[test]
+    fn managed_restart_accepts_only_forward_snapshots_and_complete_floors() {
+        use clap::Parser;
+        let dir = std::env::temp_dir().join(format!("zloe-floor-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("coordinator.snapshot");
+        let floor = dir.join("coordinator.floor");
+        let config = format!("durable=1\n{NETWORK}coordinator_eui=0101010101010101\n");
+        replace_snapshot(&dir.join("coordinator.conf"), config.as_bytes()).unwrap();
+        replace_snapshot(&floor, b"0101010101010101 0 0\n").unwrap();
+        let mut saved = snapshot();
+        saved.config.state.network_key_tx_counter = 0;
+        saved.config.state.aps_frame_counter = 0;
+        write_snapshot(&path, &saved).unwrap();
+        let start = || {
+            let mut args = crate::Args::try_parse_from([
+                "ziggurat",
+                "--fabric",
+                dir.to_str().unwrap(),
+                "--coordinator-eui",
+                "0101010101010101",
+                "--zloe-security",
+                "psk",
+                "--zloe-port",
+                "19790",
+                "--listen",
+                "127.0.0.1:9999",
+            ])
+            .unwrap();
+            crate::fabric::Fabric::from_args(&mut args)
+                .unwrap()
+                .unwrap()
+        };
+        let first = start();
+        first.validate(&config, &saved.config.state).unwrap();
+        // A partial temp left by an earlier process with the same PID must
+        // neither block restart nor replace the authoritative snapshot.
+        let tmp = path.with_added_extension(format!("tmp.{}", std::process::id()));
+        fs::write(&tmp, [0]).unwrap();
+        advance_reservation(&mut saved, COORDINATOR_LEASE).unwrap();
+        write_snapshot(&path, &saved).unwrap();
+        assert_eq!(fs::read(&tmp).unwrap(), [0]);
+        drop(first); // interruption between snapshot and floor
+        let restarted = start();
+        let mut recovered = read_snapshot(&path).unwrap().unwrap();
+        restarted
+            .validate(&config, &recovered.config.state)
+            .unwrap();
+        advance_reservation(&mut recovered, COORDINATOR_LEASE).unwrap();
+        write_snapshot(&path, &recovered).unwrap();
+        let state = &recovered.config.state;
+        restarted.checkpoint(state).unwrap();
+        let good = fs::read(&floor).unwrap();
+        for aps in [true, false] {
+            let mut stale = state.clone();
+            if aps {
+                stale.aps_frame_counter -= 1;
+            } else {
+                stale.network_key_tx_counter -= 1;
+            }
+            assert!(restarted.validate(&config, &stale).is_err());
+            assert!(restarted.checkpoint(&stale).is_err());
+            assert_eq!(fs::read(&floor).unwrap(), good);
+        }
+        for cut in 0..good.len() {
+            fs::write(&floor, &good[..cut]).unwrap();
+            assert!(restarted.validate(&config, state).is_err());
+            assert!(restarted.checkpoint(state).is_err());
+            assert_eq!(fs::read(&floor).unwrap(), &good[..cut]);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

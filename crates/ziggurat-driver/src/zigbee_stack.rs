@@ -86,6 +86,9 @@ const FRAME_COUNTER_NOTIFY_INTERVAL: u32 = 100;
 /// exhausts the heap (fatal on the MCU). When full we drop the oldest event: a client
 /// that wasn't reading has already missed it and re-syncs on reconnect.
 const NOTIFICATION_QUEUE_CAP: usize = 64;
+/// Ethernet APs can deliver several radio queues in one scheduler turn.
+/// Match the server hub's bounded backlog without changing MCU memory use.
+const FABRIC_NOTIFICATION_QUEUE_CAP: usize = 1024;
 
 /// Channels 11 to 26 of channel page 0, the default `apsChannelMaskList`.
 const ALL_2400_MHZ_CHANNELS: u32 = 0x07FF_F800;
@@ -973,14 +976,22 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
     /// full (the client isn't draining the link) the oldest event is dropped rather than
     /// growing the queue without bound, which would exhaust the heap on the MCU.
     pub(crate) fn push_notification(&self, notification: ZigbeeNotification) {
+        let capacity = if self.radio.has_local_radio() {
+            NOTIFICATION_QUEUE_CAP
+        } else {
+            FABRIC_NOTIFICATION_QUEUE_CAP
+        };
         let mut notifications = self.notifications.lock();
-        while notifications.len() >= NOTIFICATION_QUEUE_CAP {
+        let full = notifications.len() >= capacity;
+        if full {
             notifications.pop_front();
         }
         notifications.push_back(notification);
         drop(notifications);
-
         self.notification_wake.notify_one();
+        if full {
+            tracing::warn!("Stack notification queue full, dropping oldest event");
+        }
     }
 
     /// The `(device_type, rx_on_when_idle)` for a `DeviceJoined` notification, read back

@@ -1,6 +1,10 @@
 // Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE smoke test: two backbone nodes over loopback, each wrapping a fake radio.
 
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +12,7 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use ziggurat_ieee_802154::types::{Eui64, Nwk, PanId};
 use ziggurat_phy::*;
-use ziggurat_phy_zloe::{DenyList, ZloeConfig, ZloePhy};
+use ziggurat_phy_zloe::{DenyList, ZloeConfig, ZloePhy, ZloeRx, Zls2Peer};
 
 #[derive(Default)]
 struct FakeState {
@@ -262,19 +266,30 @@ async fn mdns_discovery() {
         .unwrap();
 }
 
-/// The coordinator runs the managed registry. Each simulated AP uses the
-/// existing one-session profile, with its own independent pair of state files.
-#[tokio::test(flavor = "multi_thread")]
-async fn managed_zls2_live_membership_and_fanout() {
-    use std::fs::{self, DirBuilder, OpenOptions};
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    use ziggurat_phy_zloe::Zls2Peer;
+fn port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
 
-    let root = std::env::temp_dir().join(format!("zls2-growth-{}", std::process::id()));
-    DirBuilder::new().mode(0o700).create(&root).unwrap();
-    let state = |id: u8, sender: u8| {
-        let dir = root.join(format!("{id}-{sender}"));
+struct Lab(PathBuf);
+
+impl Lab {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "zls2-lab-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self(dir)
+    }
+    fn state(&self, id: u8, sender: u8) -> PathBuf {
+        let dir = self.0.join(format!("{id}-{sender}"));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let path = dir.join("state");
         let mut data = [0; 64];
@@ -289,15 +304,43 @@ async fn managed_zls2_live_membership_and_fanout() {
             .write_all(&data)
             .unwrap();
         path
-    };
-    let port = || {
-        std::net::UdpSocket::bind("127.0.0.1:0")
+    }
+
+    async fn ap(
+        &self,
+        id: u8,
+        ap_port: u16,
+        remote: u16,
+    ) -> (ZloePhy<FakeRadio>, ZloeRx, Zls2Peer) {
+        let mut cfg = zloe_config(ap_port, remote, false, 1);
+        cfg.psk_state = Some(self.state(id, id));
+        let ap = ZloePhy::new(FakeRadio(Arc::default()), cfg)
+            .await
             .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
-    let coordinator_port = port();
+            .ethernet_only()
+            .unwrap();
+        let nwk = u16::from(id) * 31;
+        ap.reconfigure(&config(id, nwk)).await.unwrap();
+        ap.set_extended_pan_id(Eui64([0x5a; 8]));
+        let rx = ap.subscribe_rx();
+
+        let peer = Zls2Peer {
+            addr: ([127, 0, 0, 1], ap_port).into(),
+            nwk: Nwk(nwk),
+            eui64: Eui64([id; 8]),
+            state: self.state(id, 1),
+        };
+        (ap, rx, peer)
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn managed(coordinator_port: u16) -> (ZloePhy<FakeRadio>, Arc<FakeState>) {
     let radio = Arc::new(FakeState::default());
     let mut cfg = zloe_config(coordinator_port, 0, false, 1);
     assert!(
@@ -312,6 +355,16 @@ async fn managed_zls2_live_membership_and_fanout() {
     assert!(!coord.has_local_radio());
     coord.reconfigure(&config(1, 0)).await.unwrap();
     coord.set_extended_pan_id(Eui64([0x5a; 8]));
+    (coord, radio)
+}
+
+/// The coordinator runs the managed registry. Each simulated AP uses the
+/// existing one-session profile, with its own independent pair of state files.
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_zls2_live_membership_and_fanout() {
+    let lab = Lab::new();
+    let coordinator_port = port();
+    let (coord, radio) = managed(coordinator_port).await;
     let mut uplink = coord.subscribe_rx();
     assert!(
         coord
@@ -326,25 +379,10 @@ async fn managed_zls2_live_membership_and_fanout() {
     let mut aps = Vec::new();
     let mut enrolled = Vec::new();
     for id in 2..=10 {
-        let ap_port = port();
-        let mut cfg = zloe_config(ap_port, coordinator_port, false, 1);
-        cfg.psk_state = Some(state(id, id));
-        let ap = ZloePhy::new(FakeRadio(Arc::default()), cfg)
-            .await
-            .unwrap()
-            .ethernet_only()
-            .unwrap();
-        let nwk = u16::from(id) * 31;
-        ap.reconfigure(&config(id, nwk)).await.unwrap();
-        ap.set_extended_pan_id(Eui64([0x5a; 8]));
-        let rx = ap.subscribe_rx();
+        let (ap, rx, peer) = lab.ap(id, port(), coordinator_port).await;
+        let nwk = peer.nwk.0;
         aps.push((ap, rx));
-        enrolled.push(Zls2Peer {
-            addr: ([127, 0, 0, 1], ap_port).into(),
-            nwk: Nwk(nwk),
-            eui64: Eui64([id; 8]),
-            state: state(id, 1),
-        });
+        enrolled.push(peer);
         coord.replace_peers(enrolled.clone()).unwrap();
         assert_eq!(coord.managed_peers().len(), enrolled.len());
         assert_eq!(
@@ -407,5 +445,151 @@ async fn managed_zls2_live_membership_and_fanout() {
     assert!(radio.rx.lock().is_none());
     coord.replace_peers(vec![]).unwrap();
     assert!(coord.managed_peers().is_empty());
-    fs::remove_dir_all(root).unwrap();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fault {
+    DropData,
+    DropAck,
+    DelayAck,
+    Reorder,
+    Partition,
+    NoReturnPath,
+}
+
+// One opaque UDP relay on AP A's path. AP B remains directly connected.
+// Only one acknowledged unicast is in flight on A, so direction identifies
+// data vs ACK without decoding or forging any authenticated packets.
+async fn exercise_fault(fault: Fault) {
+    use tokio::net::UdpSocket;
+    let lab = Lab::new();
+    let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let via = relay.local_addr().unwrap();
+    let server = port();
+    let (coord, radio) = managed(server).await;
+    let mut uplink = coord.subscribe_rx();
+    let edge = port();
+    let (a, mut rx_a, mut peer_a) = lab.ap(2, edge, via.port()).await;
+    peer_a.addr = via;
+    let (_b, mut rx_b, peer_b) = lab.ap(3, port(), server).await;
+    let (dest_a, dest_b) = (peer_a.nwk.0, peer_b.nwk.0);
+    coord.replace_peers(vec![peer_a, peer_b]).unwrap();
+    let mut buf = [0; 1024];
+    let mut held = None;
+    let (mut data, mut acks) = (0, 0);
+    let original = data_frame(dest_a, 0, true);
+    let healthy = data_frame(dest_b, 0, true);
+    let traffic = async {
+        tokio::join!(
+            coord.transmit(original.clone()),
+            coord.transmit(healthy.clone())
+        )
+    };
+    let impaired = async {
+        loop {
+            let (n, from) = relay.recv_from(&mut buf).await.unwrap();
+            let packet = &buf[..n];
+            let to = if from.port() == server {
+                data += 1;
+                match fault {
+                    Fault::Partition => continue,
+                    Fault::DropData if data == 1 => continue,
+                    Fault::Reorder if data == 1 => {
+                        held = Some(packet.to_vec());
+                        continue;
+                    }
+                    _ => edge,
+                }
+            } else {
+                assert_eq!(from.port(), edge);
+                acks += 1;
+                match fault {
+                    Fault::NoReturnPath => continue,
+                    Fault::DropAck if acks == 1 => continue,
+                    Fault::DelayAck if acks > 1 => continue,
+                    Fault::DelayAck => {
+                        tokio::time::sleep(Duration::from_millis(65)).await;
+                    }
+                    _ => {}
+                }
+                server
+            };
+            relay.send_to(packet, ("127.0.0.1", to)).await.unwrap();
+            if let Some(stale) = held.take() {
+                relay.send_to(&stale, ("127.0.0.1", edge)).await.unwrap();
+            }
+        }
+    };
+    let (result, other) = tokio::select! {
+        done = traffic => done,
+        () = impaired => unreachable!(),
+    };
+    assert_eq!(other.unwrap(), TxResult::Acked);
+    assert_eq!(rx_b.recv().await.unwrap().psdu, healthy.psdu);
+    let partitioned = matches!(fault, Fault::Partition | Fault::NoReturnPath);
+    assert_eq!(
+        result.unwrap(),
+        if partitioned {
+            TxResult::NoAck
+        } else {
+            TxResult::Acked
+        },
+        "{fault:?}"
+    );
+    assert!(data >= 2, "{fault:?}: no retransmission");
+    if partitioned {
+        assert_eq!(data, 3, "retry budget");
+    }
+    if fault == Fault::NoReturnPath {
+        assert!(acks > 0);
+    }
+    if fault == Fault::DropAck {
+        assert!(acks >= 2);
+    }
+    if fault != Fault::Partition {
+        assert_eq!(rx_a.recv().await.unwrap().psdu, original.psdu);
+    }
+
+    // Restore forwarding in both directions without replacing either session.
+    // A distinct marker detects any duplicate or previously blocked delivery.
+    let mut marker = original.clone();
+    marker.psdu[2] += 1;
+    let recover = async {
+        assert_eq!(
+            coord.transmit(marker.clone()).await.unwrap(),
+            TxResult::Acked
+        );
+        assert_eq!(rx_a.recv().await.unwrap().psdu, marker.psdu);
+        let reply = data_frame(0, dest_a, true);
+        assert_eq!(a.transmit(reply.clone()).await.unwrap(), TxResult::Acked);
+        assert_eq!(uplink.recv().await.unwrap().psdu, reply.psdu);
+    };
+    tokio::pin!(recover);
+    loop {
+        tokio::select! {
+            () = &mut recover => break,
+            received = relay.recv_from(&mut buf) => {
+                let (n, from) = received.unwrap();
+                let to = if from.port() == server { edge } else { server };
+                relay.send_to(&buf[..n], ("127.0.0.1", to)).await.unwrap();
+            }
+        }
+    }
+    assert!(radio.sent.lock().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_zls2_ethernet_faults_and_recovery() {
+    for fault in [
+        Fault::DropData,
+        Fault::DropAck,
+        Fault::DelayAck,
+        Fault::Reorder,
+        Fault::Partition,
+        Fault::NoReturnPath,
+    ] {
+        tokio::time::timeout(Duration::from_secs(5), exercise_fault(fault))
+            .await
+            .unwrap_or_else(|_| panic!("{fault:?} timed out"));
+    }
 }

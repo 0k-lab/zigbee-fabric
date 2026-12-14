@@ -20,4 +20,4 @@ docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 --user 1000:10
     -v "$modules:/app/node_modules:ro" -v "$js/tests/mqtt.test.cjs:/app/mqtt.test.cjs:ro" \
     -v "$js/tests/fixture.cjs:/app/fixture.cjs:ro" -v "$PWD/tools/multi-ap.cjs:/app/multi-ap.cjs:ro" \
     -w /app "$image" \
-    node multi-ap.cjs "${1:-12}"
+    node multi-ap.cjs "${1:-12}" "${2:-0}"

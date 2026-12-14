@@ -6,11 +6,11 @@ and one remote radio. Keep production and lab identities separate.
 
 ## Next test
 
-Investigate intermittent delivery to sleepy devices after AP re-enrollment
-and stack restart. Also trace a missed network acknowledgement during
-the two-zone simulation. The [regression record](evidence/monorepo.md#observations)
-contains failed and passing runs. Collect poll, queue, acknowledgement and
-disk timings under concurrent load on durable Linux storage.
+Repeat [concurrent reports](evidence/load.md) on durable Linux storage
+under sustained CPU and I/O load. Compare AP acknowledgements with actual
+adapter delivery. Capture queue depth, disk latency and recovery time.
+The [delivery tests](evidence/delivery.md) cover cross-zone traffic,
+sleepy polls, Ethernet faults and the v2 coordinator snapshot.
 
 ```sh
 cargo test --locked -p ziggurat-sim --test distributed -- --test-threads=1
@@ -33,8 +33,9 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| Recovery | A partial state write can prevent startup. A full rollback can bypass local counter checks. Test interrupted writes, power loss and an independent rollback safeguard. |
-| Capacity | The [64-peer trial](evidence/path1.md) measured transport sessions. Saturate one AP and measure delivery through others. Record latency, queue depth, address conflicts, memory and admission failures. |
+| Recovery | [Interrupted writes](evidence/recovery.md) are covered in software. Test real power cuts and an independent rollback safeguard. Restoring every file can defeat local checks. |
+| Capacity | Short bursts covered 64 simulated APs and 256 source addresses. Test sustained overload, resource limits and address conflicts. Transport ACKs alone cannot establish application delivery. |
+| Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |

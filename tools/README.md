@@ -33,6 +33,9 @@ path to the matching static `libmbedcrypto.a`.
 Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
 The containers use loopback only. The number selects the simulated AP
 workload. The minimum of three covers growth and rejection scenarios.
+Add a second argument for synthetic device addresses per AP. For example,
+`sh tools/test-linux.sh 64 4` checks 256 reports and repeats with one
+busy AP. See [workload and limits](../docs/evidence/load.md).
 
 See [tested versions and results](../docs/evidence/monorepo.md). Keep machine paths
 and site automation in ignored `.local/`.

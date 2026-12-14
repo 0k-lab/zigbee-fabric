@@ -168,21 +168,13 @@ impl Session {
             .unwrap()
     }
 
-    pub(super) fn load(path: &Path, peer: SocketAddr) -> io::Result<Self> {
-        let path = std::path::absolute(path)?;
-        let directory = File::open(path.parent().ok_or_else(invalid)?)?;
-        directory.try_lock()?;
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.mode() & 0o077 != 0
-            || directory.metadata()?.mode() & 0o077 != 0
-            || meta.len() != 64
-        {
+    fn read_state(path: &Path) -> io::Result<[u8; 64]> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 || meta.len() != 64 {
             return Err(invalid());
         }
         let mut state = [0; 64];
-        File::open(&path)?.read_exact(&mut state)?;
+        File::open(path)?.read_exact(&mut state)?;
         let local = number(&state[32..40]);
         let remote = number(&state[48..56]);
         let sent = number(&state[40..48]);
@@ -194,24 +186,42 @@ impl Session {
         {
             return Err(invalid());
         }
+        Ok(state)
+    }
+
+    fn load_locked(path: &Path, peer: SocketAddr) -> io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        let directory = File::open(path.parent().ok_or_else(invalid)?)?;
+        directory.try_lock()?;
+        if directory.metadata()?.mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+        let state = Self::read_state(&path)?;
         Ok(Self {
             peer,
             directory,
             path,
             state,
-            sent,
+            sent: number(&state[40..48]),
             binding: None,
             failed: false,
         })
+    }
+
+    pub(super) fn load(path: &Path, peer: SocketAddr) -> io::Result<Self> {
+        let s = Self::load_locked(path, peer)?;
+        // A single-peer session cannot validate a managed checkpoint.
+        match fs::symlink_metadata(s.floor_path()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(s),
+            _ => Err(invalid()),
+        }
     }
 
     // A separate authenticated checkpoint detects partial state restores,
     // including a restored zero lease. Neither file can detect rollback of
     // the entire directory without an independent durable trust anchor.
     fn floor_path(&self) -> PathBuf {
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(".floor");
-        PathBuf::from(name)
+        self.path.with_added_extension("floor")
     }
 
     fn floor_tag(&self, eui: Eui64) -> hmac::Tag {
@@ -224,7 +234,7 @@ impl Session {
     }
 
     fn load_managed(peer: &Zls2Peer) -> io::Result<Self> {
-        let mut s = Self::load(&peer.state, peer.addr)?;
+        let mut s = Self::load_locked(&peer.state, peer.addr)?;
         s.binding = Some(peer.eui64);
         let floor = s.floor_path();
         let tag = s.floor_tag(peer.eui64);
@@ -235,8 +245,9 @@ impl Session {
                     && meta.mode() & 0o077 == 0
                     && meta.len() == 32 =>
             {
-                if fs::read(&floor)? != tag.as_ref() {
-                    return Err(invalid());
+                let committed = fs::read(&floor)?;
+                if committed != tag.as_ref() {
+                    s.finish_pending(peer.eui64, &committed)?;
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound && s.state[40..] == [0; 24] => {
@@ -247,10 +258,29 @@ impl Session {
         Ok(s)
     }
 
-    fn store(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".next");
-        let tmp = PathBuf::from(name);
+    // Only the authenticated floor can commit a pending update. It must be
+    // exactly one lease reservation or a forward replay-window update.
+    fn finish_pending(&mut self, eui: Eui64, committed: &[u8]) -> io::Result<()> {
+        let tmp = self.path.with_added_extension("next");
+        let next = Self::read_state(&tmp).map_err(|_| invalid())?;
+        let sent = number(&next[40..48]);
+        let reserve = self.sent.checked_add(LEASE) == Some(sent) && self.state[48..] == next[48..];
+        let receive = self.sent == sent
+            && (self.state[48..56] == [0; 8] || self.state[48..56] == next[48..56])
+            && number(&self.state[56..]) < number(&next[56..]);
+        if self.state[..40] != next[..40] || !(reserve || receive) {
+            return Err(invalid());
+        }
+        self.state = next;
+        self.sent = sent;
+        if self.floor_tag(eui).as_ref() != committed {
+            return Err(invalid());
+        }
+        self.publish(tmp, &self.path)
+    }
+
+    fn stage(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
+        let tmp = path.with_added_extension("next");
         if tmp.try_exists()? {
             fs::remove_file(&tmp)?;
         }
@@ -261,18 +291,29 @@ impl Session {
             .open(&tmp)?;
         file.write_all(data)?;
         file.sync_all()?;
+        Ok(tmp)
+    }
+
+    fn publish(&self, tmp: PathBuf, path: &Path) -> io::Result<()> {
         fs::rename(tmp, path)?;
         self.directory.sync_all()
     }
 
-    // Never release plaintext or spend a nonce until both writes are durable.
-    // An ambiguous commit or a crash between writes fails closed.
+    fn store(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        self.publish(Self::stage(path, data)?, path)
+    }
+
+    // Make the staged state durable before replacing the floor. If interrupted,
+    // the floor authenticates either the original file or its staged successor.
+    // Never release plaintext or spend a nonce before the final directory sync.
     fn commit(&mut self) -> io::Result<()> {
         self.failed = true;
-        self.store(&self.path, &self.state)?;
+        let tmp = Self::stage(&self.path, &self.state)?;
         if let Some(eui) = self.binding {
+            self.directory.sync_all()?;
             self.store(&self.floor_path(), self.floor_tag(eui).as_ref())?;
         }
+        self.publish(tmp, &self.path)?;
         self.failed = false;
         Ok(())
     }
@@ -303,6 +344,36 @@ impl Session {
     }
 
     pub(super) fn open<'a>(&mut self, from: SocketAddr, wire: &'a mut [u8]) -> Option<&'a [u8]> {
+        let plain = self.open_pending(from, wire)?;
+        self.commit_replay().then_some(plain)
+    }
+
+    /// Authenticate in arrival order under the same session lock. Persist the
+    /// highest accepted counter before allowing any frame to reach the caller.
+    pub(super) fn open_batch<'a>(
+        &mut self,
+        from: SocketAddr,
+        wires: impl IntoIterator<Item = &'a mut [u8]>,
+    ) -> Vec<&'a [u8]> {
+        let mut accepted: Vec<_> = wires
+            .into_iter()
+            .filter_map(|wire| self.open_pending(from, wire))
+            .collect();
+        if !accepted.is_empty() && !self.commit_replay() {
+            accepted.clear();
+        }
+        accepted
+    }
+
+    fn commit_replay(&mut self) -> bool {
+        if let Err(err) = self.commit() {
+            tracing::error!("ZLS2 replay commit failed: {err}");
+            return false;
+        }
+        true
+    }
+
+    fn open_pending<'a>(&mut self, from: SocketAddr, wire: &'a mut [u8]) -> Option<&'a [u8]> {
         if self.failed
             || from != self.peer
             || !(HEADER + TAG + 1..=HEADER + TAG + MAX).contains(&wire.len())
@@ -328,10 +399,6 @@ impl Session {
             .ok()?;
         self.state[48..56].copy_from_slice(&sender.to_be_bytes());
         self.state[56..].copy_from_slice(&counter.to_be_bytes());
-        if let Err(err) = self.commit() {
-            tracing::error!("ZLS2 replay commit failed: {err}");
-            return None;
-        }
         Some(plain)
     }
 }
@@ -439,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_rejects_reassigned_state_rollback_and_torn_checkpoint() {
+    fn managed_rejects_reassignment_and_rollback_before_and_after_failed_commit() {
         let f = Fixture::new();
         let p = peer(&f, 2);
         let original = fs::read(&f.0).unwrap();
@@ -458,14 +525,123 @@ mod tests {
             LEASE + 1
         );
         drop(resumed);
+        // Failure before publishing the new floor leaves the old pair intact.
+        let before = fs::read(&f.0).unwrap();
         fs::create_dir(checkpoint.with_extension("floor.next")).unwrap();
         let mut torn = Session::load_managed(&p).unwrap();
         assert!(torn.seal(p.addr, b"torn").is_err());
         assert!(torn.failed);
         drop(torn);
-        assert!(Session::load_managed(&p).is_err());
+        assert!(fs::read(&f.0).unwrap() == before);
+        assert_eq!(Session::load_managed(&p).unwrap().sent, 2 * LEASE);
+        assert!(Session::load(&f.0, p.addr).is_err());
         fs::remove_file(checkpoint).unwrap();
         assert!(Session::load_managed(&p).is_err());
+    }
+
+    #[test]
+    fn managed_restart_finishes_only_the_committed_lease() {
+        let f = Fixture::new();
+        let p = peer(&f, 2);
+        let mut s = Session::load_managed(&p).unwrap();
+        let floor = s.floor_path();
+        s.seal(p.addr, b"first").unwrap();
+        drop(s);
+        let prior = fs::read(&f.0).unwrap();
+        let prior_tag = fs::read(&floor).unwrap();
+        let mut s = Session::load_managed(&p).unwrap();
+        s.seal(p.addr, b"second").unwrap();
+        drop(s);
+        let committed = fs::read(&f.0).unwrap();
+        let tag = fs::read(&floor).unwrap();
+
+        // Even an authentic old candidate and its matching tag cannot lower
+        // the reservation of an intact, newer state file.
+        Session::stage(&f.0, &prior).unwrap();
+        fs::write(&floor, prior_tag).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        assert!(fs::read(&f.0).unwrap() == committed);
+
+        // Crash after the new floor is durable but before the state rename.
+        fs::write(&floor, &tag).unwrap();
+        fs::write(&f.0, &prior).unwrap();
+        let pending = Session::stage(&f.0, &committed).unwrap();
+        fs::write(&pending, &committed[..63]).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        fs::write(&pending, &committed).unwrap();
+        assert!(Session::load_managed(&peer(&f, 3)).is_err());
+        let mut damaged = tag.clone();
+        damaged[1] ^= 1;
+        fs::write(&floor, &damaged).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        fs::write(&floor, tag).unwrap();
+        assert!(fs::read(&f.0).unwrap() == prior);
+        let backup = f.0.with_added_extension("backup");
+        fs::rename(&f.0, &backup).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        fs::rename(backup, &f.0).unwrap();
+
+        let restored = Session::load_managed(&p).unwrap();
+        assert_eq!(restored.sent, 2 * LEASE);
+        assert!(!pending.exists());
+        assert!(fs::read(&f.0).unwrap() == committed);
+        drop(restored);
+        let next = Session::load_managed(&p)
+            .unwrap()
+            .seal(p.addr, b"third")
+            .unwrap();
+        assert_eq!(number(&next[13..21]), 2 * LEASE + 1);
+    }
+
+    #[test]
+    fn managed_batch_commits_before_delivery_and_recovers_replay_window() {
+        let (a, b) = (Fixture::new(), Fixture::new());
+        let p = peer(&b, 2);
+        let mut tx = a.session();
+        tx.state[39] = 3;
+        let mut rx = Session::load_managed(&p).unwrap();
+        let frame = |tx: &mut Session, n| tx.seal(addr(), &[n]).unwrap();
+        let mut initial = frame(&mut tx, 1);
+        assert!(rx.open(p.addr, &mut initial).is_some());
+        let prior = fs::read(&b.0).unwrap();
+        let first = frame(&mut tx, 2);
+        let late = frame(&mut tx, 3);
+        let last = frame(&mut tx, 4);
+        let mut corrupt = late.clone();
+        corrupt[HEADER] ^= 1;
+        let mut frames = [first.clone(), first, corrupt, last.clone(), late];
+        let accepted = rx.open_batch(p.addr, frames.iter_mut().map(Vec::as_mut_slice));
+        assert_eq!(accepted, vec![&[2], &[4]]);
+        let committed = fs::read(&b.0).unwrap();
+        drop(rx);
+
+        // Recreate a crash after the batch checkpoint, before the state rename.
+        Session::stage(&b.0, &committed).unwrap();
+        let mut wrong_sender = prior.clone();
+        wrong_sender[55] ^= 1;
+        fs::write(&b.0, wrong_sender).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        fs::write(&b.0, prior).unwrap();
+        let mut rx = Session::load_managed(&p).unwrap();
+        assert!(rx.open(p.addr, &mut last.clone()).is_none());
+        assert!(fs::read(&b.0).unwrap() == committed);
+
+        // Failed persistence must suppress every authenticated frame and
+        // poison the session. Nothing in this batch was acknowledged.
+        let mut batch = [frame(&mut tx, 5), frame(&mut tx, 6)];
+        let blocked = rx.floor_path().with_added_extension("next");
+        fs::create_dir(&blocked).unwrap();
+        assert!(
+            rx.open_batch(p.addr, batch.iter_mut().map(Vec::as_mut_slice))
+                .is_empty()
+        );
+        assert!(rx.failed);
+        assert!(rx.seal(p.addr, b"ack").is_err());
+        drop(rx);
+        fs::remove_dir(blocked).unwrap();
+        let mut rx = Session::load_managed(&p).unwrap();
+        assert!(rx.open(p.addr, &mut last.clone()).is_none());
+        assert!(rx.open(p.addr, &mut frame(&mut tx, 7)).is_some());
     }
 
     #[tokio::test]
@@ -536,14 +712,17 @@ mod tests {
             .to_bytes()
         };
 
+        let receive = |from, generation, batch: &mut [Vec<u8>]| {
+            socket.receive_managed(&shared, &pending, batch, from, generation)
+        };
         // B cannot acknowledge A's request as itself or by impersonating A.
         for claim in [&pb, &pa] {
-            let mut wire = sender_b.seal(addr(), &ack(claim)).unwrap();
-            socket.receive(&shared, &pending, &mut wire, pb.addr, Some(binding_b));
+            let wire = sender_b.seal(addr(), &ack(claim)).unwrap();
+            receive(pb.addr, binding_b, &mut [wire]);
             assert!(result.try_recv().is_err());
         }
-        let mut wire = sender_a.seal(addr(), &ack(&pa)).unwrap();
-        socket.receive(&shared, &pending, &mut wire, pa.addr, Some(binding));
+        let wire = sender_a.seal(addr(), &ack(&pa)).unwrap();
+        receive(pa.addr, binding, &mut [wire]);
         result.try_recv().unwrap();
 
         let mut data = WireHeader {
@@ -556,55 +735,19 @@ mod tests {
         }
         .to_bytes();
         data.extend_from_slice(&[0x61, 0x88, 1, 0x34, 0x12, 0, 0, 3, 0, 7, 9]);
-        let mut wrong_mac = sender_a.seal(addr(), &data).unwrap();
-        assert!(
-            socket
-                .receive(&shared, &pending, &mut wrong_mac, pa.addr, Some(binding))
-                .is_none()
-        );
+        let wrong_mac = sender_a.seal(addr(), &data).unwrap();
+        assert!(receive(pa.addr, binding, &mut [wrong_mac]).is_empty());
         assert!(rx.try_recv().is_err());
         data[crate::HEADER_LEN + 7] = 2;
         let frame = sender_a.seal(addr(), &data).unwrap();
-        assert!(
-            socket
-                .receive(
-                    &shared,
-                    &pending,
-                    &mut frame.clone(),
-                    pb.addr,
-                    Some(binding_b)
-                )
-                .is_none()
-        );
-        assert!(
-            socket
-                .receive(
-                    &shared,
-                    &pending,
-                    &mut frame.clone(),
-                    pa.addr,
-                    Some(binding)
-                )
-                .is_some()
-        );
+        assert!(receive(pb.addr, binding_b, &mut [frame.clone()]).is_empty());
+        // A replay gets no ACK, a freshly sealed retry gets an ACK, and only
+        // the original payload reaches the stack, even in a shared batch.
+        let retry = sender_a.seal(addr(), &data).unwrap();
+        let mut batch = [frame.clone(), frame.clone(), retry];
+        assert_eq!(receive(pa.addr, binding, &mut batch).len(), 2);
         rx.try_recv().unwrap();
-        assert!(
-            socket
-                .receive(
-                    &shared,
-                    &pending,
-                    &mut frame.clone(),
-                    pa.addr,
-                    Some(binding)
-                )
-                .is_none()
-        );
-        let mut retry = sender_a.seal(addr(), &data).unwrap();
-        assert!(
-            socket
-                .receive(&shared, &pending, &mut retry, pa.addr, Some(binding))
-                .is_some()
-        );
+        assert!(receive(pa.addr, binding, &mut [frame.clone()]).is_empty());
         assert!(rx.try_recv().is_err());
 
         let Some(Sessions::Managed(peers)) = &socket.session else {
@@ -624,46 +767,16 @@ mod tests {
         // even if the same AP is reachable at its new endpoint.
         let next = sender_a.seal(addr(), &ack(&pa)).unwrap();
         let before = peers.read().entries[&moved.addr].session.lock().state;
-        socket.receive(
-            &shared,
-            &pending,
-            &mut next.clone(),
-            moved.addr,
-            Some(binding),
-        );
+        receive(moved.addr, binding, &mut [next]);
         assert!(peers.read().entries[&moved.addr].session.lock().state == before);
-        let mut revoked = sender_b.seal(addr(), &ack(&pb)).unwrap();
-        assert!(
-            socket
-                .receive(&shared, &pending, &mut revoked, pb.addr, Some(binding_b))
-                .is_none()
-        );
-        assert!(
-            socket
-                .receive(
-                    &shared,
-                    &pending,
-                    &mut frame.clone(),
-                    moved.addr,
-                    Some(moved_binding)
-                )
-                .is_none()
-        );
+        let revoked = sender_b.seal(addr(), &ack(&pb)).unwrap();
+        assert!(receive(pb.addr, binding_b, &mut [revoked]).is_empty());
+        assert!(receive(moved.addr, moved_binding, &mut [frame.clone()]).is_empty());
         peers.write().replace(vec![], &shared).unwrap();
         assert!(shared.lock().peers.is_empty());
         peers.write().replace(vec![moved.clone()], &shared).unwrap();
         let moved_binding = peers.read().entries[&moved.addr].binding;
-        assert!(
-            socket
-                .receive(
-                    &shared,
-                    &pending,
-                    &mut frame.clone(),
-                    moved.addr,
-                    Some(moved_binding)
-                )
-                .is_none()
-        );
+        assert!(receive(moved.addr, moved_binding, &mut [frame]).is_empty());
     }
 
     fn esp(input: &[u8], seq: Option<u64>) -> Option<Vec<u8>> {

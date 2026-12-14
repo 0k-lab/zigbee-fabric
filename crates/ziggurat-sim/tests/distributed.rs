@@ -99,10 +99,13 @@ fn network_config(role: NwkDeviceType, nwk: Nwk, ieee: Eui64) -> NetworkConfig {
 
 fn fast_tunables() -> Tunables {
     let tunables = Tunables::default();
+    // A router is a new child for two link-status periods. Leave room for
+    // the Update Device and Tunnel flights (up to 350 ms each over ZLS2).
+    // This still accelerates the normal 15 s cadence by a factor of 37.5.
     tunables
-        .set("link_status_period", 100_000)
+        .set("link_status_period", 400_000)
         .expect("valid microsecond duration");
-    // The default 1 s jitter exceeds the shortened 100 ms test period,
+    // The default 1 s jitter exceeds the shortened 400 ms test period,
     // turning the periodic task into a stream of immediate broadcasts.
     tunables
         .set("link_status_jitter", 10_000)
@@ -586,7 +589,30 @@ async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, seque
     )
     .await;
     sent.delivered().await.unwrap();
-    wait_for_payload(child, Nwk(0x0000), &downlink).await;
+    wait_for_sleepy_payload(satellite_a, child, sequence, &downlink).await;
+}
+
+// A poll releases the oldest queued frame, which can be a late retry of
+// an earlier command. Keep polling while the parent advertises pending
+// data. The original payload deadline and duplicate filter still apply.
+async fn wait_for_sleepy_payload(parent: &Stack, child: &Child, mut sequence: u8, expected: &[u8]) {
+    tokio::select! {
+        () = wait_for_payload(child, Nwk(0), expected) => {}
+        () = async {
+            loop {
+                sleep(Duration::from_millis(50)).await;
+                if parent.radio.inner().frame_pending_for(child.state.ieee_address) {
+                    sequence = sequence.wrapping_add(1);
+                    let source = Ieee802154Address::Nwk(child.state.network_address);
+                    let request = poll(parent.state.network_address, source, sequence);
+                    assert_eq!(
+                        child.radio.transmit(request).await.unwrap(),
+                        ziggurat_phy::TxResult::Acked
+                    );
+                }
+            }
+        } => unreachable!(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -631,6 +657,17 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
     .await;
     let child_nwk = child.state.network_address;
     exchange(&coordinator, &satellite_a, &child, 4).await;
+
+    // Two queued messages require two polls. Check both payloads independently.
+    for payload in [b"queued-a", b"queued-b"] {
+        send_downlink(&coordinator, &child, payload)
+            .delivered()
+            .await
+            .unwrap();
+    }
+    for (sequence, payload) in [(5, b"queued-a"), (6, b"queued-b")] {
+        wait_for_sleepy_payload(&satellite_a, &child, sequence, payload).await;
+    }
 
     // Open overlapping RF coverage after the isolated-cell exchange. Each broadcast
     // now reaches both satellites over Ethernet and over RF; ZLOE and NWK duplicate
@@ -874,6 +911,49 @@ async fn mixed_psk_isolated_router_join() {
     drop((child, router, coordinator));
     check_files(&dir).await;
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn coordinator_restart_skips_recent_aps_sequences() {
+    let medium = SimMedium::default();
+    let stack = || {
+        ZigbeeStack::<_, TokioRuntime>::new(
+            Arc::new(medium.radio()),
+            network_config(NwkDeviceType::Coordinator, Nwk(0), Eui64([1; 8])),
+            Application::default(),
+            Tunables::default(),
+            TokioSpawner::default(),
+        )
+    };
+    let old = stack();
+    old.state.core.lock().aib.aps_counter = 250;
+    let saved = protocol::router_snapshot(&old).unwrap();
+    let bytes = protocol::encode_router_snapshot(&saved).unwrap();
+    assert_eq!(bytes[0], 2);
+    assert!(protocol::parse::<protocol::RouterSnapshot>(&bytes[..bytes.len() - 1]).is_none());
+    let mut saved = protocol::parse::<protocol::RouterSnapshot>(&bytes).unwrap();
+    // Simulate traffic between the last checkpoint and a crash, including wrap.
+    let recent: Vec<_> = (0..32).map(|_| old.next_aps_counter()).collect();
+    let restored = stack();
+    restored.state.core.lock().aib.aps_counter = 250; // force an unlucky seed
+    assert!(protocol::apply_router_snapshot(&restored, &saved));
+    let next = restored.next_aps_counter();
+    assert_eq!(next, 27);
+    assert!(!recent.contains(&next));
+    saved.reserve_aps_sequence();
+    assert!(protocol::apply_router_snapshot(&restored, &saved));
+    assert_eq!(restored.next_aps_counter(), 59);
+
+    // A v1 snapshot ends before the new byte and leaves the old seed intact.
+    let mut legacy = bytes[..bytes.len() - 1].to_vec();
+    legacy[0] = 1;
+    let mut v1 = protocol::parse::<protocol::RouterSnapshot>(&legacy).unwrap();
+    assert_eq!(protocol::encode_router_snapshot(&v1).unwrap(), legacy);
+    assert!(protocol::apply_router_snapshot(&restored, &v1));
+    assert_eq!(restored.next_aps_counter(), 60);
+    v1.version = 3;
+    assert!(!protocol::apply_router_snapshot(&restored, &v1));
+    assert!(protocol::encode_router_snapshot(&v1).is_none());
 }
 
 // Only the parent and sleepy child can hear one another on simulated RF. The
@@ -1248,6 +1328,20 @@ async fn managed_two_zones_join_and_exchange() {
     for (ap, child) in &zones {
         exchange(&coordinator, ap, child, 6).await;
     }
+    // Queue both ZCL commands before waiting for either completion. Check
+    // application delivery on each child, including the indirect poll path.
+    let (parent, sleepy) = &zones[0];
+    let (_, awake) = &zones[1];
+    let on = [0x11, 0x41, 0x01];
+    let off = [0x11, 0x42, 0x00];
+    let first = send_downlink(&coordinator, sleepy, &on);
+    let second = send_downlink(&coordinator, awake, &off);
+    tokio::try_join!(first.delivered(), second.delivered()).unwrap();
+    tokio::join!(
+        wait_for_sleepy_payload(parent, sleepy, 40, &on),
+        wait_for_payload(&**awake, Nwk(0), &off)
+    );
+
     // Zone B is unreachable from zone A except via the coordinator.
     let (origin, _) = &zones[0];
     let (_, target) = &zones[1];

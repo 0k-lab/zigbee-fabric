@@ -15,8 +15,12 @@ __pycache__/
 *.pem
 *.key
 *.state
+*.state.next
 *.floor
+*.floor.next
+*.floor.tmp.*
 *.snapshot
+*.snapshot.tmp.*
 coordinator.conf
 coordinator_backup.json
 issued-*

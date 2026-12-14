@@ -96,26 +96,40 @@ impl Fabric {
         let mut ids = config
             .lines()
             .filter_map(|s| s.strip_prefix("coordinator_eui="));
-        let floor = fs::read_to_string(self.dir.join("coordinator.floor"))?;
-        let mut fields = floor.split_whitespace();
-        if ids.next() != Some(pin.as_str())
-            || ids.next().is_some()
-            || fields.next() != Some(pin.as_str())
-            || !fields
-                .next()
-                .and_then(|v| v.parse::<u32>().ok())
-                .is_some_and(|n| n <= state.network_key_tx_counter)
-            || !fields
-                .next()
-                .and_then(|v| v.parse::<u32>().ok())
-                .is_some_and(|n| n <= state.aps_frame_counter)
-            || fields.next().is_some()
-        {
-            return Err(io::Error::other(
-                "coordinator identity mismatch or stale counter lease",
-            ));
+        if ids.next() != Some(pin.as_str()) || ids.next().is_some() {
+            return Err(io::Error::other("coordinator identity mismatch"));
         }
+        self.floor_current(state)?;
         Ok(())
+    }
+
+    // A crash between atomic renames may leave a newer snapshot. Neither
+    // startup nor a live refresh may overwrite a higher or malformed floor.
+    fn floor_current(&self, state: &ziggurat_protocol::NetworkState) -> io::Result<bool> {
+        let path = self.dir.join("coordinator.floor");
+        private(&path, false)?;
+        let text = fs::read_to_string(path)?;
+        let mut fields = text.split_whitespace();
+        let bad = || io::Error::other("coordinator identity mismatch or stale counter lease");
+        let pin = self.pin();
+        if fields.next() != Some(pin.as_str()) {
+            return Err(bad());
+        }
+        let mut counter = || {
+            fields
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(bad)
+        };
+        let nwk = counter()?;
+        let aps = counter()?;
+        if text != format!("{pin} {nwk} {aps}\n")
+            || nwk > state.network_key_tx_counter
+            || aps > state.aps_frame_counter
+        {
+            return Err(bad());
+        }
+        Ok(nwk == state.network_key_tx_counter && aps == state.aps_frame_counter)
     }
 
     /// Persist a second high-water mark after the snapshot is durable and
@@ -124,6 +138,9 @@ impl Fabric {
         &self,
         state: &ziggurat_protocol::NetworkState,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.floor_current(state)? {
+            return Ok(());
+        }
         let path = self.dir.join("coordinator.floor");
         let next = format!(
             "{} {} {}\n",
@@ -131,11 +148,7 @@ impl Fabric {
             state.network_key_tx_counter,
             state.aps_frame_counter
         );
-        private(&path, false)?;
-        if fs::read_to_string(&path)? != next {
-            crate::satellite::replace_snapshot(&path, next.as_bytes())?;
-        }
-        Ok(())
+        crate::satellite::replace_snapshot(&path, next.as_bytes())
     }
 
     fn peers(&self, mut file: &File) -> io::Result<Vec<Zls2Peer>> {

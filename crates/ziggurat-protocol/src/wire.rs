@@ -418,6 +418,10 @@ pub struct RouterSnapshot {
     pub replay_count: u16,
     #[abstract_bits(length_from = replay_count)]
     pub replay: Vec<NwkReplayEntry>,
+    /// Last reserved APS duplicate-detection sequence, independent of the
+    /// 32-bit security counters. Only live coordinator checkpoints carry it.
+    #[abstract_bits(presence_from = matches!(version, 2))]
+    pub aps_seq: Option<u8>,
 }
 
 #[abstract_bits]
@@ -1284,6 +1288,9 @@ pub fn parse<T: AbstractBits>(payload: &[u8]) -> Option<T> {
 /// from [`append`]: control frames are deliberately limited to 512 bytes, while a
 /// snapshot contains complete child, key, address, route and replay tables.
 pub fn encode_router_snapshot(snapshot: &RouterSnapshot) -> Option<Vec<u8>> {
+    if !snapshot.supported() {
+        return None;
+    }
     const MAX_SNAPSHOT: usize = 16 * 1024;
     let mut storage = alloc::vec![0u8; MAX_SNAPSHOT];
     let mut writer = abstract_bits::BitWriter::from(&mut storage[..]);

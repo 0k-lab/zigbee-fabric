@@ -102,7 +102,7 @@ fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Erro
     // version and cross-check against the immutable, pinned configuration.
     let bytes = fs::read(dir.join("coordinator.snapshot"))?;
     let snapshot: proto::RouterSnapshot = proto::parse(&bytes).ok_or("invalid snapshot")?;
-    if snapshot.version != proto::ROUTER_SNAPSHOT_VERSION
+    if !snapshot.supported()
         || proto::encode_router_snapshot(&snapshot).as_deref() != Some(&bytes[..])
         || snapshot.config.role != proto::NodeRole::Coordinator
         || snapshot.config.depth != 0
@@ -163,6 +163,7 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
         addresses: vec![],
         routes: vec![],
         replay: vec![],
+        aps_seq: None,
     };
     let encoded = proto::encode_router_snapshot(&snapshot).ok_or("cannot encode snapshot")?;
     DirBuilder::new().mode(0o700).create(dir)?;

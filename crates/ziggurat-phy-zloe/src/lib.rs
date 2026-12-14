@@ -404,6 +404,41 @@ struct Stats {
 // authenticated AP binding must match as well, including across reloads.
 type Pending = Mutex<HashMap<(u32, Option<u64>), oneshot::Sender<()>>>;
 
+// A retry uses the same sequence. Keep listening between attempts, including
+// while the next UDP send waits for readiness. An abandoned transmit must
+// release its entry even when no ACK ever arrives.
+struct AckWaiter<'a> {
+    pending: &'a Pending,
+    key: (u32, Option<u64>),
+    rx: oneshot::Receiver<()>,
+}
+
+impl<'a> AckWaiter<'a> {
+    fn new(pending: &'a Pending, seq: u32, binding: Option<u64>) -> Option<Self> {
+        let key = (seq, binding);
+        let mut requests = pending.lock();
+        let std::collections::hash_map::Entry::Vacant(slot) = requests.entry(key) else {
+            return None;
+        };
+        let (tx, rx) = oneshot::channel();
+        slot.insert(tx);
+        Some(Self { pending, key, rx })
+    }
+
+    async fn wait(&mut self, limit: Duration) -> bool {
+        matches!(tokio::time::timeout(limit, &mut self.rx).await, Ok(Ok(())))
+    }
+}
+
+impl Drop for AckWaiter<'_> {
+    fn drop(&mut self) {
+        // A consumed ACK already removed its sender.
+        if !self.rx.is_terminated() {
+            self.pending.lock().remove(&self.key);
+        }
+    }
+}
+
 enum Sessions {
     Single(Mutex<psk::Session>),
     Managed(parking_lot::RwLock<psk::Registry>),
@@ -460,21 +495,28 @@ impl LinkSocket {
         from: SocketAddr,
         generation: u64,
     ) -> mpsc::Sender<Vec<u8>> {
-        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+        const CAPACITY: usize = 32;
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CAPACITY);
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Some(mut buf) = rx.recv().await {
+            loop {
+                // Drain only datagrams already waiting. No batching delay on idle links.
+                let mut batch = Vec::new();
+                if rx.recv_many(&mut batch, CAPACITY).await == 0 {
+                    break;
+                }
                 let Some(socket) = weak.upgrade() else { break };
                 let (link, state, requests) = (socket.clone(), shared.clone(), pending.clone());
-                let reply = tokio::task::spawn_blocking(move || {
-                    link.receive(&state, &requests, &mut buf, from, Some(generation))
+                let replies = tokio::task::spawn_blocking(move || {
+                    link.receive_managed(&state, &requests, &mut batch, from, generation)
                 })
                 .await;
-                match reply {
-                    Ok(Some((data, binding))) => {
-                        let _ = socket.send_bound(&data, from, binding).await;
+                match replies {
+                    Ok(replies) => {
+                        for data in replies {
+                            let _ = socket.send_bound(&data, from, Some(generation)).await;
+                        }
                     }
-                    Ok(None) => {}
                     Err(e) => tracing::error!("ZLS2 receive worker failed: {e}"),
                 }
             }
@@ -482,26 +524,34 @@ impl LinkSocket {
         tx
     }
 
-    fn receive(
+    fn receive_managed(
         &self,
         shared: &Mutex<Shared>,
         pending: &Pending,
-        buf: &mut [u8],
+        batch: &mut [Vec<u8>],
         from: SocketAddr,
-        expected: Option<u64>,
-    ) -> Option<(Vec<u8>, Option<u64>)> {
-        // Hold the enrollment read lock until the authenticated frame is
-        // delivered, so revoke/reload cannot interleave with attribution.
-        let registry;
-        let (plain, binding) = match &self.session {
-            Some(Sessions::Single(session)) => (session.lock().open(from, buf)?, None),
-            Some(Sessions::Managed(peers)) => {
-                registry = peers.read();
-                let entry = registry.entries.get(&from)?;
-                if Some(entry.binding) != expected {
-                    return None;
-                }
-                let data = entry.session.lock().open(from, buf)?;
+        generation: u64,
+    ) -> Vec<Vec<u8>> {
+        let Some(Sessions::Managed(peers)) = &self.session else {
+            return Vec::new();
+        };
+        // Keep membership fixed through attribution. Authenticate in FIFO order
+        // and persist the highest accepted counter before delivering any frame.
+        let registry = peers.read();
+        let Some(entry) = registry
+            .entries
+            .get(&from)
+            .filter(|e| e.binding == generation)
+        else {
+            return Vec::new();
+        };
+        let frames = entry
+            .session
+            .lock()
+            .open_batch(from, batch.iter_mut().map(Vec::as_mut_slice));
+        frames
+            .into_iter()
+            .filter_map(|data| {
                 let header = WireHeader::parse(data)?;
                 if header.eui64 != entry.peer.eui64 || header.nwk != entry.peer.nwk {
                     return None;
@@ -515,12 +565,9 @@ impl LinkSocket {
                         return None;
                     }
                 }
-                (data, Some(entry.binding))
-            }
-            None => (&buf[..], None),
-        };
-        process_datagram(shared, pending, plain, from, self.session.is_none())
-            .map(|reply| (reply, binding))
+                process_datagram(shared, pending, data, from, false)
+            })
+            .collect()
     }
 }
 
@@ -1321,12 +1368,18 @@ impl Backbone {
                     }
                     continue;
                 }
-                if let Some((reply, binding)) =
-                    socket.receive(&shared, &pending, &mut buf[..len], from, None)
+                let plain = if let Some(Sessions::Single(session)) = &socket.session {
+                    let Some(data) = session.lock().open(from, &mut buf[..len]) else {
+                        continue;
+                    };
+                    data
+                } else {
+                    &buf[..len]
+                };
+                if let Some(reply) =
+                    process_datagram(&shared, &pending, plain, from, socket.session.is_none())
                 {
-                    let _ = socket
-                        .send_bound(&reply, to_family(from, dual_stack), binding)
-                        .await;
+                    let _ = socket.send_to(&reply, to_family(from, dual_stack)).await;
                 }
             }
         })
@@ -1876,17 +1929,17 @@ impl Backbone {
         if !ack_request {
             return link.send(peer, &datagram);
         }
+        let Some(mut ack) = AckWaiter::new(&self.pending, seq, None) else {
+            return false;
+        };
         for _ in 0..ATTEMPTS {
-            let (tx, rx) = oneshot::channel();
-            self.pending.lock().insert((seq, None), tx);
             if !link.send(peer, &datagram) {
                 break;
             }
-            if matches!(tokio::time::timeout(ACK_TIMEOUT, rx).await, Ok(Ok(()))) {
+            if ack.wait(ACK_TIMEOUT).await {
                 return true;
             }
         }
-        self.pending.lock().remove(&(seq, None));
         if let Some(peer) = self.shared.lock().peers.get_mut(&peer) {
             peer.unicast_unanswered();
         }
@@ -1929,9 +1982,11 @@ impl Backbone {
                 .is_ok();
         }
 
+        let Some(mut ack) = AckWaiter::new(&self.pending, seq, binding) else {
+            return false;
+        };
+        let mut wait = ACK_TIMEOUT;
         for attempt in 0..ATTEMPTS {
-            let (tx, rx) = oneshot::channel();
-            self.pending.lock().insert((seq, binding), tx);
             if self
                 .socket
                 .send_bound(&datagram, dest, binding)
@@ -1941,7 +1996,7 @@ impl Backbone {
                 self.record_link(to, binding, false);
                 break;
             }
-            let acked = matches!(tokio::time::timeout(ACK_TIMEOUT, rx).await, Ok(Ok(())));
+            let acked = ack.wait(wait).await;
             self.record_link(to, binding, acked);
             if acked {
                 if attempt > 0 {
@@ -1949,8 +2004,13 @@ impl Backbone {
                 }
                 return true;
             }
+            // ZLS2 persists replay state before delivery. Back off under
+            // contention instead of adding retries to the same disk queue
+            // every 50 ms. Three waits are bounded at 50, 100 and 200 ms.
+            if self.socket.session.is_some() {
+                wait *= 2;
+            }
         }
-        self.pending.lock().remove(&(seq, binding));
         tracing::debug!("ZLOE: unicast to {to} not acked");
         if let Some(peer) = self
             .shared
@@ -2095,7 +2155,11 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     }
 
     fn subscribe_rx(&self) -> ZloeRx {
-        let (tx, rx) = mpsc::channel(64);
+        // The managed receiver merges bursts from many APs. Keep this
+        // queue below the server notification backlog and preserve the
+        // original limit on standalone radios.
+        let capacity = if self.registry().is_some() { 256 } else { 64 };
+        let (tx, rx) = mpsc::channel(capacity);
         self.shared.lock().rx_tx = Some(tx.clone());
 
         if self.ethernet_only {
@@ -2434,6 +2498,20 @@ fn rand_u32() -> u32 {
 #[cfg(test)]
 mod peer_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn late_ack_survives_retry_and_cancel_releases_only_its_binding() {
+        let pending = Pending::default();
+        let mut waiter = AckWaiter::new(&pending, 7, Some(1)).unwrap();
+        assert!(AckWaiter::new(&pending, 7, Some(1)).is_none());
+        let cancelled = AckWaiter::new(&pending, 7, Some(2)).unwrap();
+        assert!(!waiter.wait(Duration::ZERO).await);
+        drop(cancelled);
+        let tx = pending.lock().remove(&(7, Some(1))).unwrap();
+        assert!(pending.lock().is_empty());
+        tx.send(()).unwrap();
+        assert!(waiter.wait(ACK_TIMEOUT).await);
+    }
 
     #[test]
     fn frames_from_a_live_peer_report_full_lqi_after_failed_sends() {

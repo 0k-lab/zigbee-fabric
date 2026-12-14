@@ -10,13 +10,17 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const Adapter = require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
 const count = Number(process.argv[2]);
+const devices = Number(process.argv[3] ?? 0);
 const base = 0x3140;
 assert(Number.isInteger(count) && count >= 3 && base + count < 0xfff8);
+assert(Number.isInteger(devices) && devices >= 0 && devices * count <= base,
+    "Use distinct synthetic device addresses below the AP range");
 const dir = "/tmp/path1";
 const pin = "0200000000000abc";
 const url = "ws://127.0.0.1:9999";
 const bin = "/srv/ziggurat";
-const args = ["--fabric",dir,"--coordinator-eui",pin,"--zloe-security","psk","--zloe-port","19790",
+const port = 19790;
+const args = ["--fabric",dir,"--coordinator-eui",pin,"--zloe-security","psk","--zloe-port",String(port),
     "--listen","127.0.0.1:9999","--log-level","info"];
 const aps = [];
 const read = name => fs.readFileSync(dir+"/"+name);
@@ -34,7 +38,7 @@ async function provision(i) {
     socket.bind(0,"127.0.0.1");
     await once(socket,"listening");
     const key = read(id+"/backbone.key");
-    const ap = {id,nwk,socket,key,row:id+" 127.0.0.1:"+socket.address().port+"\n",acks:[],tx:0};
+    const ap = {id,nwk,socket,key,row:id+" 127.0.0.1:"+socket.address().port+"\n",acks:new Map(),ackCount:0,tx:0};
     if (i === 1) ap.firstState = read(id+"/linux.state");
     socket.on("message", wire => {
         const aad = wire.subarray(0,23);
@@ -44,7 +48,12 @@ async function provision(i) {
         const msg = Buffer.concat([parser.update(wire.subarray(23,-16)),parser.final()]);
         assert(msg.subarray(9,17).equals(le(pin)));
         assert(msg.subarray(19,27).equals(ext));
-        if (msg[3] === 1) ap.acks.push(msg.readUInt32LE(5));
+        if (msg[3] === 1) {
+            const seq = msg.readUInt32LE(5);
+            ap.ackCount++;
+            if (!ap.acks.has(seq)) ap.acks.set(seq, performance.now());
+            if (ap.waiting?.seq === seq) ap.waiting.resolve();
+        }
     });
     aps.push(ap);
 }
@@ -54,22 +63,26 @@ function cipher(ap,aad,encrypt) {
     const create = encrypt ? crypto.createCipheriv : crypto.createDecipheriv;
     return create("aes-256-gcm",secret,nonce).setAAD(aad);
 }
-function probe(ap,as=ap) {
-    const data = Buffer.alloc(27);
-    data.write("ZL\x02\x04\x01");
-    data.writeUInt32LE(++ap.tx,5);
+function packet(ap,as,frame,seq=ap.tx+1) {
+    const data = Buffer.alloc(27 + (frame?.length ?? 0));
+    data.write("ZL\x02");
+    data[3] = frame ? 0 : 4; // Data or probe
+    data[4] = 1;
+    data.writeUInt32LE(seq,5);
     le(as.id).copy(data,9);
     data.writeUInt16LE(as.nwk,17);
     ext.copy(data,19);
+    frame?.copy(data,27);
     const aad = Buffer.alloc(23);
     aad.write("ZLS2\x02");
     aad.writeBigUInt64BE(0x8000000000000000n + BigInt(ap.nwk),5);
-    aad.writeBigUInt64BE(BigInt(ap.tx),13);
+    aad.writeBigUInt64BE(BigInt(++ap.tx),13);
     aad.writeUInt16BE(data.length,21);
     const enc = cipher(ap,aad,true);
     return Buffer.concat([aad,enc.update(data),enc.final(),enc.getAuthTag()]);
 }
-const send = (ap,wire) => ap.socket.send(wire,19790,"127.0.0.1");
+const probe = (ap, as=ap) => packet(ap,as);
+const send = (ap,wire) => ap.socket.send(wire,port,"127.0.0.1");
 async function until(check,label) {
     for (let i=0;i<100;i++) {
         if (await check()) return;
@@ -80,14 +93,111 @@ async function until(check,label) {
 async function ping(ap) {
     const msg = probe(ap);
     send(ap,msg);
-    await until(()=>ap.acks.includes(ap.tx),"ZLS2 ACK");
+    await until(()=>ap.acks.has(ap.tx),"ZLS2 ACK");
     return msg;
 }
 async function denied(ap,wire) {
-    const before = ap.acks.length;
+    const before = ap.ackCount;
     send(ap,wire);
     await sleep(200);
-    assert.equal(ap.acks.length,before);
+    assert.equal(ap.ackCount,before);
+}
+
+// Simulate an AP forwarding a report. The device supplies the NWK source,
+// while the relay supplies the MAC source and NWK security counter.
+function report(key,ap,address,tsn,zcl) {
+    const mac = Buffer.from([0x61,0x88,ap.tx+1,0,0,0,0,0,0]);
+    mac.writeUInt16LE(network.panID,3);
+    mac.writeUInt16LE(ap.nwk,7);
+    const nwk = Buffer.alloc(22);
+    nwk.writeUInt16LE(0x0208); // Secured data to coordinator 0
+    nwk.writeUInt16LE(address,4);
+    nwk[6] = 15;
+    nwk[7] = tsn;
+    nwk[8] = 0x2d; // Network key, extended nonce, encryption and MIC-32
+    nwk.writeUInt32LE(ap.tx+1,9);
+    le(ap.id).copy(nwk,13);
+    const nonce = Buffer.concat([nwk.subarray(13,21),nwk.subarray(9,13),nwk.subarray(8,9)]);
+    const payload = Buffer.concat([Buffer.from([0,1,6,0,4,1,1,tsn]),zcl]);
+    const ccm = crypto.createCipheriv("aes-128-ccm",key,nonce,{authTagLength:4});
+    ccm.setAAD(nwk,{plaintextLength:payload.length});
+    const encrypted = Buffer.concat([ccm.update(payload),ccm.final(),ccm.getAuthTag()]);
+    nwk[8] = 0x28; // Security level is zero on the wire (NwkFrame::serialize).
+    return Buffer.concat([mac,nwk,encrypted]);
+}
+
+async function load(key,pressure) {
+    const drops = () => Number(fs.readFileSync("/proc/net/udp","utf8").split("\n")
+        .find(row=>row.includes("00000000:"+hex(port).toUpperCase())).trim().split(/\s+/).at(-1));
+    const before = drops();
+    const tsn = pressure ? 2 : 1;
+    const healthy = pressure ? aps.slice(1) : aps;
+    const reports = new Map();
+    const hot = aps[0];
+    const burst = pressure ? Array.from({length:128},()=>probe(hot)) : [];
+    const first = hot.tx - burst.length + 1;
+    function observe(msg) {
+        const item = reports.get(msg.address);
+        assert(item && !item.arrival && msg.clusterID === 6 && msg.endpoint === 1 &&
+            msg.destinationEndpoint === 1 && item.zcl.equals(msg.data), "Unexpected ZCL report");
+        item.arrival = performance.now();
+    }
+    client.on("zclPayload",observe);
+    const start = performance.now();
+    for (const wire of burst) send(hot,wire);
+    // Model ziggurat-zloe-core unicast. APs run concurrently, each waiting for
+    // its current ACK. Retry the same sequence and frame with a fresh nonce.
+    let retries = 0;
+    let timeouts = 0;
+    await Promise.all(healthy.map(async ap=>{
+        for (let i=0;i<devices;i++) {
+            const address = i * count + ap.nwk - base;
+            const zcl = Buffer.from([0x18,tsn,10,0,0,16,(address+tsn)&1]); // OnOff report
+            const frame = report(key,ap,address,tsn,zcl);
+            const seq = ap.tx+1;
+            reports.set(address,{ap,seq,zcl,sent:performance.now()});
+            for (let attempt=0;attempt<3 && !ap.acks.has(seq);attempt++) {
+                if (attempt) retries++;
+                const {resolve,promise} = Promise.withResolvers();
+                ap.waiting = {seq,resolve};
+                send(ap,packet(ap,ap,frame,seq));
+                const timer = setTimeout(resolve,50);
+                await promise;
+                clearTimeout(timer);
+                ap.waiting = undefined;
+            }
+            if (!ap.acks.has(seq)) timeouts++;
+        }
+    }));
+    // Keep observing for late or duplicate reports. Record actual arrival times.
+    await sleep(500);
+    client.off("zclPayload",observe);
+    const items = [...reports.values()];
+    const acked = items.filter(r=>r.ap.acks.has(r.seq));
+    const delivered = items.filter(r=>r.arrival);
+    function latency(times) {
+        times.sort((a,b)=>a-b);
+        const p = q => times.length ? +times[Math.ceil(q*times.length)-1].toFixed(2) : null;
+        return {p50_ms:p(0.5),p95_ms:p(0.95),max_ms:p(1)};
+    }
+    const elapsed = Math.max(...delivered.map(r=>r.arrival))-start;
+    console.log("Synthetic Zigbee load",JSON.stringify({
+        reporting_aps:healthy.length, reports:items.length, missing:items.length-delivered.length,
+        retries,timeouts,
+        coordinator_udp_drops:drops()-before,
+        coordinator_peak_kib:Number(fs.readFileSync("/proc/"+server.pid+"/status","utf8")
+            .match(/^VmHWM:\s+(\d+)/m)[1]),
+        reports_per_s:delivered.length ? Math.round(delivered.length*1000/elapsed) : 0,
+        adapter:latency(delivered.map(r=>r.arrival-r.sent)),
+        missing_acks:items.length-acked.length,
+        transport:latency(acked.map(r=>r.ap.acks.get(r.seq)-r.sent)),
+        burst:burst.length, burst_acks:burst.filter((_,i)=>hot.acks.has(first+i)).length
+    }));
+    assert(client.ready,"Adapter disconnected during load");
+    assert.equal(delivered.length,items.length,"Missing ZCL reports from healthy APs");
+    assert.equal(acked.length,items.length,"Missing transport ACKs from healthy APs");
+    assert.equal(timeouts,0,"Transport retry budget exhausted by healthy APs");
+    if (pressure) await ping(hot);
 }
 function publish(peers) {
     fs.writeFileSync(dir+"/next","v1\n"+peers.map(a=>a.row).join(""),{mode:0o600, flag:"wx"});
@@ -173,6 +283,11 @@ async function run() {
     await denied(aps[0],old);
     const last = await ping(aps[0]);
     console.log("Rejected duplicate, spoof, replay and revoked AP. Healthy peer and re-enrollment OK");
+    if (devices) {
+        const key = Buffer.from(conf.key,"hex");
+        await load(key,false);
+        await load(key,true);
+    }
     const mqtt = spawn(process.execPath,["-e","require('./mqtt.test.cjs')"],{stdio:"inherit"});
     assert.equal((await once(mqtt,"exit"))[0],0);
     await stop();

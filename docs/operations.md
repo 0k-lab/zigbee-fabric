@@ -48,9 +48,16 @@ v1
    key or erase the removed device. Treat a lost AP as a separate Zigbee
    security incident.
 
+## Restart and upgrade
+
 The WebSocket is privileged and loopback-only. Keep the host trusted.
-Do not restore old state, delete counter floors or copy the private
-directory to a second running host. On a state mismatch stop and retain
-all files for diagnosis. With no trustworthy current state, use a fresh
-isolated network. The current profile has no safe automatic migration
-from the mixed pilot.
+Keep the whole private directory intact, including staged `.next` files.
+The server finishes a pending AP checkpoint only when its authenticated
+floor matches the forward update. On a mismatch stop and retain all files.
+
+New binaries read v1 snapshots. Live coordinators now write **v2**, which
+older binaries reject. Do not downgrade, restore old files, delete counter
+floors or start a second host from the same state. If current state is
+untrustworthy, use a new isolated PAN. Migration from the mixed pilot
+remains on hold. See [restart tests](evidence/recovery.md) and
+[sequence limits](evidence/delivery.md).

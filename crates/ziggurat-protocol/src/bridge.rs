@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! The runtime-agnostic bridge between the wire payloads and a live `ZigbeeStack`.
 //!
 //! Reads (network info, table scans), writes (load appliers), and the mappings for
@@ -34,6 +35,28 @@ const RESTORED_CHILD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// reusing one CCM nonce after a crash is not.
 pub const ROUTER_COUNTER_RESERVATION: u32 = 1024;
 pub const ROUTER_SNAPSHOT_VERSION: u8 = 1;
+const COORDINATOR_SNAPSHOT_VERSION: u8 = 2;
+
+impl RouterSnapshot {
+    pub fn supported(&self) -> bool {
+        match self.version {
+            ROUTER_SNAPSHOT_VERSION => self.aps_seq.is_none(),
+            COORDINATOR_SNAPSHOT_VERSION => {
+                self.config.role == NodeRole::Coordinator && self.aps_seq.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Leave room for traffic between the last checkpoint and a crash. A peer
+    /// rejects repeated (source, sequence) pairs for 9 s. With only 8 bits this
+    /// is a bounded margin, independent of the cryptographic counter leases.
+    pub fn reserve_aps_sequence(&mut self) {
+        if let Some(seq) = self.aps_seq.as_mut() {
+            *seq = seq.wrapping_add(32);
+        }
+    }
+}
 
 /// Map a `configure` payload to the driver's `NetworkConfig`. The caller restores
 /// the APS frame counter from `payload.state.aps_frame_counter` after construction.
@@ -201,8 +224,14 @@ pub fn router_snapshot<P: RadioPhy, R: Runtime>(
         })
         .collect::<Vec<_>>();
 
-    Some(RouterSnapshot {
-        version: ROUTER_SNAPSHOT_VERSION,
+    let aps_seq = (stack.state.role == NwkDeviceType::Coordinator)
+        .then(|| stack.state.core.lock().aib.aps_counter);
+    let mut snapshot = RouterSnapshot {
+        version: if aps_seq.is_some() {
+            COORDINATOR_SNAPSHOT_VERSION
+        } else {
+            ROUTER_SNAPSHOT_VERSION
+        },
         config: ConfigurePayload {
             role: match stack.state.role {
                 NwkDeviceType::Coordinator => NodeRole::Coordinator,
@@ -217,7 +246,10 @@ pub fn router_snapshot<P: RadioPhy, R: Runtime>(
         addresses,
         routes,
         replay,
-    })
+        aps_seq,
+    };
+    snapshot.reserve_aps_sequence();
+    Some(snapshot)
 }
 
 /// Restore all state that must exist before the network starts. The caller constructs
@@ -227,7 +259,7 @@ pub fn apply_router_snapshot<P: RadioPhy, R: Runtime>(
     stack: &ZigbeeStack<P, R>,
     snapshot: &RouterSnapshot,
 ) -> bool {
-    if snapshot.version != ROUTER_SNAPSHOT_VERSION
+    if !snapshot.supported()
         || snapshot.config.state.ieee_address != stack.state.ieee_address
         || snapshot.config.state.extended_pan_id != stack.state.extended_pan_id
     {
@@ -259,6 +291,9 @@ pub fn apply_router_snapshot<P: RadioPhy, R: Runtime>(
         },
     );
     let mut core = stack.state.core.lock();
+    if let Some(seq) = snapshot.aps_seq {
+        core.aib.aps_counter = seq;
+    }
     for entry in &snapshot.replay {
         core.nib
             .nwk_security
