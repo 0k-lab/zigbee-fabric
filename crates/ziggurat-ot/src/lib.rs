@@ -68,6 +68,8 @@ use target::PLATFORM_INFO;
 mod crypto;
 mod link_ops;
 mod platform;
+#[cfg(feature = "esp-idf")]
+mod recovery;
 mod time_driver;
 #[cfg(feature = "zloe")]
 mod zloe;
@@ -410,11 +412,16 @@ async fn ziggurat_main(spawner: embassy_executor::SendSpawner) {
     };
 
     #[cfg(feature = "esp-idf")]
-    let restored = restore_durable_state(&mut app).await;
+    let restore = restore_durable_state(&mut app).await;
     #[cfg(not(feature = "esp-idf"))]
     let restored = false;
 
     update_runtime_status(&app);
+    #[cfg(feature = "esp-idf")]
+    let restored = {
+        recovery::finish(restore.err());
+        restore.unwrap_or(false)
+    };
 
     api::emit_hello(restored).await;
 
@@ -487,21 +494,47 @@ fn read_durable_state(len: usize) -> Option<protocol::RouterSnapshot> {
 
 #[cfg(feature = "esp-idf")]
 fn write_durable_state(snapshot: &protocol::RouterSnapshot) -> bool {
-    protocol::encode_router_snapshot(snapshot).is_some_and(|bytes| unsafe {
+    let saved = protocol::encode_router_snapshot(snapshot).is_some_and(|bytes| unsafe {
         platform::ziggurat_platform_state_write(bytes.as_ptr(), bytes.len())
-    })
+    });
+    if saved {
+        let state = &snapshot.config.state;
+        recovery::record(state.network_key_tx_counter, state.aps_frame_counter);
+    }
+    saved
 }
 
 #[cfg(feature = "esp-idf")]
-async fn restore_durable_state<P: ziggurat_phy::RadioPhy>(app: &mut App<P>) -> bool {
+async fn restore_durable_state<P: ziggurat_phy::RadioPhy>(
+    app: &mut App<P>,
+) -> Result<bool, &'static core::ffi::CStr> {
     let len = unsafe { platform::ziggurat_platform_state_read(core::ptr::null_mut(), 0) };
     if len == 0 {
-        return false;
+        return Ok(false);
     }
     let restored = match read_durable_state(len) {
-        Some(snapshot) => api::protocol::restore_router(app, &snapshot).await.is_ok(),
-        None => false,
+        Some(snapshot) if snapshot.supported() => {
+            let state = &snapshot.config.state;
+            let nwk = state.network_key_tx_counter;
+            let aps = state.aps_frame_counter;
+            recovery::record(nwk, aps);
+            match recovery::check(nwk, aps, protocol::ROUTER_COUNTER_RESERVATION) {
+                Err(reason) => Err(reason),
+                Ok(()) => match api::protocol::restore_router(app, &snapshot).await {
+                    Ok(()) => Ok(true),
+                    Err(protocol::Error::Status(protocol::Status::SecurityUnavailable)) => {
+                        Err(c"reservation_failed")
+                    }
+                    Err(_) => Err(c"restore_failed"),
+                },
+            }
+        }
+        _ => Err(c"invalid_snapshot"),
     };
+    if restored.is_err() {
+        // Do not leave key tables accessible through a partial configuration.
+        app.stack = None;
+    }
     // Invalid or unreadable state is not an empty node.
     #[cfg(feature = "zloe")]
     PROVISIONED.store(true, Ordering::Release);

@@ -21,6 +21,11 @@ import tempfile
 NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8",
     "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")))
 
+# Match crates/ziggurat-protocol/src/bridge.rs. A checkpoint has no build ID.
+COORDINATOR_RESERVATION = 1 << 16
+ROUTER_RESERVATION = 1024
+COUNTER_MAX = (1 << 32) - 1
+
 
 def require(ok, message):
     if not ok:
@@ -142,6 +147,11 @@ def configuration(root):
     return dict(line.split("=", 1) for line in lines)
 
 
+def snapshot_limits(snapshot):
+    # The v1 and v2 NetworkState prefixes share both little-endian u32 offsets.
+    return tuple(int.from_bytes(snapshot[i:i+4], "little") for i in (42, 81))
+
+
 def counter_limits(root, conf):
     coordinator = conf["coordinator_eui"]
     snapshot = private(root / "coordinator.snapshot").read_bytes()
@@ -152,10 +162,51 @@ def counter_limits(root, conf):
             snapshot[5:7][::-1].hex() == conf["pan"] and snapshot[7:15][::-1].hex() == conf["epid"] and
             snapshot[15:17] == bytes(2) and snapshot[17:25][::-1].hex() == coordinator and
             snapshot[25:41].hex() == conf["key"], "unexpected coordinator snapshot")
-    nwk, aps = (int.from_bytes(snapshot[i:i+4], "little") for i in (42, 81))
+    nwk, aps = snapshot_limits(snapshot)
     require(private(root / "coordinator.floor").read_bytes() == f"{coordinator} {nwk} {aps}\n".encode(),
             "incomplete coordinator checkpoint, retry after the server settles")
     return nwk, aps
+
+
+def ap_counter_limits(root, eui):
+    # Read a Linux AP's own checkpoint, never an issuance record on its coordinator.
+    snapshot = private(root / "router.snapshot").read_bytes()
+    # RouterSnapshot v1, router role, depth 1 with source routing off, channel 25.
+    require(95 <= len(snapshot) <= 16384 and snapshot[:4] == bytes((1, 1, 2, 25)) and
+            1 <= int.from_bytes(snapshot[15:17], "little") <= 0xfff7 and
+            snapshot[17:25][::-1].hex() == eui and eui not in ("0"*16, "f"*16),
+            "unexpected Linux AP snapshot or identity")
+    limits = snapshot_limits(snapshot)
+    require(all(limits), "unstarted Linux AP or incomplete counter checkpoint")
+    require(private(root / "router.seal").read_bytes() == hashlib.sha256(snapshot).digest() and
+            private(root / "router.state.floor").stat().st_size == 32 and
+            not any(os.path.lexists(root / name) for name in ("router.snapshot.pending", "router.seal.pending")),
+            "incomplete Linux AP checkpoint, retry after the AP settles")
+    return limits
+
+
+def counters(root, args):
+    ap = args.linux_ap is not None
+    size = args.reservation_size
+    if size is None:
+        size = ROUTER_RESERVATION if ap else COORDINATOR_RESERVATION
+    require(1 <= size <= COUNTER_MAX, "expected a positive 32-bit reservation size")
+    limits = ap_counter_limits(root, args.linux_ap) if ap else counter_limits(root, configuration(root))
+    print("source=linux-ap-checkpoint" if ap else "source=coordinator-checkpoint",
+          f"assumed_reservation_size={size}")
+    for name, limit in zip(("NWK", "APS"), limits):
+        remaining = COUNTER_MAX - limit
+        full = remaining // size
+        if full == 0:
+            status = "blocked"
+        elif full == 1:
+            status = "last"
+        elif limit >= 1 << 31:
+            status = "plan"
+        else:
+            status = "normal"
+        print(f"{name} reserved_through={limit} remaining_to_max={remaining} "
+              f"full_reservations={full} status={status}")
 
 
 def backup(root, records, conf, recipient, output):
@@ -210,7 +261,11 @@ def main():
     parser.add_argument("--fabric", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
-    actions.add_parser("counters", help="show coordinator reservations without stopping the server")
+    report = actions.add_parser("counters", help="read saved NWK and APS reservation limits")
+    report.add_argument("--linux-ap", metavar="EUI",
+                        help="read --fabric as a Linux AP state directory, checking the logical AP EUI")
+    report.add_argument("--reservation-size", type=int,
+                        help="assume this build-specific reservation size instead of the source default")
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
     export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
     export.add_argument("--output", type=Path, required=True)
@@ -226,9 +281,7 @@ def main():
     args = parser.parse_args()
     root = private(args.fabric, True)
     if args.action == "counters":
-        for name, limit in zip(("NWK", "APS"), counter_limits(root, configuration(root))):
-            print(f"{name} reserved_through={limit} remaining_to_max={0xffffffff - limit}")
-        return
+        return counters(root, args)
     path = private(root / "aps.txt")
     with ExitStack() as locks, path.open("rb") as current:
         fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -318,6 +318,16 @@ extern size_t ziggurat_platform_state_read(uint8_t *buf,
 extern bool ziggurat_platform_state_write(const uint8_t *data,
                                           size_t len);
 
+/*
+ Return the static startup blocker or NULL. The HTTP task may check the
+ blocker without the OT lock. Hold the lock when requesting both limits.
+
+ # Safety
+ Non-null outputs must be writable.
+ */
+const char *ziggurat_restore_status(uint32_t *nwk,
+                                    uint32_t *aps);
+
 #if defined(ZIGGURAT_ZLOE)
 /*
  Queue one datagram for `to`. Must not block. False when it could not be queued.

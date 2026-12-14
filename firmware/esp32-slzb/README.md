@@ -78,7 +78,10 @@ in NVS and emitted once to the physical serial log as
 unauthenticated credential.
 
 - `GET /v1/status`: role, start state, Spinel profile, heap metrics,
-  authenticated-transport counters and peer health.
+  authenticated-transport counters and peer health. Check `startup_block`
+  first. A value other than JSON null blocks HTTP writes during restore
+  or after a failure. See [startup diagnostics](../../docs/evidence/esp-recovery.md#startup-diagnostics)
+  before interpreting `nwk_reserved_through` and `aps_reserved_through`.
 - `POST /v1/control`: one existing Ziggurat binary request (maximum 512 bytes).
   The response is a stream of little-endian `u16 length` plus frame records,
   ending with the matching terminal response. This surface configures the

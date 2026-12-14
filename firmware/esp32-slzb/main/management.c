@@ -76,6 +76,12 @@ static bool authorized(httpd_req_t *req)
         httpd_resp_send(req, NULL, 0);
         return false;
     }
+    // A failed restore is not a new device. Retain authenticated diagnostics
+    // while denying all writes, including first-boot provisioning requests.
+    if (req->method != HTTP_GET && ziggurat_restore_status(NULL, NULL)) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Zigbee startup blocked");
+        return false;
+    }
     return true;
 }
 
@@ -104,11 +110,13 @@ static esp_err_t status_get(httpd_req_t *req)
     secure_zloe_get_stats(&transport);
     uint8_t role = UINT8_MAX;
     bool started = false;
-    ziggurat_runtime_status(&role, &started);
     ziggurat_zloe_peer_t peers[1];
     if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(1000))) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OT busy");
     }
+    ziggurat_runtime_status(&role, &started);
+    uint32_t nwk, aps;
+    const char *blocked = ziggurat_restore_status(&nwk, &aps);
     size_t peer_count = ziggurat_zloe_peers(peers, 1);
     esp_openthread_lock_release();
     uint32_t baud = 0;
@@ -126,6 +134,7 @@ static esp_err_t status_get(httpd_req_t *req)
 #endif
     int n = snprintf(response, sizeof(response),
         "{\"schema\":1,\"role\":\"%s\",\"started\":%s,"
+        "\"startup_block\":%s%s%s,\"nwk_reserved_through\":%lu,\"aps_reserved_through\":%lu,"
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
         "\"owner_update\":{\"elf_sha256\":\"%s\",\"largest_psram\":%u,"
         "\"running_offset\":%lu,\"boot_offset\":%lu},"
@@ -138,6 +147,8 @@ static esp_err_t status_get(httpd_req_t *req)
         "\"peers\":[",
         role == 0 ? "coordinator" : role == 1 ? "router" : "unconfigured",
         started ? "true" : "false",
+        blocked ? "\"" : "", blocked ? blocked : "null", blocked ? "\"" : "",
+        (unsigned long)nwk, (unsigned long)aps,
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
         elf, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
         (unsigned long)running_offset, (unsigned long)boot_offset,

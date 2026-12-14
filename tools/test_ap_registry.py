@@ -1,4 +1,5 @@
 """Offline Path 1 inventory checks with synthetic private state."""
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -33,6 +34,7 @@ class Registry(unittest.TestCase):
         result = subprocess.run([*cmd, *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, int(fail), result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("ab"*16, result.stderr + result.stdout)
         if fail:
             self.assertEqual(before, self.aps.read_bytes())
         return result.stdout
@@ -56,8 +58,16 @@ class Registry(unittest.TestCase):
             data[0] = version
             self.write(snapshot, data + bytes(version - 1))
             self.assertEqual(self.cli("counters"),
-                             "NWK reserved_through=65536 remaining_to_max=4294901759\n"
-                             "APS reserved_through=4294967295 remaining_to_max=0\n")
+                             "source=coordinator-checkpoint assumed_reservation_size=65536\n"
+                             "NWK reserved_through=65536 remaining_to_max=4294901759 "
+                             "full_reservations=65534 status=normal\n"
+                             "APS reserved_through=4294967295 remaining_to_max=0 "
+                             "full_reservations=0 status=blocked\n")
+        legacy = self.cli("counters", "--reservation-size", "16777216")
+        self.assertIn("assumed_reservation_size=16777216", legacy)
+        self.assertIn("full_reservations=255 status=normal", legacy)
+        for size in ("0", "-1", "4294967296"):
+            self.assertEqual(self.cli("counters", "--reservation-size", size, fail=True), "")
         snapshot.chmod(0o644)
         self.assertEqual(self.cli("counters", fail=True), "")
         self.write(snapshot, data)
@@ -66,6 +76,49 @@ class Registry(unittest.TestCase):
         for value in (f"{eui} 65537 4294967295\n", f"{eui} 65536 1\n", f"{A} 65536 4294967295\n"):
             self.write(floor, value.encode())
             self.assertEqual(self.cli("counters", fail=True), "")
+
+    def test_linux_ap_reservations(self):
+        args = ("counters", "--linux-ap", A)
+        snapshot = self.root / "router.snapshot"
+        seal = self.root / "router.seal"
+        data = bytearray(95)
+        data[:4] = bytes((1, 1, 2, 25))
+        data[15:17] = (0x3141).to_bytes(2, "little")
+        data[17:25] = bytes.fromhex(A)[::-1]
+        data[25:41] = bytes.fromhex("ab"*16)
+
+        def checkpoint(nwk, aps):
+            data[42:46] = nwk.to_bytes(4, "little")
+            data[81:85] = aps.to_bytes(4, "little")
+            self.write(snapshot, data)
+            self.write(seal, hashlib.sha256(data).digest())
+
+        checkpoint(0xffffffff - 1024, 0x80000000)
+        self.assertEqual(self.cli(*args, fail=True), "")  # missing transport floor
+        self.write(self.root / "router.state.floor", bytes(32))
+        self.assertEqual(self.cli(*args),
+                         "source=linux-ap-checkpoint assumed_reservation_size=1024\n"
+                         "NWK reserved_through=4294966271 remaining_to_max=1024 "
+                         "full_reservations=1 status=last\n"
+                         "APS reserved_through=2147483648 remaining_to_max=2147483647 "
+                         "full_reservations=2097151 status=plan\n")
+        checkpoint(0x7fffffff, 0xffffffff - 1023)
+        report = self.cli(*args)
+        self.assertIn("full_reservations=2097152 status=normal", report)
+        self.assertIn("full_reservations=0 status=blocked", report)
+        self.assertEqual(self.cli("counters", "--linux-ap", B, fail=True), "")
+        self.write(seal, bytes(32))
+        self.assertEqual(self.cli(*args, fail=True), "")
+        checkpoint(0, 0)  # unused provisioning kit, even if a floor is present
+        self.assertEqual(self.cli(*args, fail=True), "")
+        checkpoint(1024, 1024)
+        for name in ("router.snapshot.pending", "router.seal.pending"):
+            self.write(self.root / name, b"")
+            self.assertEqual(self.cli(*args, fail=True), "")
+            (self.root / name).unlink()
+        data[1] = 0
+        checkpoint(1024, 1024)
+        self.assertEqual(self.cli(*args, fail=True), "")
 
     def test_atomic_and_stale(self):
         old = self.aps.stat()

@@ -73,19 +73,36 @@ freshness. Run offline tests with `python3 -B tools/test_ap_registry.py`.
 
 ## Coordinator counters
 
-As the Fabric owner, read the latest matching checkpoint while the server runs.
+As the state owner, read the matched checkpoint without stopping the service.
+For a Linux AP, use its own private state directory and logical EUI. Never
+use a coordinator's first-boot kit as an AP reading.
 
 ```sh
 python3 tools/ap-registry.py --fabric "$dir" counters
+python3 tools/ap-registry.py --fabric "$ap_dir" counters --linux-ap "$id"
 ```
 
-For NWK and APS separately, `reserved_through` is the saved upper limit.
-`remaining_to_max` is its distance to the 32-bit maximum. Receivers reject
-the maximum itself. These numbers cannot tell you how many frames were sent
-or how many restarts remain. A new reservation must fit on both counters.
-If a write interrupted the read, retry. Investigate a persistent mismatch
-without editing either file. [Network key rotation](evidence/rotation.md)
-does not replenish the APS counter.
+Check `assumed_reservation_size` against the installed build. The defaults
+are 65,536 for the coordinator and 1,024 for a Linux AP. Specify
+`counters --reservation-size 16777216` for a coordinator built with that
+older size. The checkpoint cannot identify the running binary or prove
+freshness.
+
+Each NWK and APS line shows the saved limit, its distance to the 32-bit
+maximum and how many full reservations still fit without traffic. The
+smaller count constrains startup. Receivers reject the maximum itself.
+
+| Status | Meaning |
+| --- | --- |
+| `normal` | Saved limit below half the range and at least two reservations fit. |
+| `plan` | At least half the range reserved. Review the counter budget and prepare recovery. |
+| `last` | Only one full reservation fits. Avoid routine restarts. |
+| `blocked` | The next full reservation cannot fit. Preserve the state and investigate before maintenance. |
+
+Status describes the saved checkpoint only. Retry a
+concurrent write. Investigate persistent mismatches without editing files.
+A saved limit cannot authorize a counter reset. [NWK key rotation](evidence/rotation.md)
+does not replenish APS. See [checks and limits](evidence/counter-status.md).
 
 ## Cold coordinator backup
 

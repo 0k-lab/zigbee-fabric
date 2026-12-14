@@ -47,3 +47,51 @@ Physical power loss remains untested. Loss of B2 leaving A1, disappearance
 of both records and rollback to an older consistent pair cannot be identified
 without independent evidence. This check does not cover transport state or
 enforce [runtime counter ceilings](hub-counters.md) on ESP. No hardware changed.
+
+## Startup diagnostics
+
+2026-12-14, base `d691eb4` plus this change. Source review and host
+tests on Darwin 27.2 arm64, Rust 1.100.1 and Apple Clang 21.0.0. The
+[Ethernet service](../../firmware/esp32-slzb/main/esp_ziggurat_host.c)
+starts before the OT worker attempts [restore](../../crates/ziggurat-ot/src/lib.rs).
+The existing authenticated [status endpoint](../../firmware/esp32-slzb/main/management.c)
+reports `startup_block`. HTTP writes return 403 during restore and after
+any startup failure. The worker discards a partially configured stack.
+
+| Value | Meaning |
+| --- | --- |
+| `null` | Restore finished or no record exists. Check `started` separately. |
+| `restoring` | The boot check is pending. |
+| `invalid_snapshot` | Storage was unreadable or the snapshot format was invalid. |
+| `nwk_exhausted`, `aps_exhausted`, `nwk_aps_exhausted` | The next reservation cannot fit. Restore stops before configuring the stack. |
+| `reservation_failed` | Startup could not persist the next reservation. |
+| `restore_failed` | Another configuration, validation or network startup failure occurred. |
+
+`nwk_reserved_through` and `aps_reserved_through` show the last decoded
+or committed limits. Zero can mean that no record was decoded. These
+diagnostics cannot establish freshness, replace credentials or re-enable
+Zigbee. Ethernet, management token storage, ZLS2 and OT initialization
+must still succeed. No physical reachability or power-loss test was run.
+
+From the repository root, use the [U prerequisites](../../firmware/esp32-slzb/README.md#reproducible-build)
+with Xtensa Rust 1.100.0.0 (`860c29730`). Local logs in `build/ap-recovery/`.
+
+```sh
+mkdir -p build/ap-recovery
+rustc --edition 2021 --test crates/ziggurat-ot/src/recovery.rs -o build/ap-recovery/restore-test
+build/ap-recovery/restore-test
+sh firmware/esp32-slzb/test-host.sh
+export RUSTC="$ESP_RUST/bin/rustc" RUSTDOC="$ESP_RUST/bin/rustdoc"
+export IDF_TARGET=esp32s3 SLZB_BOARD_U=1 ZIGGURAT_RUST_TARGET=xtensa-esp32s3-none-elf
+"$ESP_RUST/bin/cargo" build -Zbuild-std=core,alloc --offline --locked --release \
+  --manifest-path crates/ziggurat-ot/Cargo.toml --target xtensa-esp32s3-none-elf --features esp-idf,zloe
+```
+
+The [host test](../../crates/ziggurat-ot/src/recovery.rs) passed the pending,
+last valid reservation, separate and combined overflow, limit readout and
+clear cases. C storage fixtures passed. Final static library SHA-256 with the rotation changes (build/rotation-esp.log) was
+`f02948d6a2a699ee75e705d2bf2f550f45a41ca8f91e4f47fa55ac33b4977ae3`.
+For the isolated C check above, select `/main/management.c`, remove any
+`-DFABRIC_OWNER_KEY` argument, compile, then compile again with
+`-DFABRIC_OWNER_KEY="dummy"` for conditional route compilation only.
+Both objects built (66,268 and 88,824 bytes). No app was linked or flashed.
