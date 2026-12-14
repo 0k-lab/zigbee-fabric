@@ -17,7 +17,8 @@ const base = 0x3140;
 assert(Number.isInteger(count) && (count >= 3 || (count === 1 && !devices)) && base + count < 0xfff8);
 assert(Number.isInteger(devices) && devices >= 0 && devices * count <= base,
     "Use distinct synthetic device addresses below the AP range");
-const dir = "/tmp/path1";
+const root = fs.mkdtempSync("/tmp/test-");
+const dir = root+"/path1";
 const pin = "0200000000000abc";
 const url = "ws://127.0.0.1:9999";
 const bin = "/srv/ziggurat";
@@ -255,10 +256,9 @@ async function checkBridge() {
     assert.equal((await once(mqtt,"exit"))[0],0);
 }
 
-// A sealed mixed fixture, generated entirely here. No external source paths,
-// live state or production command for minting a floor from a spent session.
+// A synthetic fenced export. No external state paths or live inputs.
 async function handover() {
-    const root = fs.mkdtempSync("/tmp/mixed-"), source = root+"/source";
+    const source = root+"/retired";
     await provision(1,source);
     const [ap] = aps;
     const config = fs.readFileSync(source+"/coordinator.conf","utf8");
@@ -290,35 +290,39 @@ async function handover() {
     const expected = fingerprint(); // held outside the source by this test
     const seal = source+"/pilot.stopped";
     const fresh = {flag:"wx",mode:0o600};
-    const take = () => {
-        assert(fs.existsSync(seal) && !fs.existsSync(source+"/pilot.active"),"Source not stopped");
-        assert(fs.readFileSync(seal).equals(expected) && fingerprint().equals(expected),"Seal mismatch");
-        fs.renameSync(source,root+"/retired");
-    };
-    assert.throws(take,/Source not stopped/);
+    const original = fs.readFileSync(source+"/configure.bin");
+    assert.equal(original.readInt8(82),-10);
+    const apPin = hash(Buffer.concat([original.subarray(19,27),original.subarray(17,19),
+        ap.firstState.subarray(0,40)])).toString("hex");
+    for (const name of ["configure.bin","start.bin","backbone.key","peer.bin"]) {
+        fs.unlinkSync(source+"/"+name);
+    }
+    const take = () => spawnSync("/srv/zloe-handover",["--retired",source,
+        "--seal-sha256",expected.toString("hex"),"--ap-pin",apPin,"--output",dir,
+        "--coordinator-eui",pin,"--coordinator-ip","10.0.0.2",
+        "--router-eui",ap.id,"--router-nwk",hex(ap.nwk),"--router-ip","10.0.0.3"],
+        {timeout:3500,killSignal:"SIGKILL",encoding:"utf8"});
+    assert(take().status>0);
     fs.writeFileSync(seal,expected,fresh);
+    fs.writeFileSync(source+"/pilot.retired",expected,fresh);
     fs.writeFileSync(source+"/pilot.active","",fresh);
-    assert.throws(take,/Source not stopped/);
+    assert(take().status>0);
     fs.unlinkSync(source+"/pilot.active");
     fs.writeFileSync(source+"/linux.state",ap.firstState);
-    assert.throws(take,/Seal mismatch/);
+    assert(take().status>0);
     fs.writeFileSync(source+"/linux.state",state);
-    take();
-    assert.throws(take,/Source not stopped/);
-    fs.mkdirSync(dir,{mode:0o700});
-    fs.mkdirSync(dir+"/"+ap.id,{mode:0o700});
+    const staged = take();
+    assert.equal(staged.status,0,staged.stderr);
+    assert(take().status>0);
+    assert(!fs.existsSync(source+"/linux.state") && !fs.existsSync(source+"/coordinator.snapshot"));
+    assert.equal(read("aps.txt").toString(),"v1\n"+ap.id+" 10.0.0.3:19790\n");
+    assert(read("coordinator.conf").toString().endsWith("coordinator_ip=10.0.0.2\n"));
     const session = dir+"/"+ap.id+"/linux.state";
-    fs.renameSync(root+"/retired/linux.state",session);
-    fs.renameSync(root+"/retired/coordinator.snapshot",dir+"/coordinator.snapshot");
-    fs.writeFileSync(dir+"/coordinator.conf",config+"coordinator_eui="+pin+"\ncoordinator_ip=127.0.0.1\n",fresh);
-    fs.writeFileSync(dir+"/coordinator.floor",pin+" "+snapshot.readUInt32LE(42)+" "+snapshot.readUInt32LE(81)+"\n",fresh);
-    fs.writeFileSync(dir+"/issued-"+ap.id,hex(ap.nwk)+" "+state.subarray(32,40).toString("hex")+"\n",fresh);
+    // Only the emulated AP's UDP destination changes for isolated loopback.
     publish(aps);
+    fs.renameSync(session+".floor",session+".saved");
     rejectStart(args,/invalid ZLS2 state/);
-    // Mirror Session::floor_tag only after consuming the pinned source.
-    const tag = crypto.createHmac("sha256",ap.key).update("ZLS2 floor v1")
-        .update(le(ap.id)).update(state.subarray(32)).digest();
-    fs.writeFileSync(session+".floor",tag,fresh);
+    fs.renameSync(session+".saved",session+".floor");
     await start();
     await inventory(aps);
     const moved = read("coordinator.snapshot");

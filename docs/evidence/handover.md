@@ -1,52 +1,78 @@
 # Single-AP coordinator handover
 
-2026-12-14. **Host simulation passed. Live transfer remains blocked.**
-The [fixture](../../tools/multi-ap.cjs) creates a new mixed kit with
-the real provisioning CLI and models a stopped coordinator with a v2
-snapshot. All keys, the device and prior traffic are synthetic. The
-fixture has no input for an existing PAN.
+2026-12-14. **Offline staging and host simulation passed.** This run used
+synthetic state. A real move requires exclusive ownership and an
+authenticated transfer between hosts.
 
-The stop seal covers the transport session, configuration, snapshot
-and coordinator EUI. The test holds its expected digest separately.
-Missing stop, active owner, changed state and second consumption all
-failed. A local rename retired the source. The [managed loader](../../crates/ziggurat-phy-zloe/src/psk.rs)
-rejected the spent session without its authenticated floor. The fixture
-then derived that floor from the sealed session and pinned AP identity.
-The [coordinator](../../crates/ziggurat-server/src/satellite.rs) reserved
-new NWK, APS and sequence ranges. Its first ZLS2 replies exceeded the
-previous lease. The device key and address survived a new checkpoint.
+## Offline staging
 
-The old datagram earned no ACK. A fresh authenticated envelope around a
-stale Zigbee frame earned a transport ACK but yielded no application
-event. A fresh report reached the adapter once. Zigbee2MQTT reported
-the expected coordinator, PAN, extended PAN and channel with joining
-closed. No actual device interview or physical AP rebinding was tested.
+[`zloe-handover`](../../crates/ziggurat-server/src/bin/zloe-handover.rs)
+consumes one retired mixed export into a new private staging directory.
+It has no network, UART or service controls. The stop and retirement
+markers must both match an independently authenticated final digest.
+They cannot establish that another machine has actually stopped.
+
+- The seal is SHA-256 over the concatenated binary SHA-256 digests of
+  `linux.state`, `coordinator.conf`, `coordinator.snapshot` and `coord.eui`
+  in that order. The export contains these files and the 32-byte
+  `pilot.stopped` and `pilot.retired` markers only.
+- Pin the coordinator EUI separately. The seal omits the router identity.
+  Pin the original AP with SHA-256 over its EUI and short address in
+  wire order, then the first 40 bytes of the original transport state
+  (PSK and Linux sender). Use the independently retained enrollment data.
+- The CLI checks the canonical v2 snapshot, network configuration,
+  counter headroom and [ZLS2 binding](../../crates/ziggurat-phy-zloe/src/psk.rs).
+  The export and output parent must have mode 0700, one owner and one
+  filesystem. Each input must be a single-link regular file with mode 0600.
+- It persists the coordinator floor, authenticated AP floor, issuance
+  record and AP registry. It then renames the retirement marker to
+  `pilot.consumed`, moves the session and snapshot, verifies their bytes
+  and writes the managed configuration last. On interruption, keep both
+  directories for inspection. Never reimport an archived copy.
 
 ## Reproduction
 
-From the repository root with the [guest build](guest.md) and staged
-client from `cc87ab0`, run the updated harness on Darwin 27.2 arm64
-using the pinned Docker images, loopback only, Linux 7.2.12 and Node
-26.13.0. The first command used x86-64 emulation. The second used
-native Linux arm64.
+Base `26c9e2a` plus the staging changes. Darwin 27.2 arm64, Rust 1.100.1,
+cargo-zigbuild 0.24.1, Zig 0.17.1. From the root with the
+[prepared host and pinned Linux containers](../../tools/README.md),
+offline Cargo cache and the C peer from `sh tools/test-host.sh`:
 
 ```sh
+export ZLS2_PEER="$PWD/build/path1-zls2-peer"
+cargo test --offline --locked -p ziggurat-phy-zloe --lib psk::tests:: -- --include-ignored
+cargo test --offline --locked -p ziggurat-server --bin zloe-provision
+cargo test --offline --locked -p ziggurat-server --test handover
+sh tools/build-linux.sh --amd64
 sh tools/test-linux.sh --amd64 1
-sh tools/test-linux.sh 64 4
+sh tools/build-linux.sh
+sh tools/test-linux.sh 1
+sh tools/test-linux.sh 4 2
 ```
 
-Local logs are `build/handover.log` and `build/handover-arm-regression.log`.
-The 64-AP regression delivered 256/256 reports and 252/252 from the
-healthy APs during overload. The busy AP received 32/128 probe ACKs.
-The final `sh tools/build-linux.sh --amd64` and
-`sh tools/test-linux.sh --amd64 1` with the updated provisioner from
-`251fb13` passed again (`build/maint-x86.log`).
+Eight transport tests, three provisioner tests and the
+[CLI test](../../crates/ziggurat-server/tests/handover.rs) passed. Active,
+locked, tampered, incorrectly pinned, fresh and consumed exports failed.
+Local logs in `build/handover-{psk-all,provision,cli}.log`.
 
-## Before a physical move
+The [Linux fixture](../../tools/multi-ap.cjs) used both offline binaries,
+a synthetic device key, a saved address and a spent transport session.
+The staged IPs were private IPv4. The harness replaced only the AP
+destination with a loopback socket before launch inside an isolated
+container. Both emulated amd64 and native arm64 runs passed. Missing AP
+floor prevented startup. With the original floor restored, the server
+advanced NWK, APS, sequence and ZLS2 reservations. A replayed datagram
+received no ACK. A stale Zigbee frame inside a fresh datagram received
+a transport ACK but produced no application event. A fresh report arrived
+once. Zigbee2MQTT confirmed the original network identity and closed
+admission. The saved key and address survived another checkpoint.
+Four simulated APs delivered 8/8 reports and the unaffected three
+delivered 6/6 under overload. Logs in `build/handover-guest-e2e.log`
+and `build/handover-arm-e2e.log`.
 
-Local locks and a hash cannot fence a second host or prevent full
-rollback. Require a durable one-owner cutover, a trusted final checkpoint
-after quiescing traffic, authenticated transfer, and a recoverable change
-of the [pinned SLZB endpoint](rebind.md).
-Verify the original client database and real device traffic afterward.
-Never start a second coordinator from copied state or replay provisioning.
+## Physical boundary
+
+Fence all previous launch paths before transfer. Local locks and digests
+cannot prevent rollback of a whole archive or a second host starting from
+a copy. Require a recoverable [pinned SLZB endpoint change](rebind.md).
+Check the original client database, authenticated traffic and actual device
+responses after activation. The simulations establish none of those steps.

@@ -36,6 +36,9 @@ const SPINEL_CAP_CONFIG_RADIO: u32 = 34;
 const SPINEL_CAP_MAC_RAW: u32 = 513;
 const REQUIRED_RADIO_CAPS: u32 = (1 << 0) | (1 << 1) | (1 << 3);
 
+mod probe;
+pub use probe::ApIdentity;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpinelDiagnostics {
     pub protocol_version: (u32, u32),
@@ -589,7 +592,9 @@ async fn apply_config<R: Runtime>(
     )
     .await?;
 
-    set_spinel_prop(
+    // A SET can succeed at the transport layer while returning LAST_STATUS.
+    // Require the configured address before enabling the raw stream.
+    probe::set_verified(
         client,
         SpinelPropertyId::Mac154Laddr,
         &config.extended_address.to_be_bytes(),

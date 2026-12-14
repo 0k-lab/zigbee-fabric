@@ -3,16 +3,19 @@
 //! durable state or create a fresh PAN.
 
 use clap::Parser;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, DirBuilder, File};
+use std::io::Read;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
 use ziggurat_protocol as proto;
 
+#[path = "../provision.rs"]
+mod format;
 #[path = "../hub_ap.rs"]
 mod hub_ap;
+use format::{config, hex, write_new};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -56,38 +59,6 @@ fn peer_record(state: &proto::NetworkState, ip: Ipv4Addr) -> [u8; 43] {
     record
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn write_new(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join(name))?;
-    f.write_all(data)?;
-    f.sync_all()
-}
-
-fn config(args: &Args, state: &proto::NetworkState) -> String {
-    let mut text = format!(
-        "durable=1\nchannel={}\npan={:04x}\nepid={}\nkey={}\n",
-        state.channel,
-        state.pan_id.0,
-        hex(&state.extended_pan_id.to_be_bytes()),
-        hex(&state.network_key.0),
-    );
-    if args.fabric.is_some() {
-        text.push_str(&format!(
-            "coordinator_eui={}\ncoordinator_ip={}\n",
-            hex(&args.coordinator_eui.to_be_bytes()),
-            args.coordinator_ip,
-        ));
-    }
-    text
-}
-
 fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Error> {
     let metadata = fs::symlink_metadata(dir)?;
     if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
@@ -123,7 +94,8 @@ fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Erro
         || state.has_tclk_seed
         || state.network_key_seq != 0
         || state.tc_link_key != Key(*b"ZigBeeAlliance09")
-        || fs::read_to_string(dir.join("coordinator.conf"))? != config(args, state)
+        || fs::read_to_string(dir.join("coordinator.conf"))?
+            != config(state, Some(args.coordinator_ip))
     {
         return Err("coordinator identity, IP or network mismatch".into());
     }
@@ -176,7 +148,11 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
     };
     let encoded = proto::encode_router_snapshot(&snapshot).ok_or("cannot encode snapshot")?;
     DirBuilder::new().mode(0o700).create(dir)?;
-    write_new(dir, "coordinator.conf", config(args, &state).as_bytes())?;
+    write_new(
+        dir,
+        "coordinator.conf",
+        config(&state, args.fabric.as_ref().map(|_| args.coordinator_ip)).as_bytes(),
+    )?;
     write_new(dir, "coordinator.snapshot", &encoded)?;
     if args.fabric.is_some() {
         let floor = format!("{} 0 0\n", hex(&args.coordinator_eui.to_be_bytes()));

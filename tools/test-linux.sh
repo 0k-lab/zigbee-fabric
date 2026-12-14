@@ -31,6 +31,7 @@ storage=--tmpfs=/tmp:mode=1777
 if [ "${3:-1}" -gt 1 ]; then storage=--volume=/tmp; fi
 docker run --rm --platform "$platform" --network none --read-only "$storage" --user 1000:1000 \
     -v "$bin/ziggurat:/srv/ziggurat:ro" -v "$bin/zloe-provision:/srv/zloe-provision:ro" \
+    -v "$bin/zloe-handover:/srv/zloe-handover:ro" \
     -v "$modules:/app/node_modules:ro" -v "$js/tests/mqtt.test.cjs:/app/mqtt.test.cjs:ro" \
     -v "$js/tests/fixture.cjs:/app/fixture.cjs:ro" -v "$PWD/tools/multi-ap.cjs:/app/multi-ap.cjs:ro" \
     -w /app "$image" \

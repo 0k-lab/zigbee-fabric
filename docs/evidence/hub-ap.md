@@ -34,13 +34,55 @@ extra send to Slot 2. Both routers use isolated simulated radios. The test model
 the SLZB from its generated configuration. It does not exercise ESP
 firmware, physical joins or natural discovery time.
 
+## Volatile address probe
+
+2026-12-14, base `26c9e2a` plus the probe. Darwin 27.2 arm64,
+Rust 1.100.1, cargo-zigbuild 0.24.1 and Zig 0.17.1. Run from the root
+with the offline toolchain and RISC-V musl target installed.
+
+```sh
+cargo test --offline --locked -p ziggurat-phy-spinel
+cargo test --offline --locked -p ziggurat-server --bin zloe-provision
+export ZIGGURAT_GIT_VERSION=26c9e2a SOURCE_DATE_EPOCH="$(git log -1 --format=%ct 26c9e2a)"
+cargo-zigbuild build --offline --locked --release --target riscv64gc-unknown-linux-musl -p ziggurat-server --bin rcp-mac-probe
+```
+
+Seven Spinel tests and three provisioner tests passed. The loopback
+restore checks both EUI pins, the short address and the coordinator
+record before using the router snapshot. The [HDLC test](../../crates/ziggurat-phy-spinel/src/probe/tests.rs)
+allowed only the expected GET, SET and stack reset commands. Two
+cycles passed. A different radio, active RX, rejected or ignored SET,
+reversed bytes, watchdog, uncleared address and a failed second SET
+were rejected. Static RISC-V binary SHA-256
+`01b5efca87aec0a12ef5b6a2d0cda93117a86337d77b35edabb54ade1a07c438`.
+See `build/rcp-{mac-probe-tests,hub-identity,mac-probe-cross}.log`.
+
+The [helper](../../crates/ziggurat-server/src/bin/rcp-mac-probe.rs)
+accepts only an inherited nonblocking read/write Linux Slot 2 UART.
+After separate approval, the site guard must first stop and fence the
+previous owner, hold the exclusive lock, verify the RCP and configure
+115200 RTS/CTS. Pin the original factory EUI and a distinct, unused
+locally administered AP EUI separately. The [probe](../../crates/ziggurat-phy-spinel/src/probe.rs)
+requires idle PHY, raw stream off and a cleared MAC. Each cycle enables
+the sleeping PHY, verifies the volatile address by SET response and GET,
+checks factory identity, disables the PHY, requests a stack reset and
+requires the initial idle state again. Any uncertain result needs an
+independent idle check before reuse. No physical probe was run here.
+
 ## Hardware gate
 
-[Spinel apply_config](../../crates/ziggurat-phy-spinel/src/lib.rs) writes
-`Mac154Laddr`. Verify readback after configuration and reset on MG21,
-on-air addressing, source matching, sleepy polls and local ACKs with the
-new EUI. [restore_router](../../crates/ziggurat-server/src/satellite.rs)
-requires a factory EUI match. The [mixed PSK runtime](../../crates/ziggurat-server/src/main.rs)
-disables local RF and rejects satellite mode. A dedicated AP role must
-pin both identities, protect counter leases against rollback and fence
-the previous coordinator before enabling RF. No hardware was accessed.
+Reviewed [Simplicity SDK 2025.6.3](https://github.com/SiliconLabs/simplicity_sdk/tree/842ee761bef215971efedffca91a029e6fd164e6/util/third_party/openthread/src)
+on 2026-12-14. In the RADIO build, `LinkRaw::SetExtAddress` requires an
+enabled PHY. `SubMac::Enable` enters sleep. `NcpBase::CommandHandler_RESET`
+reports RESET_POWER_ON and `SubMac::Init` clears the RAM address.
+`otLinkGetExtendedAddress` reads the SubMac cache. Verify the actual
+on-air address, local ACKs and source matching for sleepy polls separately.
+
+The [mixed server](../../crates/ziggurat-server/src/main.rs) still
+disables RF. [Satellite restore](../../crates/ziggurat-server/src/satellite.rs)
+still requires a factory match. A dedicated AP process must fence TX/RX
+until both identities and the full radio configuration pass on every
+reset. Reserve NWK and APS counters durably before use and stop at lease
+exhaustion. A periodic snapshot alone cannot enforce that bound.
+Bind the coordinator and protect the AP's [transport floor](../../crates/ziggurat-phy-zloe/src/psk.rs)
+against rollback. The current single-peer loader rejects managed floors.

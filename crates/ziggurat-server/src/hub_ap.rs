@@ -5,6 +5,7 @@ use super::{Args, Error, Eui64, Nwk, proto, write_new};
 use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
+use ziggurat_phy_spinel::ApIdentity;
 
 pub(super) fn check_addresses(
     args: &Args,
@@ -75,6 +76,22 @@ pub(super) fn write_fixture(
     linux: &[u8; 64],
     peer: &[u8; 43],
 ) -> Result<(), Error> {
+    let pins = ApIdentity::new(radio, config.state.ieee_address)?;
+    let nwk = config.state.nwk_address;
+    write_records(output, radio, config, linux, peer)?;
+    // Never replace the ordinary satellite's factory-EUI check with this
+    // exception. These files only feed the loopback handover rehearsal.
+    read_hub_snapshot(&output.join("hub"), pins, nwk)?;
+    Ok(())
+}
+
+fn write_records(
+    output: &Path,
+    radio: Eui64,
+    config: proto::ConfigurePayload,
+    linux: &[u8; 64],
+    peer: &[u8; 43],
+) -> Result<(), Error> {
     let snapshot = proto::RouterSnapshot {
         version: proto::ROUTER_SNAPSHOT_VERSION,
         config,
@@ -98,6 +115,40 @@ pub(super) fn write_fixture(
     write_new(&hub, "peer.bin", peer)?;
     File::open(hub)?.sync_all()?;
     Ok(())
+}
+
+fn read_hub_snapshot(
+    hub: &Path,
+    pins: ApIdentity,
+    nwk: Nwk,
+) -> Result<proto::RouterSnapshot, Error> {
+    let radio = Eui64::from_be_bytes(
+        fs::read(hub.join("radio.bin"))?
+            .try_into()
+            .map_err(|_| "invalid radio record")?,
+    );
+    let peer: [u8; 43] = fs::read(hub.join("peer.bin"))?
+        .try_into()
+        .map_err(|_| "invalid coordinator record")?;
+    let bytes = fs::read(hub.join("router.snapshot"))?;
+    let saved: proto::RouterSnapshot = proto::parse(&bytes).ok_or("invalid AP snapshot")?;
+    let state = &saved.config.state;
+    pins.check(radio, state.ieee_address)?;
+    let coordinator = proto::NetworkState {
+        ieee_address: radio,
+        nwk_address: Nwk(0),
+        ..state.clone()
+    };
+    if !saved.supported()
+        || proto::encode_router_snapshot(&saved).as_deref() != Some(bytes.as_slice())
+        || saved.config.role != proto::NodeRole::Router
+        || state.nwk_address != nwk
+        || !(1..=0xfff7).contains(&nwk.0)
+        || peer != super::peer_record(&coordinator, std::net::Ipv4Addr::LOCALHOST)
+    {
+        return Err("Slot 2 snapshot or coordinator identity mismatch".into());
+    }
+    Ok(saved)
 }
 
 #[cfg(test)]
@@ -173,7 +224,7 @@ mod tests {
         assert!(!output.join("configure.bin").exists());
         // Model the first AP's ESP stack with a second isolated SimRadio.
         let first_cfg = fs::read(first_dir.join("configure.bin")).unwrap();
-        write_fixture(
+        write_records(
             &first_dir,
             Eui64([4; 8]),
             proto::parse(&first_cfg[3..]).unwrap(),
@@ -187,6 +238,24 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        let pins = ApIdentity::new(coord, ap).unwrap();
+        let read = || read_hub_snapshot(&local, pins, Nwk(0x3142));
+        assert!(read_hub_snapshot(&local, pins, Nwk(0x3141)).is_err());
+        assert!(read_hub_snapshot(&first_dir.join("hub"), pins, Nwk(0x3141)).is_err());
+        for (name, offset) in [
+            ("radio.bin", 0),
+            ("peer.bin", 0),
+            ("peer.bin", 31),
+            ("router.snapshot", 0),
+        ] {
+            let path = local.join(name);
+            let mut data = fs::read(&path).unwrap();
+            data[offset] ^= 1;
+            fs::write(&path, &data).unwrap();
+            assert!(read().is_err());
+            data[offset] ^= 1;
+            fs::write(&path, &data).unwrap();
+        }
         let bind = || UdpSocket::bind("127.0.0.1:0").unwrap();
         let sockets = [bind(), bind(), bind()];
         let [host, first, second] = sockets.each_ref().map(|s| s.local_addr().unwrap());
@@ -238,12 +307,17 @@ mod tests {
         let slzb = router(&other, first.port()).await.unwrap();
         assert!(!coordinator.has_local_radio() && hub.has_local_radio() && slzb.has_local_radio());
         let mut nodes = vec![];
-        for (phy, snapshot) in [
-            (coordinator, network),
-            (hub, local.join("router.snapshot")),
-            (slzb, other.join("router.snapshot")),
+        for (phy, saved) in [
+            (
+                coordinator,
+                proto::parse(&fs::read(network).unwrap()).unwrap(),
+            ),
+            (hub, read().unwrap()),
+            (
+                slzb,
+                proto::parse(&fs::read(other.join("router.snapshot")).unwrap()).unwrap(),
+            ),
         ] {
-            let saved: proto::RouterSnapshot = proto::parse(&fs::read(snapshot).unwrap()).unwrap();
             phy.set_extended_pan_id(saved.config.state.extended_pan_id);
             let node = ZigbeeStack::<_, TokioRuntime>::new(
                 Arc::new(phy),

@@ -26,6 +26,38 @@ pub struct Zls2Peer {
     pub state: PathBuf,
 }
 
+impl Zls2Peer {
+    /// Bind a spent mixed session to its original AP. Call only after
+    /// verifying the final stop seal. The independent provisioning pin
+    /// binds the AP's wire addresses, PSK and Linux sender, not freshness.
+    pub fn handover_floor(
+        eui: Eui64,
+        nwk: Nwk,
+        state: &[u8; 64],
+        ap_pin: &[u8; 32],
+    ) -> io::Result<[u8; 32]> {
+        Session::validate_state(state)?;
+        let mut pin = digest::Context::new(&digest::SHA256);
+        pin.update(&eui.to_bytes());
+        pin.update(&nwk.to_bytes());
+        pin.update(&state[..40]);
+        let reserved = number(&state[40..48]);
+        if pin.finish().as_ref() != ap_pin
+            || eui.0 == [0; 8]
+            || eui.0 == [255; 8]
+            || !(1..0xfff8).contains(&nwk.0)
+            || state[32] & 0x80 != 0
+            || state[48] & 0x80 == 0
+            || reserved == 0
+            || reserved.checked_add(LEASE).is_none()
+            || number(&state[56..]).checked_add(LEASE).is_none()
+        {
+            return Err(invalid());
+        }
+        Ok(floor_tag(state, eui).as_ref().try_into().unwrap())
+    }
+}
+
 pub(super) struct Entry {
     pub peer: Zls2Peer,
     pub session: Arc<Mutex<Session>>,
@@ -147,6 +179,15 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid ZLS2 state or datagram")
 }
 
+fn floor_tag(state: &[u8; 64], eui: Eui64) -> hmac::Tag {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &state[..32]);
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(b"ZLS2 floor v1");
+    ctx.update(&eui.0);
+    ctx.update(&state[32..]);
+    ctx.sign()
+}
+
 fn aead_key(key: &[u8], prefix: &[u8]) -> io::Result<aead::LessSafeKey> {
     let secret = hmac::Key::new(hmac::HMAC_SHA256, key);
     let derived = hmac::sign(&secret, prefix);
@@ -175,6 +216,11 @@ impl Session {
         }
         let mut state = [0; 64];
         File::open(path)?.read_exact(&mut state)?;
+        Self::validate_state(&state)?;
+        Ok(state)
+    }
+
+    fn validate_state(state: &[u8; 64]) -> io::Result<()> {
         let local = number(&state[32..40]);
         let remote = number(&state[48..56]);
         let sent = number(&state[40..48]);
@@ -186,7 +232,7 @@ impl Session {
         {
             return Err(invalid());
         }
-        Ok(state)
+        Ok(())
     }
 
     fn load_locked(path: &Path, peer: SocketAddr) -> io::Result<Self> {
@@ -224,20 +270,11 @@ impl Session {
         self.path.with_added_extension("floor")
     }
 
-    fn floor_tag(&self, eui: Eui64) -> hmac::Tag {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.state[..32]);
-        let mut ctx = hmac::Context::with_key(&key);
-        ctx.update(b"ZLS2 floor v1");
-        ctx.update(&eui.0);
-        ctx.update(&self.state[32..]);
-        ctx.sign()
-    }
-
     fn load_managed(peer: &Zls2Peer) -> io::Result<Self> {
         let mut s = Self::load_locked(&peer.state, peer.addr)?;
         s.binding = Some(peer.eui64);
         let floor = s.floor_path();
-        let tag = s.floor_tag(peer.eui64);
+        let tag = floor_tag(&s.state, peer.eui64);
         match fs::symlink_metadata(&floor) {
             Ok(meta)
                 if meta.is_file()
@@ -273,7 +310,7 @@ impl Session {
         }
         self.state = next;
         self.sent = sent;
-        if self.floor_tag(eui).as_ref() != committed {
+        if floor_tag(&self.state, eui).as_ref() != committed {
             return Err(invalid());
         }
         self.publish(tmp, &self.path)
@@ -311,7 +348,7 @@ impl Session {
         let tmp = Self::stage(&self.path, &self.state)?;
         if let Some(eui) = self.binding {
             self.directory.sync_all()?;
-            self.store(&self.floor_path(), self.floor_tag(eui).as_ref())?;
+            self.store(&self.floor_path(), floor_tag(&self.state, eui).as_ref())?;
         }
         self.publish(tmp, &self.path)?;
         self.failed = false;
@@ -503,6 +540,51 @@ mod tests {
             addr: ([127, 0, 0, id], 19790).into(),
             state: fixture.0.clone(),
         }
+    }
+
+    #[test]
+    fn handover_requires_spent_counters_and_original_peer_binding() {
+        let f = Fixture::new();
+        let p = peer(&f, 2);
+        let mut state = Session::read_state(&p.state).unwrap();
+        let pin = |s: &[u8; 64]| -> [u8; 32] {
+            let bytes = [&p.eui64.0[..], &p.nwk.to_bytes(), &s[..40]].concat();
+            digest::digest(&digest::SHA256, &bytes)
+                .as_ref()
+                .try_into()
+                .unwrap()
+        };
+        let expected = pin(&state);
+        let floor = |s: &[u8; 64]| Zls2Peer::handover_floor(p.eui64, p.nwk, s, &expected);
+        assert!(floor(&state).is_err());
+        state[40..48].copy_from_slice(&LEASE.to_be_bytes());
+        assert!(floor(&state).is_err());
+        state[48] = 0x80;
+        state[63] = 9;
+        for offset in [0, 39, 47, 48] {
+            let mut wrong = state;
+            wrong[offset] ^= if offset == 48 { 0x80 } else { 1 };
+            assert!(floor(&wrong).is_err());
+        }
+        assert!(Zls2Peer::handover_floor(p.eui64, Nwk(3), &state, &expected).is_err());
+        assert!(Zls2Peer::handover_floor(Eui64([3; 8]), p.nwk, &state, &expected).is_err());
+        fs::write(&p.state, state).unwrap();
+        assert!(Session::load_managed(&p).is_err());
+        let path = p.state.with_added_extension("floor");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(&floor(&state).unwrap())
+            .unwrap();
+        let mut resumed = Session::load_managed(&p).unwrap();
+        assert_eq!(number(&resumed.state[56..]), 9);
+        assert_eq!(
+            number(&resumed.seal(p.addr, b"after").unwrap()[13..21]),
+            LEASE + 1
+        );
     }
 
     #[test]
