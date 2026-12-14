@@ -72,7 +72,27 @@ ZDO 0x31 surveys of both APs and all three routers at 15:56:49 and
 LQI **1**. The active route to that plug still used the SLZB. This is
 the plug's estimate, not a direct sensor-to-AP measurement. The two
 surveys may reflect the same cached sample. No parent change or leave
-was observed and no rejoin was forced. Long-term delivery remains open.
+was observed through 15:57. No rejoin was forced during these probes.
+
+### Sensor parent change
+
+The old plug still reported LQI 1 at 16:24:44 UTC. At 16:29:44 the
+[observer](../../integrations/zigbee2mqtt/observer/observe.cjs) recorded
+a parent change to Zbeacon. At 17:44:44 both the sensor and Zbeacon had
+the hub as their active next hop. Zbeacon reported LQI 155–176 across
+16 samples, most recently 158. The sensor frame count rose from 120
+to 127, with the latest frame at 17:26:30. The join or rejoin count
+rose from one to two, with no recorded leave or sustained table absence.
+Polling cannot establish the exact switch time, trigger or delivery gap.
+Other RF paths were available.
+
+Read-only follow-up at `5adcbab` on the lab Mac from the repository root
+using the pinned guest summary. Private extract in the site records as
+`ts0201-20261214-transition.json`.
+
+```sh
+(cd .local/observer && python3 -B -c 'from viewer import summary; print(summary()["devices"]["device_5"])')
+```
 
 The guest samples tables every five minutes. At 15:49:43 a planned
 observer restart enabled separate next-hop and parent change events.
