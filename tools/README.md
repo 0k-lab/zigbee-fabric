@@ -31,6 +31,7 @@ Run from the repository root. These checks use simulated endpoints.
 | `sh tools/build-linux.sh --amd64` | Static release binaries for an x86-64 Linux guest | cargo-zigbuild, Zig, x86_64-unknown-linux-musl, cached Cargo dependencies |
 | `sh tools/test-linux.sh --amd64 1` | [Single-AP coordinator handover](../docs/evidence/handover.md) with a synthetic stopped PAN | Client check, amd64 build and Docker with amd64 support |
 | `sh tools/test-linux.sh --amd64 8 8 32` | [Service startup](../integrations/systemd/README.md), crash recovery, group commands and repeated report bursts | Client check, amd64 build and Docker with amd64 support |
+| `sh tools/test-linux.sh --amd64 --pressure 2 64 4 4` | [64 APs, 256 addresses](../docs/evidence/load.md#guest-resource-limits), concurrent disk sync, two CPUs and 384 MiB | Same, with cgroup v2 |
 
 The client runner replaces dependencies only under `build/zigbee2mqtt/`.
 Use `npm_config_offline=true` with a prepared npm cache. The host and

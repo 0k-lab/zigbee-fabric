@@ -26,13 +26,29 @@ else
         wait "$b"
         wait "$c"'
 fi
+cpus=
+if [ "${1:-}" = "--pressure" ]; then
+    cpus=${2:-0}
+    if ! [ "$cpus" -gt 0 ] || ! [ "${5:-0}" -gt 1 ]; then
+        echo 'usage: --pressure CPUS APS DEVICES_PER_AP ROUNDS (at least two rounds)' >&2
+        exit 2
+    fi
+    shift 2
+fi
+aps=${1:-12}
+devices=${2:-0}
+rounds=${3:-1}
 storage=--tmpfs=/tmp:mode=1777
 # Repeated runs use an anonymous Linux volume. Docker removes it with the container.
-if [ "${3:-1}" -gt 1 ]; then storage=--volume=/tmp; fi
-docker run --rm --platform "$platform" --network none --read-only "$storage" --user 1000:1000 \
+if [ "$rounds" -gt 1 ]; then storage=--volume=/tmp; fi
+set --
+if [ -n "$cpus" ]; then
+    set -- --cpus="$cpus" --memory=384m --memory-swap=384m -e ZIGGURAT_TEST_PRESSURE=1
+fi
+docker run --rm --platform "$platform" --network none --read-only "$storage" --user 1000:1000 "$@" \
     -v "$bin/ziggurat:/srv/ziggurat:ro" -v "$bin/zloe-provision:/srv/zloe-provision:ro" \
     -v "$bin/zloe-handover:/srv/zloe-handover:ro" \
     -v "$modules:/app/node_modules:ro" -v "$js/tests/mqtt.test.cjs:/app/mqtt.test.cjs:ro" \
     -v "$js/tests/fixture.cjs:/app/fixture.cjs:ro" -v "$PWD/tools/multi-ap.cjs:/app/multi-ap.cjs:ro" \
     -w /app "$image" \
-    node multi-ap.cjs "${1:-12}" "${2:-0}" "${3:-1}"
+    node multi-ap.cjs "$aps" "$devices" "$rounds"

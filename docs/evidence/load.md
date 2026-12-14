@@ -83,3 +83,62 @@ needed 21 retries. The busy AP recovered after each burst. Peak RSS was
 but one ACK exceeded the AP retry budget. This remains a load limit.
 Local logs use `build/load-{queue,cap,rx}-*.log` and
 `build/reliability-final-*.log`.
+
+## Guest resource limits
+
+2026-12-14. Harness based on `ceb3342`, using the pilot's prebuilt
+amd64 release coordinator (`0990070`, SHA-256
+`ceb27484a7c1af55fdfa7de169110fc882cc70048800578922794ae3bfa31403`).
+Docker 29.8.2, OrbStack Linux 7.2.12, amd64 emulation on Apple Silicon,
+Node 26.13.0. Use the [guest prerequisites](guest.md) and run from
+the repository root in disposable containers with networking disabled.
+
+```sh
+sh tools/test-linux.sh --amd64 32 8 4
+sh tools/test-linux.sh --amd64 --pressure 1 32 8 4
+sh tools/test-linux.sh --amd64 64 4 4
+sh tools/test-linux.sh --amd64 --pressure 1 64 4 4
+sh tools/test-linux.sh --amd64 --pressure 2 64 4 4
+```
+
+Each run requests four rounds on an anonymous volume. The load container
+under `--pressure` shares the specified CPU quota and 384 MiB without swap among
+the coordinator, simulated APs and clients. During report rounds the
+harness repeatedly overwrites a separate 4 KiB page, calls fsync, samples
+the UDP receive queue and waits 5 ms. Requires cgroup v2. Latencies
+include emulation, scheduling and competing work. The combined test
+cannot isolate a single bottleneck.
+
+| APs | CPU quota | Reports seen | Retries | Retry budget exceeded | Per-pass adapter p95 ms | Restart checks ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 32 | Control | 2016/2016 | 0 | 0 | 32.70–64.14 | 445 |
+| 32 | 1 | 2016/2016 | 719 | 0 | 62.13–113.91 | 444 |
+| 64 | Control | 2032/2032 | 348 | 0 | 52.01–71.55 | 596 |
+| 64 | 1 | 256/256 | 425 | 100 | 275.62 | — |
+| 64 | 1, repeat | 256/256 | 358 | 45 | 208.23 | — |
+| 64 | 2 | 2032/2032 | 200 | 0 | 38.44–84.46 | 555 |
+
+Both one-CPU runs at 64 APs **failed on the first pass**. Every report
+and ACK eventually arrived, but 100 and 45 reports respectively exhausted
+the three-attempt window. No coordinator UDP drops were recorded. At
+32 APs on one CPU and 64 APs on two CPUs, all four rounds completed,
+including recovery of the overloaded AP (187 and 195 of 512 burst probes
+ACKed). Restart timing follows SIGKILL and includes startup, client checks,
+a deliberate 200 ms replay check and all AP probes. The disk writer
+stopped before restart. Stale PAN and AP checkpoints were rejected.
+
+The extra writer's p95 write-plus-sync took 10.76 ms at 32 APs, 140.45
+and 192.13 ms in the two failed runs, and 6.29 ms with two CPUs. The
+corresponding sampled peak UDP queues were 48,384, 70,272, 10,368 and
+10,368 bytes. These samples exclude application queues and can miss
+short peaks. CPU throttling occurred in 32, 13, 13 and 1 quota periods
+respectively. All four constrained runs stayed below 185 MiB of cgroup
+peak memory through the report phase. Only the two-CPU run at 64 APs
+completed under the tested limits. Repeat on native hardware before
+sizing a guest or changing retry policy.
+
+Local logs in `build/load-limited-{control,64control,64,repeat,2cpu}.log`
+and `build/load-32-pressure.log`. The two-CPU run used copies of the same
+binaries in `build/load-pinned-amd64` to isolate a concurrent rebuild.
+An earlier uninstrumented 32-AP control also delivered 2016/2016 with
+zero retries (`build/load-32-guest-control.log`).

@@ -131,9 +131,49 @@ function report(key,ap,address,tsn,zcl) {
     return Buffer.concat([mac,nwk,encrypted]);
 }
 
+function latency(times) {
+    times.sort((a,b)=>a-b);
+    const p = q => times.length ? +times[Math.ceil(q*times.length)-1].toFixed(2) : null;
+    return {p50_ms:p(0.5),p95_ms:p(0.95),max_ms:p(1)};
+}
+const udp = table => table.split("\n").map(row=>row.trim().split(/\s+/))
+    .find(fields=>fields[1]==="00000000:"+hex(port).toUpperCase());
+
+// Compete for durable writes on the same disposable volume. Bound the file to
+// one page. The sampled Linux socket backlog excludes user-space queues.
+async function withPressure(work) {
+    if (process.env.ZIGGURAT_TEST_PRESSURE!=="1") return work();
+    const group = file=>fs.readFileSync("/sys/fs/cgroup/"+file,"utf8").trim();
+    const throttled = ()=>Number(group("cpu.stat").match(/^nr_throttled (\d+)/m)[1]);
+    const before=throttled();
+    const file=await fs.promises.open(root+"/load","wx",0o600);
+    const page=Buffer.alloc(4096), times=[];
+    let done=false, peak=0;
+    async function writer() {
+        try {
+            while (!done) {
+                page.writeUInt32LE(times.length);
+                const start=performance.now();
+                const {bytesWritten}=await file.write(page,0,page.length,0);
+                assert.equal(bytesWritten,page.length);
+                await file.sync();
+                times.push(performance.now()-start);
+                const socket=udp(await fs.promises.readFile("/proc/net/udp","utf8"));
+                peak=Math.max(peak,parseInt(socket[4].split(":")[1],16));
+                await sleep(5);
+            }
+        } finally { await file.close(); }
+    }
+    await Promise.all([writer(),work().finally(()=>{done=true;})]).finally(()=>{
+        console.log("Pressure",JSON.stringify({writes:times.length,write_sync:latency(times),
+            sampled_rx_peak_bytes:peak,throttled_periods:throttled()-before,
+            cpu_max:group("cpu.max"),memory_limit:Number(group("memory.max")),
+            memory_peak:Number(group("memory.peak"))}));
+    });
+}
+
 async function load(key,tsn,pressure) {
-    const drops = () => Number(fs.readFileSync("/proc/net/udp","utf8").split("\n")
-        .find(row=>row.includes("00000000:"+hex(port).toUpperCase())).trim().split(/\s+/).at(-1));
+    const drops = () => Number(udp(fs.readFileSync("/proc/net/udp","utf8")).at(-1));
     const before = drops();
     const healthy = pressure ? aps.slice(1) : aps;
     const reports = new Map();
@@ -179,11 +219,6 @@ async function load(key,tsn,pressure) {
     const items = [...reports.values()];
     const acked = items.filter(r=>r.ap.acks.has(r.seq));
     const delivered = items.filter(r=>r.arrival);
-    function latency(times) {
-        times.sort((a,b)=>a-b);
-        const p = q => times.length ? +times[Math.ceil(q*times.length)-1].toFixed(2) : null;
-        return {p50_ms:p(0.5),p95_ms:p(0.95),max_ms:p(1)};
-    }
     const elapsed = Math.max(...delivered.map(r=>r.arrival))-start;
     console.log("Synthetic Zigbee load",JSON.stringify({
         tsn,reporting_aps:healthy.length, reports:items.length, missing:items.length-delivered.length,
@@ -401,14 +436,15 @@ async function run() {
     await denied(aps[0],old);
     const last = await ping(aps[0]);
     console.log("Rejected duplicate, spoof, replay and revoked AP. Healthy peer and re-enrollment OK");
-    if (devices) {
+    if (devices) await withPressure(async()=>{
         for (let i=0;i<rounds;i++) {
             await load(key,2*i+1,false);
             await load(key,2*i+2,true);
         }
-    }
+    });
     await checkBridge();
     await stop();
+    const restart=performance.now();
     const lease = () => read("coordinator.floor").toString().trim().split(" ").slice(1).map(Number);
     const prior = lease();
     assert(prior.every(n=>n>0));
@@ -417,6 +453,7 @@ async function run() {
     assert(lease().every((n,i)=>n>prior[i]));
     await denied(aps[0],last);
     await Promise.all(aps.map(ping));
+    console.log("Restart checks through last AP probe, ms",Math.round(performance.now()-restart));
     await stop();
     const path = aps[0].id+"/linux.state";
     const saved = read(path);
