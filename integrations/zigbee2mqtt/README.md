@@ -40,3 +40,29 @@ The adapter defaults to read-only. The restricted pilot policy supports
 bounded admission, scoped reporting and verified commands. Confine test
 write policies to simulations and protect the raw socket.
 Private deployments, the hub launcher and viewer live with site operations.
+
+## Lighting on the Linux coordinator
+
+For an isolated [Path 1](../../docs/operations.md) PAN, set
+`ZIGGURAT_EXPECTED_IEEE` to the coordinator EUI and `ZIGGURAT_LIGHTING=1`
+in the Zigbee2MQTT process. Keep pilot, bench and test-write flags unset.
+Startup requires the `POSIX-fabric` platform marker and AP inventory.
+The marker checks compatibility. The loopback socket still requires
+trusted local clients. The mixed pilot retains its existing policy.
+
+- Select **All** for router-only admission, limited to 60 seconds.
+- Use individual or group On/Off, absolute brightness, XY, hue with
+  saturation and color temperature. Toggle is individual only.
+- Add or remove one group membership at a time. Bind and unbind OnOff,
+  Level and Color to coordinator endpoint 1. Reporting is limited to the
+  pinned converter settings for OnOff, Level, color temperature and XY.
+- A group send waits for the coordinator's broadcast verdict. It cannot
+  confirm individual delivery. Optimistic state updates are off. Check
+  reports or read the device with `/get` before retrying.
+
+On 2026-12-14, `sh tools/test-client.sh` on Darwin 27.2 arm64, Node
+24.13.0, exercised Zigbee2MQTT 2.14.3 and herdsman 11.2.0 over loopback.
+The [5110.40 fixture](tests/frontend.test.cjs) tested setup, individual
+brightness, XY and temperature readback, group membership and group
+brightness. [Adapter tests](tests/adapter.test.cjs) cover negative
+verdicts and policy boundaries. No physical lamp participated.

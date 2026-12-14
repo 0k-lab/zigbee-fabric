@@ -1,0 +1,24 @@
+[Unit]
+Description=Zigbee Fabric coordinator %i
+After=network.target
+RequiresMountsFor=/var/lib/ziggurat
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=ziggurat
+Group=ziggurat
+UMask=0077
+WorkingDirectory=/var/lib/ziggurat
+ExecStart=/usr/local/bin/ziggurat --fabric /var/lib/ziggurat --coordinator-eui %i --zloe-security psk --zloe-port 19790 --listen 127.0.0.1:9999 --log-level warn
+TimeoutStartSec=60
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

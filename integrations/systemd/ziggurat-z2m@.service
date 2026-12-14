@@ -1,0 +1,24 @@
+[Unit]
+Description=Zigbee2MQTT for Zigbee Fabric %i
+Wants=ziggurat@%i.service mosquitto.service
+After=ziggurat@%i.service mosquitto.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+User=zigbee2mqtt
+Group=zigbee2mqtt
+UMask=0077
+WorkingDirectory=/opt/zigbee-fabric/build/zigbee2mqtt
+Environment=NODE_ENV=production ZIGBEE2MQTT_DATA=/var/lib/zigbee2mqtt
+Environment=ZIGGURAT_EXPECTED_IEEE=0x%i ZIGGURAT_LIGHTING=1
+ExecStartPre=/usr/bin/test -s /var/lib/zigbee2mqtt/configuration.yaml
+ExecStart=/usr/bin/node --max-old-space-size=256 node_modules/zigbee2mqtt/index.js
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -18,6 +18,38 @@ const PILOT_REVISION = "ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00
 // Boolean OnOff (0..65000 s) and uint8 CurrentLevel (5..65000 s, delta 1).
 const onOffReporting = Buffer.from([0,0,0,16,0,0,232,253]);
 const levelReporting = Buffer.from([0,0,0,32,5,0,232,253,1]);
+// Pinned modernExtend.light: uint16 ColorTemperature or CurrentX/Y,
+// minimum 10 s, maximum 65000 s, change 1.
+const colorReporting = [
+    Buffer.from("000700210a00e8fd0100","hex"),
+    Buffer.from("000300210a00e8fd0100000400210a00e8fd0100","hex")
+];
+const groupId = id => Number.isInteger(id) && id > 0 && id < 0xfff8;
+function lightCommand(cluster, data) {
+    if (![1,17].includes(data[0])) return false;
+    const cmd = data[2];
+    if (cluster === 6) return data.length === 3 && cmd <= 1;
+    // MoveToLevel[WithOnOff], MoveToHueAndSaturation, MoveToColorTemp,
+    // MoveToColor. Only the optional zero mask and override may follow.
+    const length = cluster === 8 && [0,4].includes(cmd) ? 6 :
+        cluster === 0x300 && [6,10].includes(cmd) ? 7 :
+        cluster === 0x300 && cmd === 7 ? 9 : 0;
+    return length > 0 && (data.length === length ||
+        (data.length === length + 2 && data.readUInt16LE(length) === 0));
+}
+function lightingRequest(cluster, data, waiter) {
+    if (lightCommand(cluster,data)) return true;
+    if (!waiter) return false;
+    if (cluster === 4 && [1,17].includes(data[0]))
+        return ((data[2] === 0 && data.length === 6 && data[5] === 0) ||
+            (data[2] === 3 && data.length === 5)) && groupId(data.readUInt16LE(3));
+    if (cluster !== 0x300 || ![0,16].includes(data[0])) return false;
+    if (data[2] === 6) return colorReporting.some(bytes=>data.subarray(3).equals(bytes));
+    if (data[2] !== 0 || data.length < 5 || data.length % 2 !== 1) return false;
+    for (let i=3; i<data.length; i+=2)
+        if (![0,1,3,4,7,8,0x4000,0x400a,0x400b,0x400c].includes(data.readUInt16LE(i))) return false;
+    return true;
+}
 function check(condition, message = "Invalid managed coordinator frame") {
     if (!condition) throw Error(message);
 }
@@ -31,6 +63,7 @@ class Ziggurat extends Adapter {
     timeQueries = new Map();
     neighborTables = new Map();
     accessPoints = new Map();
+    accessPointIds = new Set();
     nextId = 1;
     retired = new Set();
     zdoSeq = 0;
@@ -45,7 +78,9 @@ class Ziggurat extends Adapter {
             "Use only the zero placeholder for the server-owned key");
         this.url = transport.path;
         this.readOnly = process.env.ZIGGURAT_TEST_WRITES !== "1";
-        this.pilot = process.env.ZIGGURAT_PILOT === "1";
+        this.lighting = process.env.ZIGGURAT_LIGHTING === "1";
+        if (this.lighting) check(process.env.ZIGGURAT_PILOT !== "1", "Conflicting lighting and pilot policies");
+        this.pilot = this.lighting || process.env.ZIGGURAT_PILOT === "1";
         if (this.pilot) check(this.readOnly && !process.env.ZIGGURAT_BENCH_TARGETS, "Conflicting pilot policies");
         if (process.env.ZIGGURAT_BENCH_TARGETS) {
             check(this.readOnly, "Conflicting bench policies");
@@ -88,6 +123,8 @@ class Ziggurat extends Adapter {
             const fw = await this.request(1);
             check(fw.length > 3 && fw[0] === 2 && fw.readUInt16LE(1) === fw.length - 3);
             this.version = {type: "Ziggurat", meta: {revision: fw.toString("utf8", 3), protocol: 2}};
+            if (this.lighting) check(/^ziggurat\/[^;]+; POSIX-fabric; [^;]+$/.test(this.version.meta.revision),
+                "Lighting requires a Linux fabric coordinator");
             this.legacyPilot = this.version.meta.revision === PILOT_REVISION;
             // The original Slot 2 build predates the AP inventory command.
             // Never fall back to the historical address on a registry error.
@@ -151,6 +188,7 @@ class Ziggurat extends Adapter {
             required.add(0x11);
             if (body[0] & 2) required.add(0x12);
         }
+        if (cmd === 0x32) required.add(0x13); // BroadcastConfirm, never an APS ACK
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.retired.add(id);
@@ -187,6 +225,7 @@ class Ziggurat extends Adapter {
             if (b[0]) return job.finish(Error("Ziggurat command " + cmd + " status " + b[0]));
             if (cmd === job.cmd) {
                 if (cmd === 0x30) check(b.length === 2);
+                if (cmd === 0x32) check(b.length === 1);
                 job.result = b.subarray(1);
             } else check(b.length === 1);
             job.required.delete(cmd);
@@ -278,6 +317,7 @@ class Ziggurat extends Adapter {
                 // Table keys are short addresses and can be reused.
                 this.neighborTables.clear();
                 this.accessPoints = next;
+                this.accessPointIds = seen;
             }
             return this.accessPoints;
         }).finally(() => { this.inventoryRequest = undefined; });
@@ -488,14 +528,16 @@ class Ziggurat extends Adapter {
             const action = src === 1 && this.benchAction(ieeeAddr,nwk,cluster,dst,data);
             // Standard HA On/Off commands have no payload or manufacturer code.
             const pilotDevice = this.pilot && nwk > 0 && !this.accessPoints.has(nwk) && /^0x[0-9a-f]{16}$/.test(ieeeAddr) &&
+                (!this.lighting || !this.accessPointIds.has(ieeeAddr)) &&
                 ![this.identity,"0x0000000000000000","0xffffffffffffffff"].includes(ieeeAddr);
             const pilotEndpoint = pilotDevice && src === 1 && Number.isInteger(dst) && dst >= 1 && dst <= 240;
             const relay = pilotEndpoint &&
                 cluster === 6 && data.length === 3 && [1,17].includes(data[0]) && data[2] <= 2;
-            // ZDO Bind_req: same source device, unicast to this Trust Center EP1 only.
-            const bind = pilotDevice && waiter && src === 0 && dst === 0 && cluster === 0x21 &&
+            // Same source device, unicast to this Trust Center EP1 only.
+            const bind = pilotDevice && waiter && src === 0 && dst === 0 &&
+                (cluster === 0x21 || (this.lighting && cluster === 0x22)) &&
                 data.length === 22 && ieee(data.subarray(1,9)) === ieeeAddr && data[9] >= 1 && data[9] <= 240 &&
-                [6,8].includes(data.readUInt16LE(10)) && data[12] === 3 &&
+                (this.lighting ? [6,8,0x300] : [6,8]).includes(data.readUInt16LE(10)) && data[12] === 3 &&
                 ieee(data.subarray(13,21)) === this.identity && data[21] === 1;
             const reporting = pilotEndpoint && waiter && [0,16].includes(data[0]) && data[2] === 6 &&
                 ((cluster === 6 && data.subarray(3).equals(onOffReporting)) ||
@@ -503,7 +545,8 @@ class Ziggurat extends Adapter {
             const readLevel = pilotEndpoint && cluster === 8 && [0,16].includes(data[0]) &&
                 data.length === 5 && data[2] === 0 && data.readUInt16LE(3) === 0;
             const timeReply = this.pilot && cluster === 10 && src === 1 && this.consumeTimeReply(nwk,dst,data);
-            if (this.readOnly && !action && !relay && !timeReply && !bind && !reporting && !readLevel) {
+            const light = this.lighting && pilotEndpoint && lightingRequest(cluster,data,waiter);
+            if (this.readOnly && !action && !relay && !timeReply && !bind && !reporting && !readLevel && !light) {
                 if (src === 0) {
                     check([2,4,5,0x31].includes(cluster) || (cluster===0x32 && data.length===2), "Read-only session");
                 } else {
@@ -547,10 +590,27 @@ class Ziggurat extends Adapter {
                 reply.data.subarray(3,7).equals(Buffer.from([0,0,0,16])) && reply.data[7] <= 1) {
                 process.send?.({kind:"read",nwk,endpoint:dst,value:reply.data[7]});
             }
+            if (light && cluster === 4) check(reply?.data.length === 6 && reply.data.readUInt16LE(4) === data.readUInt16LE(3),
+                "Unexpected Groups response");
             return reply;
         } finally {
             waiter?.cancel();
         }
+    }
+
+    async sendZclFrameToGroup(id, frame, src = 1) {
+        check(this.lighting && this.ready && groupId(id) && src === 1, "Unsupported managed group");
+        const data = frame.toBuffer();
+        check(data[0] === 17 && lightCommand(frame.cluster.ID,data), "Unsupported lighting group command");
+        const body = Buffer.alloc(13 + data.length);
+        body.writeUInt16LE(id,1);
+        body.writeUInt16LE(0x104,3);
+        body.writeUInt16LE(frame.cluster.ID,5);
+        body[7] = src;
+        body[9] = 30;
+        body.writeUInt16LE(data.length,11);
+        data.copy(body,13);
+        await this.queue.execute(()=>this.request(0x32,body), "group:" + id);
     }
 
     sendZdo(ieeeAddr, nwk, cluster, payload, disableResponse) {
@@ -606,7 +666,7 @@ class Ziggurat extends Adapter {
     }
 }
 
-for (const method of ["reset", "backup", "addInstallCode", "sendZclFrameToGroup", "sendZclFrameToAll",
+for (const method of ["reset", "backup", "addInstallCode", "sendZclFrameToAll",
     "setChannelInterPAN", "sendZclFrameInterPANToIeeeAddr", "sendZclFrameInterPANBroadcast", "restoreChannelInterPAN"]) {
     Ziggurat.prototype[method] = async () => { throw Error("Unsupported managed operation: " + method); };
 }

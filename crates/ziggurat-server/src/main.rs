@@ -75,6 +75,32 @@ fn radio_error(e: impl std::fmt::Display) -> proto::Error {
     proto::Status::RadioError.into()
 }
 
+// Managed group delivery has no per-device acknowledgement. Only admit
+// explicit lighting targets, never toggle, relative steps or vendor frames.
+fn lighting_group(p: &proto::SendGroupcastPayload) -> bool {
+    if !(1..=0xfff7).contains(&p.group_id)
+        || p.profile_id != 0x0104
+        || p.src_ep != 1
+        || p._aps_seq != 0
+        || p.radius != 30
+        || p.priority != 0
+    {
+        return false;
+    }
+    let [0x11, _, command, body @ ..] = p.asdu.as_slice() else {
+        return false;
+    };
+    let len = match (p.cluster_id, *command) {
+        (6, 0 | 1) => return body.is_empty(),
+        (8, 0 | 4) => 3,
+        (0x0300, 6 | 10) => 4,
+        (0x0300, 7) => 6,
+        _ => return false,
+    };
+    // Optional OptionsMask and OptionsOverride must both be zero.
+    body.len() == len || body.get(len..) == Some(&[0, 0])
+}
+
 /// One connection's send-confirmation machinery: a per-connection [`proto::SendTracker`]
 /// and its shared wake. Confirms are per-connection (no cross-client `request_id`
 /// collisions on the shared hub) and lossless (they bypass the drop-oldest notification
@@ -128,6 +154,12 @@ impl ZigguratServer {
 
     async fn run_tcp(self: Arc<Self>, listen_addr: &str) -> std::io::Result<()> {
         let listener = TcpListener::bind(listen_addr).await?;
+        #[cfg(target_os = "linux")]
+        if self.fabric.is_some()
+            && let Some(socket) = std::env::var_os("NOTIFY_SOCKET")
+        {
+            fabric::notify_ready(&socket)?;
+        }
         tracing::info!("Listening for WebSocket clients on {listen_addr}");
 
         loop {
@@ -480,7 +512,19 @@ impl ZigguratServer {
 
         let request = proto::RequestCommand::try_from(header.command)
             .map_err(|_| proto::Error::from(proto::Status::UnknownCommand))
-            .and_then(|command| proto::Request::parse(command, payload));
+            .and_then(|command| {
+                let request = proto::Request::parse(command, payload)?;
+                // The codec discards reserved bits and can accept trailing data.
+                if self.managed()
+                    && let proto::Request::SendGroupcast(group) = &request
+                {
+                    let mut canonical = Vec::new();
+                    if !proto::append(&mut canonical, group) || canonical != payload {
+                        return Err(proto::Status::MalformedPayload.into());
+                    }
+                }
+                Ok(request)
+            });
 
         tracing::debug!("Request from {addr}: command={:#04x}", header.command);
 
@@ -580,6 +624,7 @@ impl ZigguratServer {
                         accept_direct_joins: false
                     })
             )
+            && !matches!(&request, R::SendGroupcast(p) if self.fabric.is_some() && lighting_group(p))
         {
             return Err(proto::Status::InvalidRequest.into());
         }
@@ -587,7 +632,12 @@ impl ZigguratServer {
             R::Reset(payload) => self.handle_reset(payload).await,
             R::GetFirmwareInfo => Ok(proto::Response::FirmwareInfo(proto::FirmwareInfoPayload {
                 protocol_version: proto::PROTOCOL_VERSION,
-                version: proto::version_string("POSIX").into_bytes(),
+                version: proto::version_string(if self.fabric.is_some() {
+                    "POSIX-fabric"
+                } else {
+                    "POSIX"
+                })
+                .into_bytes(),
             })),
             R::GetHwAddress => self.handle_get_hw_address().await,
             R::Shutdown => self.handle_shutdown().await,
@@ -1648,6 +1698,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_groups_accept_only_absolute_lighting_commands() {
+        let mut p = proto::SendGroupcastPayload {
+            flags: proto::SendGroupcastFlags {},
+            group_id: 1,
+            profile_id: 0x0104,
+            cluster_id: 6,
+            src_ep: 1,
+            _aps_seq: 0,
+            radius: 30,
+            priority: 0,
+            asdu: vec![0x11, 21, 1],
+        };
+        assert!(lighting_group(&p));
+        for id in [0, 0xfff8, 0xffff] {
+            assert!(!lighting_group(&proto::SendGroupcastPayload {
+                group_id: id,
+                ..p.clone()
+            }));
+        }
+        for (cluster, cmd, len) in [
+            (6, 0, 3),
+            (8, 0, 6),
+            (8, 4, 6),
+            (0x0300, 6, 7),
+            (0x0300, 7, 9),
+            (0x0300, 10, 7),
+        ] {
+            p.cluster_id = cluster;
+            p.asdu = vec![0x11, 21, cmd];
+            p.asdu.resize(len, 0);
+            assert!(lighting_group(&p));
+            p.asdu.extend([0, 0]);
+            assert_eq!(lighting_group(&p), cluster != 6);
+            *p.asdu.last_mut().unwrap() = 1;
+            assert!(!lighting_group(&p));
+        }
+        for data in [[0x11, 1, 2], [0x15, 1, 1], [0x19, 1, 1], [0, 1, 1]] {
+            p.cluster_id = 6;
+            p.asdu = data.to_vec();
+            assert!(!lighting_group(&p));
+        }
+    }
 
     #[test]
     fn bounded_test_join_window_requires_test_network() {

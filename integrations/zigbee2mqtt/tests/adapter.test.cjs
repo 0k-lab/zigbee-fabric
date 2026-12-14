@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const {once} = require("node:events");
 const {Adapter} = require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
 const {Zcl} = require("zigbee-herdsman");
-const {fixture,network,expected,plug,addr,aps} = require("./fixture.cjs");
+const {fixture,network,expected,plug,addr,aps,fabric} = require("./fixture.cjs");
 
 process.env.ZIGGURAT_EXPECTED_IEEE = expected;
 const create = (path,overrides={}) => Adapter.create({...network, networkKey:Array(16).fill(0), ...overrides},
@@ -32,6 +32,82 @@ test("read-only profile blocks joins, binds and relay commands before the socket
     assert.deepEqual(lab.history,[126,2,1]);
     assert.equal((await send()).data.at(-1),0);
     assert.equal(a.waiters.size,0);
+});
+
+async function lighting(t) {
+    const lab = await fixture();
+    t.after(()=>lab.close());
+    process.env.ZIGGURAT_TEST_WRITES = "0";
+    process.env.ZIGGURAT_LIGHTING = "1";
+    t.after(()=>delete process.env.ZIGGURAT_LIGHTING);
+    lab.revision = fabric;
+    lab.inventory = Buffer.from([1,17,17,...Array(8).fill(1)]);
+    const adapter = await create(lab.url);
+    t.after(()=>adapter.stop());
+    await adapter.start();
+    return {adapter,lab};
+}
+
+test("lighting policy rejects mixed firmware and all conflicting policies",async t=>{
+    const {lab}=await lighting(t);
+    for (const revision of [undefined,fabric.replace("POSIX-fabric","POSIX"),fabric+"; POSIX-fabric; fake"]) {
+        lab.revision=revision;
+        await assert.rejects((await create(lab.url)).start(),/Linux fabric/);
+    }
+    for (const key of ["ZIGGURAT_PILOT","ZIGGURAT_BENCH_TARGETS","ZIGGURAT_TEST_WRITES"]) {
+        process.env[key]="1";
+        try { await assert.rejects(create(lab.url),/Conflicting/); }
+        finally { delete process.env[key]; }
+    }
+});
+
+test("lighting pins color reporting, binding destination, groups and AP identities",async t=>{
+    const {adapter:a,lab}=await lighting(t);
+    const {Zdo}=require("zigbee-herdsman");
+    const unbind=Zdo.Buffalo.buildRequest(true,0x22,plug,1,0x300,Zdo.UNICAST_BINDING,expected,0,1);
+    const invalid=Buffer.from(unbind); invalid[13]^=1;
+    await assert.rejects(a.sendZdo(plug,addr,0x22,invalid,false),/Read-only/);
+    const send=(cluster,data,address=addr,id=plug)=>a.unicast(address,cluster,1,1,
+        Buffer.from(data,"hex"),200,a.watch(()=>false,200),id);
+    for (const [cluster,bytes] of [[4,"110400000000"],[4,"1104022d00"],[4,"110403ffff"],
+        [4,"110404"],[8,"1104042000000001"],[0x300,"110407"],[0x300,"150407000000000000"],
+        [0x300,"100406000700210a00e8fd0000"],[0x300,"100400ffff"]])
+        await assert.rejects(send(cluster,bytes),/Read-only/);
+    await assert.rejects(send(8,"110404200000",0x1111),/Read-only/);
+    await assert.rejects(send(8,"110404200000",addr,"0x0101010101010101"),/Read-only/);
+    assert.deepEqual(lab.history,[126,2,1,125]);
+    assert.equal((await a.sendZdo(plug,addr,0x22,unbind,false))[0],0);
+    lab.override=({ws,reply,confirm,data})=>{
+        reply(17);confirm(17);confirm(18);
+        ws.send(aps(addr,4,1,1,[25,data[1],0,0,46,0]));
+    };
+    const add=Zcl.Frame.create(1,0,true,undefined,4,"add",4,{groupid:45,groupname:""},{});
+    await assert.rejects(a.sendZclFrameToEndpoint(plug,addr,1,add,200,false,true),/Groups response/);
+});
+
+test("lighting groupcast requires a terminal broadcast verdict and never retries",async t=>{
+    const {adapter:a,lab}=await lighting(t);
+    const frame=(cmd,disable=true)=>Zcl.Frame.create(1,0,disable,undefined,3,cmd,6,{},{});
+    for (const id of [-1,0,1.5,0xfff8,65535]) await assert.rejects(a.sendZclFrameToGroup(id,frame("on")));
+    await assert.rejects(a.sendZclFrameToGroup(45,frame("off"),2));
+    await assert.rejects(a.sendZclFrameToGroup(45,frame("toggle")));
+    await assert.rejects(a.sendZclFrameToGroup(45,frame("on",false)));
+    assert.deepEqual(lab.history,[126,2,1,125]);
+    lab.delayGroup=true;
+    let settled=false;
+    const sent=a.sendZclFrameToGroup(45,frame("on")).finally(()=>{settled=true;});
+    for(let i=0;i<100 && !lab.confirmGroup;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.deepEqual(lab.group,{id:45,cluster:6,data:Buffer.from([17,3,1])});
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(settled,false);
+    lab.confirmGroup(6);
+    await assert.rejects(sent,/status 6/);
+    assert.equal(lab.history.filter(x=>x===50).length,1);
+    lab.delayGroup=false;
+    const color=Zcl.Frame.create(1,0,true,undefined,3,"moveToHueAndSaturation",0x300,
+        {hue:64,saturation:127,transtime:3},{});
+    await a.sendZclFrameToGroup(45,color);
+    assert.deepEqual([...lab.group.data],[17,3,6,64,127,3,0]);
 });
 
 test("pilot permits bounded admission and only standard individual On/Off commands",async t=>{

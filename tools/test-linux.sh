@@ -6,18 +6,32 @@ modules="$PWD/build/zigbee2mqtt/node_modules"
 js="$PWD/integrations/zigbee2mqtt"
 cmp "$js/ziggurat.cjs" "$modules/zigbee-herdsman/dist/adapter/ziggurat.cjs"
 image=node@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94
-# Separate processes exercise all three accelerated PANs concurrently.
-docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 --user 1000:1000 \
-    -v "$bin/distributed:/srv/distributed:ro" "$image" sh -ec '
-    /srv/distributed --exact mixed_psk_isolated_router_join & a=$!
-    /srv/distributed --exact mixed_psk_isolated_child_join_partition_and_recovery & b=$!
-    /srv/distributed --exact managed_two_zones_join_and_exchange & c=$!
-    wait "$a"
-    wait "$b"
-    wait "$c"'
-docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 --user 1000:1000 \
+if [ "${1:-}" = "--amd64" ]; then
+    shift
+    platform=linux/amd64
+    bin="$PWD/target/x86_64-unknown-linux-musl/release"
+    docker run --rm --platform "$platform" --network none --read-only --tmpfs /tmp:mode=1777 --user 1000:1000 \
+        -v "$bin/ziggurat:/usr/local/bin/ziggurat:ro" -v "$bin/zloe-provision:/usr/local/bin/zloe-provision:ro" \
+        -v "$PWD/integrations/systemd:/check:ro" \
+        python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 python3 -IB /check/test-service.py
+else
+    platform=linux/arm64
+    # Separate processes exercise all three accelerated PANs concurrently.
+    docker run --rm --platform "$platform" --network none --read-only --tmpfs /tmp:mode=1777 --user 1000:1000 \
+        -v "$bin/distributed:/srv/distributed:ro" "$image" sh -ec '
+        /srv/distributed --exact mixed_psk_isolated_router_join & a=$!
+        /srv/distributed --exact mixed_psk_isolated_child_join_partition_and_recovery & b=$!
+        /srv/distributed --exact managed_two_zones_join_and_exchange & c=$!
+        wait "$a"
+        wait "$b"
+        wait "$c"'
+fi
+storage=--tmpfs=/tmp:mode=1777
+# Repeated runs use an anonymous Linux volume. Docker removes it with the container.
+if [ "${3:-1}" -gt 1 ]; then storage=--volume=/tmp; fi
+docker run --rm --platform "$platform" --network none --read-only "$storage" --user 1000:1000 \
     -v "$bin/ziggurat:/srv/ziggurat:ro" -v "$bin/zloe-provision:/srv/zloe-provision:ro" \
     -v "$modules:/app/node_modules:ro" -v "$js/tests/mqtt.test.cjs:/app/mqtt.test.cjs:ro" \
     -v "$js/tests/fixture.cjs:/app/fixture.cjs:ro" -v "$PWD/tools/multi-ap.cjs:/app/multi-ap.cjs:ro" \
     -w /app "$image" \
-    node multi-ap.cjs "${1:-12}" "${2:-0}"
+    node multi-ap.cjs "${1:-12}" "${2:-0}" "${3:-1}"

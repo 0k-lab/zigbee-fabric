@@ -52,7 +52,8 @@ test(name, {timeout:30000}, async t => {
         seen.length = 0;
         child = spawn(process.execPath,["node_modules/zigbee2mqtt/index.js"],{
             cwd:__dirname,env:{HOME:dir,PATH:path.dirname(process.execPath),ZIGBEE2MQTT_DATA:dir,ZIGGURAT_EXPECTED_IEEE:identity,
-                ZIGGURAT_TEST_WRITES:rust ? "0" : "1"},
+                ZIGGURAT_TEST_WRITES:rust ? "0" : "1",
+                ZIGGURAT_LIGHTING:rust ? process.env.ZIGGURAT_LIGHTING : undefined},
             stdio:["ignore","pipe","pipe"]});
         for (const stream of [child.stdout,child.stderr]) stream.on("data", b=>{logs = (logs + b).slice(-6000);});
         await wait("bridge/state", x => x.state === "online");

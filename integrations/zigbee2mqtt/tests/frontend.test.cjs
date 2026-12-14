@@ -6,16 +6,17 @@ const {once}=require("node:events");
 const {execFileSync,spawn}=require("node:child_process");
 const {test}=require("node:test");
 const ws=require("ws");
-const {fixture,network,expected,plug}=require("./fixture.cjs");
+const {fixture,network,expected,plug,fabric}=require("./fixture.cjs");
 
-for (const model of ["plug","Aqara","ZB-DL01","multiple APs"]) test("TLS UI, permit and verified relay state: "+model, {timeout:30000},async t=>{
+for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("TLS UI, permit and lighting: "+model, {timeout:30000},async t=>{
     const rocker=model==="Aqara";
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),"pilot-"));
     const lab=await fixture();
     lab.rocker=rocker;
     lab.dimmer=model==="ZB-DL01" || model==="multiple APs";
-    if (model==="multiple APs") {
-        lab.revision="fixture-path1";
+    if (model==="5110.40") lab.color={mode:1,3:0x4000,4:0x8000,7:300,0x400a:24,0x400b:160,0x400c:450};
+    if (model==="multiple APs" || lab.color) {
+        lab.revision=fabric;
         lab.inventory=Buffer.from([1,17,17,...Array(8).fill(1)]);
     }
     const broker=require("aedes")();const server=net.createServer(broker.handle);
@@ -53,7 +54,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs"]) test("TLS UI, per
     fs.writeFileSync(dir+"/configuration.yaml",JSON.stringify(cfg));
     child=spawn(process.execPath,["node_modules/zigbee2mqtt/index.js"],{env:{
         HOME:dir,PATH:path.dirname(process.execPath),ZIGBEE2MQTT_DATA:dir,ZIGGURAT_EXPECTED_IEEE:expected,ZIGGURAT_TEST_WRITES:"0",
-        ZIGGURAT_PILOT:"1"
+        [lab.color?"ZIGGURAT_LIGHTING":"ZIGGURAT_PILOT"]:"1"
     },stdio:"ignore"});
     let html;
     for (let i=0;i<100 && !html;i++){
@@ -104,6 +105,38 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs"]) test("TLS UI, per
         }
     }
     const stateKey=rocker?"state_right":"state";
+    if (lab.color) {
+        await wait("bridge/logging",x=>x.message.includes("Successfully configured"));
+        for (const id of [6,8,0x300]) assert(lab.history.includes("zcl-"+id+"-0-6"));
+        assert(lab.history.filter(x=>String(x).endsWith("-33")).length>=3);
+        const send=(topic,payload)=>good.send(JSON.stringify({topic,payload}));
+        for (const [key,value,cmd,match] of [
+            ["brightness",87,"zcl-8-1-4",x=>x.brightness===87],
+            ["color_temp",345,"zcl-768-1-10",x=>x.color_temp===345],
+            ["color",{x:0.32,y:0.42},"zcl-768-1-7",x=>x.color?.x===0.32 && x.color?.y===0.42],
+        ]) {
+            seen.length=0;
+            send(plug+"/set",{[key]:value});
+            send(plug+"/get",{[key]:""});
+            await wait(plug,match);
+            assert(lab.history.includes(cmd));
+        }
+        send("bridge/request/group/add",{friendly_name:"lights",id:45});
+        await wait("bridge/response/group/add",x=>x.status==="ok");
+        const member={group:"lights",device:plug,skip_disable_reporting:true};
+        send("bridge/request/group/members/add",member);
+        await wait("bridge/response/group/members/add",x=>x.status==="ok");
+        seen.length=0;
+        send("lights/set",{brightness:72});
+        for (let i=0;!lab.group && i<100;i++) await new Promise(resolve=>setTimeout(resolve,25));
+        assert.equal(lab.group?.id,45);
+        assert.equal(lab.group.cluster,8);
+        assert.deepEqual([...lab.group.data.subarray(2,4)],[4,72]);
+        send("bridge/request/group/members/remove",member);
+        await wait("bridge/response/group/members/remove",x=>x.status==="ok");
+        assert(!seen.some(m=>[plug,"lights"].includes(m.topic) && m.payload.brightness===72));
+        return;
+    }
     if (lab.dimmer) {
         await wait("bridge/logging",x=>x.message.includes("Successfully configured"));
         assert.equal(lab.history.filter(x=>String(x).endsWith("-33")).length,2);

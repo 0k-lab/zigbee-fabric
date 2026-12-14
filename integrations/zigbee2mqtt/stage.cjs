@@ -37,9 +37,10 @@ edit("zigbee-herdsman/dist/controller/controller.js", "d6905398ec5d67c444a806726
         return [call, 'if (this.options.transport.adapter !== "ziggurat") ' + call];
     }));
 // Apply the limit before Herdsman starts its countdown and the bridge replies.
+const restricted = '(process.env.ZIGGURAT_PILOT === "1" || process.env.ZIGGURAT_LIGHTING === "1")';
 const permit = "        await this.zigbee.permitJoin(time, device);";
 edit("zigbee2mqtt/dist/extension/bridge.js", "64f25fdb48faa134172f7236963f31925af66ddb743e1156c545ee8d6301f736", [
-    [permit, `        if (process.env.ZIGGURAT_PILOT === "1") {
+    [permit, `        if (${restricted}) {
             if (device) throw new Error("Choose All for router admission");
             const value = typeof message === "object" ? message.time : message;
             if (!["number","string"].includes(typeof value) || !/^[0-9]{1,3}$/.test(String(value)) || !(time >= 0 && time <= 254))
@@ -52,6 +53,9 @@ ${permit}`]
 // through the regular fromZigbee path, including multi-endpoint state keys.
 const convert = "                    const result = await converter.convertSet(localTarget, key, value, meta);";
 edit("zigbee2mqtt/dist/extension/publish.js", "2bae9f0f3656a95af664a2e98fd5688d10cac45df08e36a2c04c1dbf1311e344", [
+    // A group send can complete without a single member receiving it.
+    ["const optimistic = entitySettings.optimistic === undefined || entitySettings.optimistic;",
+        'const optimistic = process.env.ZIGGURAT_LIGHTING !== "1" && (entitySettings.optimistic === undefined || entitySettings.optimistic);'],
     [convert, `                    if (process.env.ZIGGURAT_PILOT === "1") {
                         const command = String(value).toUpperCase();
                         if (!device || key !== "state" || !["ON","OFF","TOGGLE"].includes(command) ||
@@ -72,7 +76,7 @@ const connection = '        this.wss.on("connection", this.onWebSocketConnection
 const frontendState = "            payload = data.message;";
 edit("zigbee2mqtt/dist/extension/frontend.js", "1a9b2f6480558bde4bb752224e9c68689f0487dd319a9b9503de607d35e70cde", [
     [connection, `${connection}
-        if (process.env.ZIGGURAT_PILOT === "1") {
+        if (${restricted}) {
             this.pilotLinks = new WeakMap();
             this.pilotTimer = setInterval(() => {
                 if (!this.wss.clients.size) return;
@@ -98,7 +102,7 @@ edit("zigbee2mqtt/dist/extension/frontend.js", "1a9b2f6480558bde4bb752224e9c6868
 const links = "        for (const [device, table] of lqis) {";
 edit("zigbee2mqtt/dist/extension/networkMap.js", "6b0c9a01f77704f9bc61eb0527f341e959c5c33476988e35673d59d7e8803b9a", [
     [links, `        let fabricNodes;
-        if (process.env.ZIGGURAT_PILOT === "1") {
+        if (${restricted}) {
             const coordinator = [...failed.keys()].find(d => d.zh.type === "Coordinator");
             if (coordinator) {
                 const adapter = coordinator.zh.constructor.adapter;
@@ -115,7 +119,7 @@ ${links}`],
                 const link = {`],
     ["                const definition = this.zigbee.resolveEntity(node.ieeeAddr).definition;",
      "                const definition = node.definition ?? this.zigbee.resolveEntity(node.ieeeAddr)?.definition;"],
-    ["                if (neighbor.relationship > 3) {",`                if (process.env.ZIGGURAT_PILOT === "1" && neighbor.deviceType === 2 &&
+    ["                if (neighbor.relationship > 3) {",`                if (${restricted} && neighbor.deviceType === 2 &&
                     neighbor.relationship !== 1) continue;
                 if (neighbor.relationship > 3) {`]
 ]);

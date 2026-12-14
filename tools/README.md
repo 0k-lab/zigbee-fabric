@@ -22,6 +22,8 @@ Run from the repository root. These checks use simulated endpoints.
 | `sh tools/test-host.sh` | C codec, native coordinator, provisioning CLI, Rust suite and client interoperability | Client check first, C17 compiler, Rust 1.98+, cached Cargo dependencies and mbedTLS |
 | `sh tools/build-linux.sh` | Cross-build the server, CLI and distributed test binary for Linux arm64 | cargo-zigbuild, Zig, aarch64-unknown-linux-musl target, cached Cargo dependencies, Python 3 |
 | `sh tools/test-linux.sh 64` | Three distributed simulations and [authenticated APs](multi-ap.cjs) in disposable containers | Client check, Linux build and Docker with arm64 support |
+| `sh tools/build-linux.sh --amd64` | Static release binaries for an x86-64 Linux guest | cargo-zigbuild, Zig, x86_64-unknown-linux-musl, cached Cargo dependencies |
+| `sh tools/test-linux.sh --amd64 8 8 32` | [Service startup](../integrations/systemd/README.md), crash recovery, group commands and repeated report bursts | Client check, amd64 build and Docker with amd64 support |
 
 The client runner replaces dependencies only under `build/zigbee2mqtt/`.
 Use `npm_config_offline=true` with a prepared npm cache. The host and
@@ -36,6 +38,9 @@ workload. The minimum of three covers growth and rejection scenarios.
 Add a second argument for synthetic device addresses per AP. For example,
 `sh tools/test-linux.sh 64 4` checks 256 reports and repeats with one
 busy AP. See [workload and limits](../docs/evidence/load.md).
+An optional third number repeats the two passes up to 127 times.
+Repeated tests run the coordinator on a disposable Docker volume.
+The amd64 release programs are in `target/x86_64-unknown-linux-musl/release/`.
 
 See [tested versions and results](../docs/evidence/monorepo.md). Keep machine paths
 and site automation in ignored `.local/`.

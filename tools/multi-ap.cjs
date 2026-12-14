@@ -1,4 +1,4 @@
-// Isolated Linux integration. Only synthetic APs and throwaway keys on tmpfs.
+// Isolated Linux integration. Only synthetic APs and disposable state.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -11,6 +11,8 @@ const crypto = require("node:crypto");
 const Adapter = require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
 const count = Number(process.argv[2]);
 const devices = Number(process.argv[3] ?? 0);
+const rounds = Number(process.argv[4] ?? 1);
+assert(Number.isInteger(rounds) && rounds >= 1 && rounds <= 127 && (devices || rounds === 1));
 const base = 0x3140;
 assert(Number.isInteger(count) && count >= 3 && base + count < 0xfff8);
 assert(Number.isInteger(devices) && devices >= 0 && devices * count <= base,
@@ -126,11 +128,10 @@ function report(key,ap,address,tsn,zcl) {
     return Buffer.concat([mac,nwk,encrypted]);
 }
 
-async function load(key,pressure) {
+async function load(key,tsn,pressure) {
     const drops = () => Number(fs.readFileSync("/proc/net/udp","utf8").split("\n")
         .find(row=>row.includes("00000000:"+hex(port).toUpperCase())).trim().split(/\s+/).at(-1));
     const before = drops();
-    const tsn = pressure ? 2 : 1;
     const healthy = pressure ? aps.slice(1) : aps;
     const reports = new Map();
     const hot = aps[0];
@@ -182,7 +183,7 @@ async function load(key,pressure) {
     }
     const elapsed = Math.max(...delivered.map(r=>r.arrival))-start;
     console.log("Synthetic Zigbee load",JSON.stringify({
-        reporting_aps:healthy.length, reports:items.length, missing:items.length-delivered.length,
+        tsn,reporting_aps:healthy.length, reports:items.length, missing:items.length-delivered.length,
         retries,timeouts,
         coordinator_udp_drops:drops()-before,
         coordinator_peak_kib:Number(fs.readFileSync("/proc/"+server.pid+"/status","utf8")
@@ -245,7 +246,7 @@ async function run() {
     const conf = Object.fromEntries(read("coordinator.conf").toString().trim().split("\n").map(row=>row.split("=")));
     ext = le(conf.epid);
     network = {panID:parseInt(conf.pan,16),extendedPanID:[...ext],networkKey:Array(16).fill(0),channelList:[25]};
-    Object.assign(process.env,{ZIGGURAT_PILOT:"1",ZIGGURAT_EXPECTED_IEEE:"0x"+pin,
+    Object.assign(process.env,{ZIGGURAT_LIGHTING:"1",ZIGGURAT_EXPECTED_IEEE:"0x"+pin,
         ZIGGURAT_URL:url,ZIGGURAT_PAN_ID:String(network.panID),ZIGGURAT_EXT_PAN_ID:ext.toString("hex")});
     rejectStart([...args,"--device","/dev/null"],/cannot be used/);
     rejectStart(args.map(s=>s===pin?"0200000000000def":s),/identity mismatch/);
@@ -267,6 +268,18 @@ async function run() {
         })()]);
         await Promise.all(aps.map(ping));
         console.log(n,n===1?"AP":"APs","enrolled, inventory and authenticated probes OK");
+        if (n === 1) {
+            // Raw commands exercise the server guard independently of the client.
+            const group = Buffer.from("002a000401060001001e000300110101","hex");
+            for (const index of [0, 7, 9, 11, 15]) {
+                const invalid = Buffer.from(group);
+                invalid[index] = 2;
+                await assert.rejects(client.request(0x32,invalid),/status/);
+            }
+            await assert.rejects(client.request(0x32,Buffer.concat([group,Buffer.of(0)])),/status/);
+            await client.sendZclFrameToGroup(42,{cluster:{ID:6},toBuffer:()=>group.subarray(13)});
+            console.log("Single AP group broadcast confirmed by stack, invalid commands rejected");
+        }
     }
     publish([aps[0],aps[0]]);
     await until(()=>logs.includes("reload rejected"),"invalid reload");
@@ -285,8 +298,10 @@ async function run() {
     console.log("Rejected duplicate, spoof, replay and revoked AP. Healthy peer and re-enrollment OK");
     if (devices) {
         const key = Buffer.from(conf.key,"hex");
-        await load(key,false);
-        await load(key,true);
+        for (let i=0;i<rounds;i++) {
+            await load(key,2*i+1,false);
+            await load(key,2*i+2,true);
+        }
     }
     const mqtt = spawn(process.execPath,["-e","require('./mqtt.test.cjs')"],{stdio:"inherit"});
     assert.equal((await once(mqtt,"exit"))[0],0);

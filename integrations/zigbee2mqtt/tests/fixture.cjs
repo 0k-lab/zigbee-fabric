@@ -9,17 +9,19 @@ const plug = "0x1020304050607080";
 const ext = [9,8,7,6,5,4,3,2];
 const network = {panID: 0x1234, extendedPanID: ext, channelList: [25]};
 const addr = 0x32e1;
+const fabric = "ziggurat/0.1.0+fixture; POSIX-fabric; Dec 14 2026 00:00:00";
 function header(cmd, tag) { return [cmd, tag & 255, tag >> 8]; }
 function aps(nwk, cluster, src, dst, data, profile = src ? 260 : 0) {
     return Buffer.from([16,3,0,nwk & 255,nwk >> 8,0,0,0,0,0,profile & 255,profile >> 8,
         cluster & 255,cluster >> 8,src,dst,212,201,data.length,0,...data]);
 }
-function zdo(nwk, cluster, data, rocker, dimmer) {
+function zdo(nwk, cluster, data, {rocker,dimmer,color}) {
     const prefix = [data[0],0,nwk & 255,nwk >> 8];
     switch (cluster) {
         case 2: return [...prefix,1,64,142,52,18,82,82,0,0,44,82,0,0];
         case 5: return rocker && nwk ? [...prefix,2,1,2] : [...prefix,1,1];
         case 4: return nwk === 0 ? [...prefix,10,1,4,1,8,0,0,1,0,0,0] :
+            color ? [...prefix,18,data[3],4,1,13,1,0,5,0,0,4,0,6,0,8,0,0,3,0] :
             dimmer ? [...prefix,14,data[3],4,1,1,1,0,3,0,0,6,0,8,0,0] :
             [...prefix,12,data[3],4,1,81,0,0,2,0,0,6,0,0];
         case 0x31: {
@@ -27,21 +29,23 @@ function zdo(nwk, cluster, data, rocker, dimmer) {
                 nwk===0x1111 ? [128,112,96,80,64,48,32,16,225,50,37,0,1,137] : undefined;
             return node ? [data[0],0,1,0,1,...ext,...node] : [data[0],0,0,0,0];
         }
-        case 0x21: return [data[0],0]; // bind
+        case 0x21: case 0x22: return [data[0],0]; // bind/unbind
         default: throw Error("Unexpected ZDO " + cluster);
     }
 }
-function read(cluster, request, state, rocker, dimmer) {
+function read(cluster, request, {state,rocker,dimmer,color,brightness}) {
     const response = [24,request[1],1];
     for (let i=3; i<request.length; i+=2) {
         const id=request.readUInt16LE(i);
         response.push(request[i],request[i+1]);
         if (cluster === 0 && [4,5].includes(id)) {
-            const value = id === 4 ? "Lab" : dimmer ? "ZB-DL01" : rocker ? "lumi.switch.b2lc04" : "TS011F";
+            const value = id === 4 ? "Lab" : color ? "5110.40" : dimmer ? "ZB-DL01" : rocker ? "lumi.switch.b2lc04" : "TS011F";
             response.push(0,66,value.length,...Buffer.from(value));
         } else if (cluster === 0 && id === 7) response.push(0,48,1);
         else if (cluster === 6 && id === 0) response.push(0,16,state);
-        else if (cluster === 8 && id === 0) response.push(0,32,128);
+        else if (cluster === 8 && id === 0) response.push(0,32,brightness ?? 128);
+        else if (cluster === 0x300 && id === 8) response.push(0,48,color.mode);
+        else if (cluster === 0x300 && id in color) response.push(0,id===0x400a?25:33,color[id]&255,color[id]>>8);
         else response.push(0x86);
     }
     return response;
@@ -80,6 +84,17 @@ async function fixture() {
                     assert.equal(body.readUInt16LE(1),0);
                     lab.permit = body[0];
                     return reply();
+                case 50: {
+                    assert.equal(body[0],0);
+                    assert.deepEqual([...body.subarray(3,5)],[4,1]);
+                    assert.deepEqual([...body.subarray(7,11)],[1,0,30,0]);
+                    assert.equal(body.readUInt16LE(11),body.length-13);
+                    lab.group={id:body.readUInt16LE(1),cluster:body.readUInt16LE(5),data:body.subarray(13)};
+                    reply();
+                    lab.confirmGroup = status=>ws.send(Buffer.from([...header(19,tag+3),status]));
+                    if (!lab.delayGroup) lab.confirmGroup(0);
+                    return;
+                }
                 case 48: break;
                 default: throw Error("Forbidden opcode " + cmd);
             }
@@ -96,17 +111,25 @@ async function fixture() {
             // Local delivery can precede both the request response and confirmations.
             if (!src) {
                 lab.history.push("zdo-" + nwk + "-" + cluster);
-                ws.send(aps(nwk,cluster|0x8000,0,0,zdo(nwk,cluster,data,lab.rocker,lab.dimmer)));
+                ws.send(aps(nwk,cluster|0x8000,0,0,zdo(nwk,cluster,data,lab)));
                 if (!nwk) ws.send(aps(nwk,cluster,0,0,data));
             } else {
                 const [fc,seq,command] = data;
                 lab.history.push("zcl-" + cluster + "-" + (fc & 3) + "-" + command);
                 if (!(fc & 3) && command === 0) {
-                    ws.send(aps(nwk,cluster,dst,src,read(cluster,data,lab.state,lab.rocker,lab.dimmer)));
+                    ws.send(aps(nwk,cluster,dst,src,read(cluster,data,lab)));
                     if (lab.fade && cluster===6) lab.state=0;
                 }
                 else if (fc===24 && cluster===10 && command===1) lab.timeResponse=data;
-                else if (fc & 1 && cluster === 6 && command <= 2) {
+                else if (fc & 1 && cluster === 4 && [0,3].includes(command)) {
+                    ws.send(aps(nwk,cluster,dst,src,[25,seq,command,0,data[3],data[4]]));
+                } else if (fc & 1 && [8,0x300].includes(cluster)) {
+                    if (cluster === 8) lab.brightness=data[3];
+                    else if (command===7) Object.assign(lab.color,{mode:1,3:data.readUInt16LE(3),4:data.readUInt16LE(5)});
+                    else if (command===10) Object.assign(lab.color,{mode:2,7:data.readUInt16LE(3)});
+                    else assert.fail("Unsupported light command");
+                    if (!(fc & 16)) ws.send(aps(nwk,cluster,dst,src,[24,seq,11,command,0]));
+                } else if (fc & 1 && cluster === 6 && command <= 2) {
                     lab.lastEndpoint = dst;
                     if (!lab.stuck && !lab.fade) lab.state = command === 2 ? 1-lab.state : command;
                     if (lab.reportDelay !== undefined) {
@@ -125,4 +148,4 @@ async function fixture() {
     });
     return lab;
 }
-module.exports = {fixture, expected, plug, network, aps, addr};
+module.exports = {fixture, expected, plug, network, aps, addr, fabric};
