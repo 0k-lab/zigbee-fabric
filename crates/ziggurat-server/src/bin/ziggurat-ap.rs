@@ -225,6 +225,37 @@ async fn serve(phy: &Phy, stack: &Arc<Stack>, ledger: &mut Ledger<'_>) -> Result
         }
     }
 }
+fn resume<P: ziggurat_phy::RadioPhy>(
+    phy: Arc<P>,
+    ledger: &mut Ledger<'_>,
+    saved: &proto::RouterSnapshot,
+) -> Result<Arc<ZigbeeStack<P, TokioRuntime>>, Error> {
+    let stack = ZigbeeStack::new(
+        phy,
+        proto::network_config(&saved.config),
+        Application::default(),
+        Tunables::default(),
+        TokioSpawner::default(),
+    );
+    // NetworkConfig seeds NWK only. APS has a separate outgoing counter.
+    stack
+        .state
+        .core
+        .lock()
+        .aib
+        .aps_security
+        .restore_outgoing_frame_counter(saved.config.state.aps_frame_counter);
+    if !proto::apply_router_snapshot(&*stack, saved) {
+        return Err("restore rejected".into());
+    }
+    let reserved = proto::router_snapshot(&*stack).ok_or("initial reservation exhausted")?;
+    if limits(&reserved).0 <= ledger.limits.0 || limits(&reserved).1 <= ledger.limits.1 {
+        return Err("failed to advance both counters".into());
+    }
+    ledger.sync(&reserved, &stack)?;
+    Ok(stack)
+}
+
 async fn operate(
     phy: &Arc<Phy>,
     mut ledger: Ledger<'_>,
@@ -238,21 +269,7 @@ async fn operate(
         phy.inner().hw_address().await?,
         saved.config.state.ieee_address,
     )?;
-    let stack = Stack::new(
-        phy.clone(),
-        proto::network_config(&saved.config),
-        Application::default(),
-        Tunables::default(),
-        TokioSpawner::default(),
-    );
-    if !proto::apply_router_snapshot(&*stack, &saved) {
-        return Err("restore rejected".into());
-    }
-    let reserved = proto::router_snapshot(&*stack).ok_or("initial reservation exhausted")?;
-    if limits(&reserved).0 <= ledger.limits.0 || limits(&reserved).1 <= ledger.limits.1 {
-        return Err("failed to advance both counters".into());
-    }
-    ledger.sync(&reserved, &stack)?;
+    let stack = resume(phy.clone(), &mut ledger, &saved)?;
     let outcome = async {
         timeout(Duration::from_secs(25), stack.start_network()).await??;
         println!("AP_STARTED");
@@ -371,16 +388,7 @@ mod tests {
         let (mut log, saved) = Ledger::open(&a).unwrap();
         assert!(Ledger::open(&a).is_err());
         let medium = SimMedium::default();
-        let stack = ZigbeeStack::<_, TokioRuntime>::new(
-            Arc::new(medium.radio()),
-            proto::network_config(&saved.config),
-            Application::default(),
-            Tunables::default(),
-            TokioSpawner::default(),
-        );
-        assert!(proto::apply_router_snapshot(&*stack, &saved));
-        let reserved = proto::router_snapshot(&*stack).unwrap();
-        log.sync(&reserved, &stack).unwrap();
+        let stack = resume(Arc::new(medium.radio()), &mut log, &saved).unwrap();
         assert!(log.sync(&snapshot, &stack).is_err());
         stack.start_network().await.unwrap();
         let next = proto::router_snapshot(&*stack).unwrap();
@@ -389,8 +397,12 @@ mod tests {
         drop(log);
         assert!(Ledger::open(&a).is_err());
         durable(&a.dir, "router.state.floor", &[1; 32]).unwrap();
-        let (log, resumed) = Ledger::open(&a).unwrap();
+        let (mut log, resumed) = Ledger::open(&a).unwrap();
         assert_eq!(limits(&resumed), limits(&next));
+        let restarted = resume(Arc::new(medium.radio()), &mut log, &resumed).unwrap();
+        assert!(log.limits.0 > limits(&next).0 && log.limits.1 > limits(&next).1);
+        restarted.start_network().await.unwrap();
+        restarted.shutdown().await;
         drop(log);
         durable(&a.dir, "router.snapshot", &raw).unwrap();
         assert!(Ledger::open(&a).is_err());
