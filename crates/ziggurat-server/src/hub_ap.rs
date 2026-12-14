@@ -205,6 +205,10 @@ fn read_hub_snapshot(
 }
 
 #[cfg(test)]
+#[path = "rotation_test.rs"]
+mod rotation_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{hex, provision};
@@ -318,7 +322,16 @@ mod tests {
 
     #[test]
     fn second_ap_after_handover() {
-        let dir = std::env::temp_dir().join(format!("hub-ap-{}", std::process::id()));
+        exercise_handover(false);
+    }
+
+    #[test]
+    fn cold_rotation_with_two_isolated_aps() {
+        exercise_handover(true);
+    }
+
+    fn exercise_handover(rotate: bool) {
+        let dir = std::env::temp_dir().join(format!("hub-ap-{}-{rotate}", std::process::id()));
         assert!(!dir.exists());
         // Drop the runtime and join outstanding blocking checkpoint writes
         // before removing their directories.
@@ -326,11 +339,11 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(run_handover(&dir));
+            .block_on(run_handover(&dir, rotate));
         fs::remove_dir_all(dir).unwrap();
     }
 
-    async fn run_handover(dir: &Path) {
+    async fn run_handover(dir: &Path, rotate: bool) {
         let coord = Eui64::from_hex("0011223344556677");
         let ap = Eui64::from_hex("0200000000000002");
         let args = |radio, router: Eui64, nwk| Args {
@@ -477,17 +490,15 @@ mod tests {
         let slzb = router(&other, first.port()).await.unwrap();
         assert!(!coordinator.has_local_radio() && hub.has_local_radio() && slzb.has_local_radio());
         let mut nodes = vec![];
-        for (phy, saved) in [
-            (
-                coordinator,
-                proto::parse(&fs::read(network).unwrap()).unwrap(),
-            ),
-            (hub, read().unwrap()),
-            (
-                slzb,
-                proto::parse(&fs::read(other.join("router.snapshot")).unwrap()).unwrap(),
-            ),
-        ] {
+        let mut states = [
+            proto::parse(&fs::read(network).unwrap()).unwrap(),
+            read().unwrap(),
+            proto::parse(&fs::read(other.join("router.snapshot")).unwrap()).unwrap(),
+        ];
+        if rotate {
+            states = rotation_test::rotate(dir, states);
+        }
+        for (phy, saved) in [coordinator, hub, slzb].into_iter().zip(states) {
             phy.set_extended_pan_id(saved.config.state.extended_pan_id);
             let node = ZigbeeStack::<_, TokioRuntime>::new(
                 Arc::new(phy),
@@ -496,6 +507,12 @@ mod tests {
                 Tunables::default(),
                 TokioSpawner::default(),
             );
+            node.state
+                .core
+                .lock()
+                .aib
+                .aps_security
+                .restore_outgoing_frame_counter(saved.config.state.aps_frame_counter);
             assert!(proto::apply_router_snapshot(&*node, &saved));
             node.start_network().await.unwrap();
             node.spawn_tracked(|s| async move { s.run().await });

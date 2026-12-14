@@ -1,7 +1,7 @@
 # Network key rotation
 
-2026-12-14. Base `c3703cc` plus the changes recorded here. **Automatic
-rotation is pending.** Never edit a live key, snapshot or counter floor.
+2026-12-14. Base `c3703cc` plus the changes recorded here. **Live rotation remains disabled.**
+See the later [cold rotation test](#cold-rotation). Never edit a live key, snapshot or counter floor.
 
 ## Documented behavior
 
@@ -76,13 +76,47 @@ openssl cms -decrypt -binary -inform DER -recip "$work/cert" -inkey "$work/key" 
 Both limits were zero. The decrypted snapshot matched byte for byte.
 Local logs are `build/rotation-{registry,zigbee,distributed,server,provision}.log`.
 
-## Next acceptance test
+## Cold rotation
 
-Persist active and pending keys with distinct replay state. Authenticate
-the Trust Center and bind each update to its intended recipient. Retry
-with the same pending key. Test interruption before and after distribution
-and activation, a missing AP, a sleeping child, wrong or repeated switches
-and sequence 255 → 0. Reject stale snapshots across key changes. Verify
-APS continuity, NWK reset boundaries, both traffic directions and recovery
-without reopening joins. Keep this separate from Ethernet credential
-replacement. Only then test scheduling and alerts on a disposable PAN.
+2026-12-14, base `d691eb4` with these changes, same host and prerequisites.
+The [transition code](../../crates/ziggurat-protocol/src/rotation.rs) runs
+on stopped snapshots. Only the [test harness](../../crates/ziggurat-server/src/rotation_test.rs)
+drives it. It uses fresh random keys and independent, synthetic Trust
+Center link keys for two APs. The private update record includes the
+active snapshot, observed NWK counter and pending key. Treat all records
+as secrets. A caller must authenticate each checkpoint and prevent rollback.
+
+From the root run the distributed and server commands above and the
+following stack checks.
+
+```sh
+cargo test --locked --offline -p ziggurat-ieee-802154 -p ziggurat-protocol -p ziggurat-driver -p ziggurat-zigbee --lib
+cargo test --locked --offline -p ziggurat-server --bin zloe-provision cold_rotation_with_two_isolated_aps
+```
+
+Observed 246 library, 23 server and handover, and six distributed tests
+passing. The targeted test is included in the 23. Logs in
+`build/rotation-{stack,servers,distributed}.log`.
+
+- A sender above the reset threshold triggered preparation. At equality
+  a higher reservation alone did not. An exhausted APS budget, missing
+  participant or repeated identity blocked progress.
+- The fixture synced, renamed and reloaded each record. It dropped the
+  first encrypted Transport Key, retried with a new APS counter and the
+  same pending key, and reloaded between switches. A failed commit
+  released no frame. Wrong keys, altered frames, replay and a switch
+  without preparation were rejected.
+- All nodes moved from key sequence 255 to 0. Two NWK counters reset.
+  The AP at equality retained its saved limit. APS sender and receive
+  counters continued forward. The new key started with empty NWK replay
+  tables. Five application messages crossed the two simulated AP links
+  in both directions over loopback ZLS2 after activation.
+
+The fixture exchanges encrypted update bytes directly and reads trusted
+local records to determine completion. It does not send updates over RF,
+migrate live storage or poll hardware. Current provisioning lacks the
+individual verified AP link keys required here. A real rollout needs
+authenticated enrollment, durable peer confirmations without exchanging
+snapshot secrets, a key-aware floor and recovery for standard sleepy
+devices. Keep joining closed during recovery. Never treat an Ethernet
+ACK as evidence that a key was installed.

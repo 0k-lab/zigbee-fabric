@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! The Ziggurat binary control protocol: a request/response surface with streamed
 //! events and unsolicited notifications, spoken over whatever transport frames it
 //! (a Spinel vendor-property tunnel, a COBS-framed byte stream, or WebSocket binary
@@ -13,6 +14,7 @@ extern crate alloc;
 use alloc::string::String;
 
 pub mod bridge;
+pub mod rotation;
 pub mod send_tracker;
 pub mod wire;
 

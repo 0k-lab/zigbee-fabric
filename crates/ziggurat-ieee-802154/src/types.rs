@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use core::fmt;
 
 use hex;
@@ -214,14 +215,14 @@ impl Key {
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Key")
-            .field(&format_args!(
-                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5], self.0[6], self.0[7],
-                self.0[8], self.0[9], self.0[10], self.0[11], self.0[12], self.0[13], self.0[14], self.0[15]
-            ))
-            .finish()
+        f.write_str("Key([redacted])")
     }
+}
+
+#[test]
+fn debug_key_is_redacted() {
+    extern crate alloc;
+    assert_eq!(alloc::format!("{:?}", Key([0x45; 16])), "Key([redacted])");
 }
 
 pub fn format_hex<T: AsRef<[u8]>>(data: T, f: &mut fmt::Formatter) -> fmt::Result {
