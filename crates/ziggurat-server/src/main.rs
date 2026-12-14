@@ -615,17 +615,14 @@ impl ZigguratServer {
             R::StartNetwork => self.handle_start_network().await,
             R::GetManagedInfo => self.handle_managed_info(),
             R::GetManagedAps => {
-                if self.fabric.is_none() {
+                if !self.managed() {
                     return Err(proto::Status::InvalidRequest.into());
                 }
-                let mut peers: Vec<_> = self
+                let peers = self
                     .running()?
                     .radio
-                    .managed_peers()
-                    .into_iter()
-                    .map(|p| (p.nwk, p.eui64))
-                    .collect();
-                peers.sort_unstable();
+                    .managed_ap_ids()
+                    .ok_or(proto::Status::InvalidRequest)?;
                 Ok(proto::Response::ManagedAps(peers))
             }
             R::GetNetworkInfo => Ok(proto::Response::NetworkInfo(proto::network_info_payload(

@@ -661,17 +661,20 @@ impl<P: RadioPhy> ZloePhy<P> {
             .replace(peers, &self.shared)
     }
 
-    pub fn managed_peers(&self) -> Vec<Zls2Peer> {
-        self.registry()
-            .map(|registry| {
-                registry
-                    .read()
-                    .entries
-                    .values()
-                    .map(|entry| entry.peer.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// Public AP identities only. Registry routes are populated at enrollment.
+    /// A single-peer PSK link learns its route from authenticated traffic.
+    pub fn managed_ap_ids(&self) -> Option<Vec<(Nwk, Eui64)>> {
+        let shared = self.shared.lock();
+        if !shared.zls2 {
+            return None;
+        }
+        let mut peers: Vec<_> = shared
+            .peers
+            .iter()
+            .filter_map(|(&eui, peer)| Some((peer.nwk.filter(|n| n.0 != 0)?, eui)))
+            .collect();
+        peers.sort_unstable();
+        Some(peers)
     }
 
     async fn build(

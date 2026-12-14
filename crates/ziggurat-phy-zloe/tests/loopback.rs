@@ -159,6 +159,7 @@ async fn node_with_cost(
 #[tokio::test(flavor = "multi_thread")]
 async fn backbone_frames_report_the_lqi_of_the_configured_link_cost() {
     let (a, _radio_a) = node_with_cost(47111, 47112, 0xAA, 0x0000, false, 2).await;
+    assert!(a.managed_ap_ids().is_none());
     let (b, _radio_b) = node(47112, 47111, 0xBB, 0x1111, false).await;
     let mut rx_a = a.subscribe_rx();
 
@@ -384,7 +385,13 @@ async fn managed_zls2_live_membership_and_fanout() {
         aps.push((ap, rx));
         enrolled.push(peer);
         coord.replace_peers(enrolled.clone()).unwrap();
-        assert_eq!(coord.managed_peers().len(), enrolled.len());
+        assert_eq!(
+            coord.managed_ap_ids().unwrap(),
+            enrolled
+                .iter()
+                .map(|p| (p.nwk, p.eui64))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             coord.transmit(data_frame(nwk, 0, true)).await.unwrap(),
             TxResult::Acked
@@ -444,7 +451,7 @@ async fn managed_zls2_live_membership_and_fanout() {
     assert!(radio.sent.lock().is_empty());
     assert!(radio.rx.lock().is_none());
     coord.replace_peers(vec![]).unwrap();
-    assert!(coord.managed_peers().is_empty());
+    assert!(coord.managed_ap_ids().unwrap().is_empty());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

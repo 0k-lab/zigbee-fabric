@@ -18,8 +18,9 @@ The [Linux coordinator](../../docs/adr/0009-coordinator-placement.md)
 owns the AP registry. Request `0x7d` has an empty body. Success carries
 version 1 and zero or more little-endian pairs of a 16-bit unicast
 address and a 64-bit EUI. Malformed or duplicate entries invalidate
-the entire response. The original mixed pilot has a separate compatibility
-check for its single router.
+the entire response. A mixed coordinator learns its single AP from authenticated ZLS2 traffic.
+The inventory is empty until that AP sends a valid frame. The original
+pilot binary predates this request and uses a separate compatibility check.
 
 Pilot mode refreshes the inventory at startup, every 30 seconds and
 around map scans. The [observer](observer/observe.cjs) tracks each

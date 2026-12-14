@@ -887,6 +887,7 @@ async fn mixed_psk_isolated_router_join() {
     .await
     .unwrap();
     drop(reserved);
+    assert_eq!(phy_a.managed_ap_ids(), Some(vec![]));
     let phy_b = ZloePhy::new(
         router_radio,
         psk_config(&dir.join("router"), ROUTER_ID, b, a),
@@ -904,6 +905,10 @@ async fn mixed_psk_isolated_router_join() {
     .await;
     coordinator.permit_joins(0, false);
     exchange(&coordinator, &router, &child, 4).await;
+    assert_eq!(
+        coordinator.radio.managed_ap_ids(),
+        Some(vec![(Nwk(0x1111), Eui64([2; 8]))])
+    );
 
     child.shutdown().await;
     router.shutdown().await;
