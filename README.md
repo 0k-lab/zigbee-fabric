@@ -9,9 +9,10 @@ Zigbee2MQTT ── Linux coordinator ── Ethernet ┬── AP 1  )))  Switch
                                             └── AP 2  )))  Plug
 ```
 
-**Experimental.** A plug and a wall switch worked through one
-remote SMLIGHT SLZB-06Mg24U. Two APs in separate radio zones have been
-tested in simulation only. Keep existing networks separate.
+**Experimental.** A Linux coordinator exchanged traffic with two physical
+APs, an SLZB-06Mg24U and SMHUB Essential Slot 2. A plug and a wall switch
+worked through the SLZB. Two isolated radio zones still need a physical
+test. Keep existing networks separate.
 [Hardware results and limits](docs/hardware.md)
 
 ## Try it without hardware

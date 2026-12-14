@@ -5,7 +5,8 @@
 | What passed on physical hardware? | [Mixed pilot results](../hardware.md#physical-results) |
 | What did the 64-peer and two-zone simulations cover? | [Linux coordinator trial](path1.md) |
 | Can a Linux guest restart with one AP offline? | [Guest startup and repeated load](guest.md) |
-| Can the test PAN move to Linux? | [Single-AP handover](handover.md) · [Hub as AP](hub-ap.md) |
+| Can the test PAN move to Linux? | [Single-AP handover](handover.md) · [Second physical AP](hub-ap.md#live-ap) |
+| What keeps the hub AP separate? | [Radio](hub-source-match.md) · [Transport](hub-transport.md) · [Counters](hub-counters.md) |
 | Can a remote AP change servers or firmware? | [Endpoint change](rebind.md) · [Signed app update](update.md) |
 | Can a sleepy device switch APs? | [Secured rejoin simulation](scale.md) |
 | What happens during retries or a coordinator restart? | [Delivery and Ethernet faults](delivery.md) · [Interrupted writes](recovery.md) |

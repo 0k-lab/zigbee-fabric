@@ -1,9 +1,8 @@
 # Slot 2 source matching
 
-2026-12-14. Host tests passed. No hardware or RF was used for these tests.
-The [address check](hub-ap.md) and source matching have different evidence
-requirements. A sleeping RCP can prove table operations. Only a radio test
-can check the ACK sent for a poll.
+2026-12-14. The fenced Slot 2 MG21 passed two physical cycles of volatile
+table operations while asleep. Only a radio test can check the ACK sent
+for a poll.
 
 ## What the RCP exposes
 
@@ -55,6 +54,32 @@ failed clear. The CLI rejected non-UART stdin and a device path option.
 RISC-V binary SHA-256
 `3da9e2da44fc0bd778953805c2d502336432c3dd498b223b352a950371083d7e`.
 Local logs `build/source-match-{protocol,cli,cross}.log`.
+
+On the [same fenced UART](hub-ap.md) at 115200 RTS/CTS, the approved
+run with that binary and the site's pinned EUIs returned
+`SOURCE_MATCH_PROBE_OK cycles=2 idle=1`. The site wrapper passed the
+already-open UART on stdin to
+`rcp-mac-probe --factory-eui "$FACTORY" --ap-eui "$AP" --source-match`.
+The original binary is retained locally at `build/rcp-mac-probe-3da9e2da`.
+
+## AP radio configuration on the host
+
+After extracting the shared UART guard, the same commands passed 34
+protocol and 9 PHY tests. The rebuilt helper SHA-256 is
+`f5ff634d5848a085afc3fb5bbdbbdaa8604816dd213b6c0c7b5c97b16dded7c8`.
+Local logs `build/ap-radio-{tests,cli,cross}.log`.
+
+The [simulated RCP](../../crates/ziggurat-phy-spinel/src/access_point/tests.rs)
+checks the [AP backend](../../crates/ziggurat-phy-spinel/src/access_point.rs)
+over HDLC. On each configuration the host verifies the hardware identity,
+idle radio and cleared MAC. PHY enable, channel, power, promiscuous mode,
+both MAC addresses, PAN and source match enable each require a matching
+SET response and separate GET. RX-on-idle and the two lists have SET
+responses only. Raw RX is enabled last. Host TX and RX remain blocked
+until its GET succeeds. A reset closes the gate. A configuration or table
+write failure stops further use. Shutdown requires an idle radio and
+stack reset with cleared MAC while preserving the driver's reset stream.
+This simulation provides no evidence of over-the-air behavior.
 
 ## Independent ACK test still needed
 

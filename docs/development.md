@@ -1,13 +1,13 @@
 # Development status
 
 Updated 2026-12-14. The [Linux coordinator](adr/0009-coordinator-placement.md)
-is the active design. A separate [hardware pilot](hardware.md) uses a hub
-and one remote radio. Keep production and lab identities separate.
+is the active design. The [hardware pilot](hardware.md) runs on a Linux guest
+with two Ethernet APs. Keep production and lab identities separate.
 
 ## Next test
 
-Check [guest startup](evidence/guest.md) under systemd in a dedicated
-unprivileged LXC. Repeat the [load test](evidence/load.md) under CPU and
+Verify a device using [Slot 2](evidence/hub-ap.md#live-ap) as its only radio path and check the guest after a
+full host restart under separate approval. Repeat the [load test](evidence/load.md) under CPU and
 I/O contention. Record queue depth, disk latency and recovery time.
 The [delivery tests](evidence/delivery.md) cover cross-zone traffic,
 sleepy polls, Ethernet faults and the v2 coordinator snapshot.
@@ -41,25 +41,17 @@ Keep failed traces and report the exact revision and workload.
 | ZB-DL01 | [OnOff reporting setup](evidence/delivery.md#mixed-hardware-update) and one [post-maintenance neighbor query](evidence/update.md#ethernet-return) timed out. Compare a fresh state read with the next table query before diagnosing loss. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
-| Guest handover | [Synthetic transfer](evidence/handover.md) succeeded. Fence the old owner, authenticate the final state and verify endpoint recovery before a live move. |
-| AP maintenance | The [owner build](evidence/update.md#usb-installation) booted from OTA0. Test signed Ethernet upload, PSRAM headroom, counter retention and selector recovery after power loss. No automatic boot rollback. |
-| Hub reuse | [Slot 2 rehearsal](evidence/hub-ap.md) needs physical proof of a distinct radio address before a second AP can start. |
+| Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
+| AP maintenance | [Signed OTA](evidence/update.md#physical-ethernet-update) booted OTA1. Lost HTTP replies require independent verification. No automatic rollback. |
+| Hub reuse | [Slot 2](evidence/hub-ap.md#live-ap) answered over Ethernet. Startup is supervised and manual. Verify local ACKs, addressing and recovery on air. |
 
 ## Pilot safety
 
-The [mixed pilot](evidence/delivery.md#mixed-hardware-update) resumed on
-`1a2a4c5` with a v2 checkpoint. The 24-hour observation started at
-13:23 UTC on 2026-12-14. Planned AP removal for USB maintenance at
-about 14:08 UTC interrupted it. The [Ethernet path](evidence/update.md#ethernet-return)
-was live by 14:26 UTC. Count a new 24-hour window from that check and
-keep incomplete samples visible.
-Migration to a radio-free Linux coordinator remains untested.
-
-Keep SMHUB Slot 1 untouched. Do not restart the shared hub, reflash the
-pilot or reuse an old snapshot. Only the hub has current pilot state.
-The observer has no automatic startup after power loss. Verify ownership
-and journal freshness before separately approved hardware work.
-Site procedures and archived records stay private.
+Only the guest holds current coordinator state. The previous hub state
+is retired. Never restart that instance or replay an old snapshot. Keep
+SMHUB Slot 1 untouched. Monitor the guest's autonomous journal from
+2026-12-14 14:52 UTC. Separate planned maintenance from connectivity
+loss and keep incomplete samples visible. Site details stay private.
 
 ## Release checks
 

@@ -46,5 +46,14 @@ build/test-peer-rebind
 Exit 0, also with `-fsanitize=undefined -fno-sanitize-recover=all`.
 The [synthetic vectors](../../firmware/esp32-slzb/tests/test_peer_rebind.c)
 cover a byte-exact update, stale and mismatched records, malformed
-lengths, invalid targets and unchanged state on rejection. HTTP, flash
-interruption, reboot and RF behavior remain unverified.
+lengths, invalid targets and unchanged state on rejection.
+
+## Physical endpoint change
+
+During the [physical handover](handover.md#physical-handover) on
+2026-12-14, the installed U build accepted a single owner-signed
+request using the exact previous peer record. The HTTP response was
+incomplete at reboot. The new destination received ZLS2 datagrams,
+established authenticated traffic and served device reads without
+re-pairing. No repeated PUT, new key or provisioning command was used.
+Interruption during NVS commit remains untested.

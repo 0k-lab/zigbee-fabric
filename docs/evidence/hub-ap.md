@@ -1,19 +1,20 @@
 # Reusing SMHUB Slot 2 after handover
 
-2026-12-14. **Simulated runtime behavior. Physical reuse remains blocked.**
+2026-12-14. **Two physical APs answered on one PAN.**
 After [handover](handover.md) the coordinator keeps the MG21 factory
 EUI. Reusing it on the AP would duplicate a Zigbee identity and risk
 reusing security counters under the same network key.
 
 The [provisioner](../../crates/ziggurat-server/src/bin/zloe-provision.rs)
-accepts `--hub-radio-eui` only for an existing loopback fabric. The radio
+accepts `--hub-radio-eui` for an existing fabric. A private LAN also
+requires `--probed-ap-eui` matching the verified logical address. The radio
 must match the coordinator's original EUI. The router needs a distinct,
 locally administered unicast EUI and a free short address. The
 [fixture](../../crates/ziggurat-server/src/hub_ap.rs) checks the counter
 floor, saved network tables and prior issuance. It reserves the new EUI,
 writes private router and transport state with a fresh per-AP key and
-leaves the coordinator snapshot and active registry unchanged. Use only
-synthetic data and one provisioner at a time.
+leaves the coordinator snapshot and active registry unchanged. Use one
+provisioner at a time. The first-boot kit must never be replayed.
 
 ## Reproduction
 
@@ -67,7 +68,12 @@ requires idle PHY, raw stream off and a cleared MAC. Each cycle enables
 the sleeping PHY, verifies the volatile address by SET response and GET,
 checks factory identity, disables the PHY, requests a stack reset and
 requires the initial idle state again. Any uncertain result needs an
-independent idle check before reuse. No physical probe was run here.
+independent idle check before reuse. The first physical call stopped before UART access due to
+a temporary observer listener. With that listener stopped, the owner-
+approved wrapper ran the pinned RISC-V helper on the fenced MG21.
+The 115200 RTS/CTS probe returned `MAC_PROBE_OK cycles=2 idle=1`.
+The follow-up [source matching check](hub-source-match.md) also
+completed two cycles in sleep. Neither test establishes RF behavior.
 
 ## Hardware gate
 
@@ -78,11 +84,84 @@ reports RESET_POWER_ON and `SubMac::Init` clears the RAM address.
 `otLinkGetExtendedAddress` reads the SubMac cache. Verify the actual
 on-air address, local ACKs and source matching for sleepy polls separately.
 
-The [mixed server](../../crates/ziggurat-server/src/main.rs) still
-disables RF. [Satellite restore](../../crates/ziggurat-server/src/satellite.rs)
-still requires a factory match. A dedicated AP process must fence TX/RX
-until both identities and the full radio configuration pass on every
-reset. Reserve NWK and APS counters durably before use and stop at lease
-exhaustion. A periodic snapshot alone cannot enforce that bound.
-Bind the coordinator and protect the AP's [transport floor](../../crates/ziggurat-phy-zloe/src/psk.rs)
-against rollback. The current single-peer loader rejects managed floors.
+## Live AP
+
+2026-12-14 UTC, same Mac and cross-toolchain. The guest continued
+running `0990070` on Debian 13 amd64. The supervised
+[AP](../../crates/ziggurat-server/src/bin/ziggurat-ap.rs) ran on the
+hub's Linux RISC-V CPU with the existing MG21 RCP. Serial Bridge stayed
+off. Neither radio firmware nor the production slot was changed.
+
+From the root, set `ZIGGURAT_GIT_VERSION` to the short revision and
+`SOURCE_DATE_EPOCH` to its commit time as above. Install target std
+for both Linux musl targets. The Mac used a cached amd64 sysroot.
+
+```sh
+cargo-zigbuild build --offline --locked --release --target x86_64-unknown-linux-musl -p ziggurat-server --bin zloe-provision
+cargo-zigbuild build --offline --locked --release --target riscv64gc-unknown-linux-musl -p ziggurat-server --bin ziggurat-ap
+```
+
+| Binary | Revision | SHA-256 |
+| --- | --- | --- |
+| Guest provisioner | `fd090c7` | `fc25418ff582f686e03e487556014d84fec94a06c8a9c40f7ea5bf9b2e19a0b5` |
+| AP, power mismatch | `fd090c7` | `aff78a81e5ed2419ba8ae7a129825c2b7b0d48c9f0e20007b362f8de4e89bad5` |
+| AP, counter guard | `50e0030` | `a1f0315e915ee208bd5967c165ea35a199850f29ab15bebf591f20405f29e877` |
+| AP, running | `a01af0c` | `2ef169c12bd7a3ba33305edebc4b12fab236fde0008f29773a21f491ba75f9cd` |
+
+One authorized private run used the following argument patterns.
+Substitute independent identity pins and **unused** addresses on an
+isolated lab only. The guest retains `linux.state`. Transfer only the
+five files in `hub/` once over an authenticated private channel.
+Pin the [immutable binding](../../crates/ziggurat-server/src/bin/ziggurat-ap.rs)
+from the issued kit before launch. The site guard holds an exclusive
+lock and supplies the verified nonblocking UART on stdin.
+
+```sh
+zloe-provision --fabric "$DIR" --output "$DIR/$AP" --hub-radio-eui "$FACTORY" \
+  --coordinator-eui "$FACTORY" --router-eui "$AP" --probed-ap-eui "$AP" \
+  --router-nwk "$NWK" --coordinator-ip "$IP" --channel 25
+ziggurat-ap --dir "$LIVE" --factory-eui "$FACTORY" --ap-eui "$AP" \
+  --nwk "$NWK" --coordinator-ip "$IP" --binding "$PIN"
+```
+
+- The first launch returned `AP_IDLE` after the MG21 reported −11 dBm
+  for a −10 dBm request. The gate now accepts that specific lower
+  setting only if GET agrees with SET. This measures a reported setting,
+  not radiated power.
+- The second stopped before network startup. Only the NWK counter
+  had been restored. The new [restart test](../../crates/ziggurat-server/src/bin/ziggurat-ap.rs)
+  checks both [counter leases](hub-counters.md). All attempts used the
+  same advancing state and [transport floor](hub-transport.md).
+- At 15:08 the guard observed `AP_BINDING_OK`, `AP_STARTED` and
+  `AP_HEALTH`. At 15:08:14 atomic [registry replacement](../operations.md)
+  added the hub without restarting the coordinator. Inventory opcode
+  `0x7d` returned two APs. [Neighbor queries](../../integrations/zigbee2mqtt/observer/observe.cjs)
+  (ZDO `0x31`) returned matching extended PAN IDs in 43 ms for the
+  coordinator, 157 ms for the hub and 92 ms for the SLZB. A repeat
+  advanced each peer's authenticated receive counter during its query.
+- Fresh MQTT publications followed five reads in 103, 802, 705, 292
+  and 131 ms for the plug, two wall switch channels, single switch and
+  dimmer respectively. The dimmer's OnOff reporting configuration still
+  timed out, as it had before enrollment. No join window was opened.
+- Both APs saw the plug. ZDO `0x32` still showed the SLZB as next hop
+  for all four queried devices. At 15:12:12–13 the autonomous observer
+  completed all five snapshots. The hub replied in 125 ms and the SLZB
+  in 84 ms. The plug was parent to both switches and the sensor.
+
+Isolated zones, end device delivery through the hub, on-air ACK timing
+and automatic hub restart remain unverified. For a supervised stop,
+create `stop` in the AP state directory and verify `AP_IDLE`. Never
+relaunch the retired coordinator or replay a kit.
+
+Host checks with the C peer from [test-host.sh](../../tools/test-host.sh),
+`ZLS2_PEER` set to its absolute path and the offline cache:
+
+```sh
+cargo test --locked --offline -p ziggurat-server --bin ziggurat-ap --bin zloe-provision --bin rcp-mac-probe
+cargo test --locked --offline -p ziggurat-driver -p ziggurat-zigbee -p ziggurat-phy-spinel -p ziggurat-spinel --lib
+cargo test --offline --locked -p ziggurat-phy-zloe --all-targets -- --include-ignored --skip mdns_discovery --test-threads=1
+```
+
+324 tests passed (`build/two-ap-verified.log`). A prior loopback test hit
+`AddrInUse`. The test now checks a wildcard UDP port like the transport.
+Another process could still claim it before binding. mDNS was excluded.

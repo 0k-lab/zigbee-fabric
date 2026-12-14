@@ -85,7 +85,23 @@ Mgmt_Lqi, distinct from the earlier OnOff configuration timeout.
 At 14:28:56 UTC the observer received an OnOff cluster frame from
 the LED controller, 36 seconds after the table timeout.
 
-**Ethernet gate.** Verify allocation under load, watchdog behavior, NVS and
-counter retention, inactive-slot boot and recovery from interruption.
-Owner signatures do not establish version ordering, secure boot or
-automatic rollback. Preserve a USB recovery path.
+## Physical Ethernet update
+
+2026-12-14 UTC, Darwin arm64. Used the U build and offline signer
+above with `a7974e4`. The descriptor includes `-dirty` from concurrent
+host changes. The firmware and its Rust inputs matched the commit.
+Application 1,194,752 bytes, SHA-256
+`52acf9fb8171ef77a5faf8c439da59cc9d7a17ba68f066d0cd3184e9a1e415d1`.
+
+At 14:35:04 the owner-approved client confirmed closed admission and
+the previous ELF, stopped the router, verified its challenge and sent
+one signed PUT. The HTTP reply was incomplete during reboot. No retry.
+Authenticated status at 14:36:31 showed the expected new ELF,
+running and boot offsets both `0x420000` and a live peer. TX / RX
+rose from 20 / 14 to 47 / 41 with no authentication or replay errors.
+Five fresh state requests succeeded before the subsequent handover.
+
+This verified one successful OTA0 to OTA1 update. Interrupted writes,
+rollback and long-term flash health remain untested. Keep USB recovery
+access. Never reuse the original OTA0-only recovery procedure after a
+selector change.

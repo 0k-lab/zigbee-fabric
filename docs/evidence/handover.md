@@ -1,8 +1,7 @@
 # Single-AP coordinator handover
 
-2026-12-14. **Offline staging and host simulation passed.** This run used
-synthetic state. A real move requires exclusive ownership and an
-authenticated transfer between hosts.
+2026-12-14. **One physical handover passed after synthetic tests.** The procedure
+requires exclusive ownership and an authenticated transfer between hosts.
 
 ## Offline staging
 
@@ -69,10 +68,39 @@ Four simulated APs delivered 8/8 reports and the unaffected three
 delivered 6/6 under overload. Logs in `build/handover-guest-e2e.log`
 and `build/handover-arm-e2e.log`.
 
-## Physical boundary
+## Physical handover
 
-Fence all previous launch paths before transfer. Local locks and digests
-cannot prevent rollback of a whole archive or a second host starting from
-a copy. Require a recoverable [pinned SLZB endpoint change](rebind.md).
-Check the original client database, authenticated traffic and actual device
-responses after activation. The simulations establish none of those steps.
+2026-12-14 UTC. Source `0990070`, Darwin arm64 to Debian 13.8 amd64
+on Proxmox, unprivileged LXC, one vCPU and 512 MiB RAM. The amd64
+commands above used `ZIGGURAT_GIT_VERSION=0990070` and its commit
+timestamp. Coordinator SHA-256
+`ceb27484a7c1af55fdfa7de169110fc882cc70048800578922794ae3bfa31403`.
+The [systemd service](../../integrations/systemd/README.md) first ran
+twice inside a private network namespace with synthetic identities.
+Both starts reached readiness. The NWK and APS reservations advanced
+from 16777217 / 16777216 to 33554434 / 33554432.
+
+With joining closed, the owner authorized the lab cutover. Private
+helpers stopped the client, observer and AP, then the hub owner at
+14:44:51. An exclusive lock protected the sealed files while they
+were moved outside the old launch paths. The previous launcher
+requires the now absent identity and state. This operational fence
+cannot prevent an administrator from restoring the entire host.
+
+The AP [changed its endpoint](rebind.md) and rebooted. The guest
+received its ZLS2 traffic at 14:45:28. Authenticated SSH carried the
+final private export. Independent identity, session and seal checks
+preceded `zloe-handover`. The import completed at 14:46:05. The guest
+started with NWK / APS leases 167780837 / 167772177. The AP reported
+a live authenticated peer. The client validated the original PAN,
+extended PAN, channel, coordinator identity and AP inventory using
+the existing database. Admission remained closed.
+
+With the SSH tunnel stopped, five MQTT `/get` requests yielded fresh
+state publications. Observed request-to-publication times were 202 ms
+for the plug, 1464 / 707 ms for the two switch channels, 200 ms for
+the single switch and 415 ms for the LED controller. These include
+application processing. The sensor appeared in the plug's child
+table. All five snapshots were complete at 14:47:44. At 14:52 the
+observer and journal moved into the guest and the temporary tunnel
+was retired. Keep the current guest disk and counters together.

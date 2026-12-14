@@ -1,8 +1,9 @@
 # ADR 0009 — Where the coordinator runs
 
 **Accepted 2026-12-14.** Use a Linux coordinator for the next trials.
-The [mixed hardware pilot](../hardware.md) still uses a hub with its
-coordinator radio in diagnostics mode and one remote access point (AP).
+The [hardware pilot](../hardware.md) moved from the hub to a Linux guest
+on 2026-12-14. The guest now talks directly to the SLZB and
+[SMHUB Slot 2](../evidence/hub-ap.md#live-ap) access points (APs).
 
 ## Path 1 — Linux coordinator (active)
 
@@ -19,8 +20,8 @@ AP provides radio coverage. More APs extend it over Ethernet.
 Linux keeps the network identity independent of any AP. Losing one AP
 can disconnect its children until another parent is available. Losing
 the host takes the coordinator offline. Recovery must preserve the PAN
-and advance security counters. Automatic adoption and migration of a live
-PAN remain open. See [software trials](../evidence/path1.md) and the
+and advance security counters. A [supervised handover](../evidence/handover.md#physical-handover)
+retained one PAN. Automatic adoption remains open. See [software trials](../evidence/path1.md) and the
 [next physical test](../hardware.md#next-hardware-test).
 
 ## Path 2 — Embedded coordinator (deferred)

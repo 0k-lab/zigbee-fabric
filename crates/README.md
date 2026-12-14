@@ -10,6 +10,7 @@ from the repository root.
 | --- | --- | --- |
 | AP membership and persistent state | [server fabric](ziggurat-server/src/fabric.rs) | [AP provisioning CLI](ziggurat-server/src/bin/zloe-provision.rs) |
 | Ethernet transport | [ziggurat-phy-zloe](ziggurat-phy-zloe/src/) | [shared ZLOE logic](ziggurat-zloe-core/src/) |
+| Linux AP | [headless router](ziggurat-server/src/bin/ziggurat-ap.rs) | [pinned RCP](ziggurat-phy-spinel/src/access_point.rs) |
 | Client requests | [binary protocol](ziggurat-protocol/src/) | [WebSocket server](ziggurat-server/src/), [Zigbee2MQTT adapter](../integrations/zigbee2mqtt/ziggurat.cjs) |
 | Joins, routing and sleepy devices | [Zigbee state machines](ziggurat-zigbee/src/) | [async driver](ziggurat-driver/src/zigbee_stack/), [runtime](ziggurat-runtime/src/) |
 | Radio frames and hardware | [PHY interface](ziggurat-phy/src/) | [802.15.4 codec](ziggurat-ieee-802154/src/), [Spinel backend](ziggurat-phy-spinel/src/), [Spinel client](ziggurat-spinel/src/) |
