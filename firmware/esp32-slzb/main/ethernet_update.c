@@ -4,6 +4,14 @@
 #include "esp_ota_ops.h"
 #include "mbedtls/sha256.h"
 
+void owner_app_offsets(uint32_t *running, uint32_t *boot)
+{
+    const esp_partition_t *active = esp_ota_get_running_partition();
+    const esp_partition_t *selected = esp_ota_get_boot_partition();
+    *running = active ? active->address : 0;
+    *boot = selected ? selected->address : 0;
+}
+
 // No factory partition in the U layout. Keep the current selector until
 // ESP-IDF validation and a full readback of the signed bytes both succeed.
 bool install_inactive_app(uint8_t *image, size_t len)

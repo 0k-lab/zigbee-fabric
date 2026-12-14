@@ -47,6 +47,9 @@ int main(void)
     assert(!owner_approve_image(app+64, 9000, app));
     memcpy(original, app+64, sizeof(original));
     for (fault = OK; fault <= SELECT; ++fault) {
+        uint32_t running, boot;
+        owner_app_offsets(&running, &boot);
+        assert(running == 0x20000 && boot == (fault == PENDING ? 0x420000 : 0x20000));
         begins = aborts = selects = 0;
         memcpy(app+64, original, sizeof(original));
         assert(install_inactive_app(app+64, 9000) == (fault == OK));

@@ -120,12 +120,15 @@ static esp_err_t status_get(httpd_req_t *req)
     char response[1024];
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
     char elf[65];
+    uint32_t running_offset, boot_offset;
+    owner_app_offsets(&running_offset, &boot_offset);
     to_hex(esp_app_get_description()->app_elf_sha256, 32, elf);
 #endif
     int n = snprintf(response, sizeof(response),
         "{\"schema\":1,\"role\":\"%s\",\"started\":%s,"
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
-        "\"owner_update\":{\"elf_sha256\":\"%s\",\"largest_psram\":%u},"
+        "\"owner_update\":{\"elf_sha256\":\"%s\",\"largest_psram\":%u,"
+        "\"running_offset\":%lu,\"boot_offset\":%lu},"
 #endif
         "\"spinel\":{\"uart\":%u,\"baud\":%lu,\"hardware_flow_control\":%s},"
         "\"heap\":{\"psram_heap_total\":%u,\"free\":%u,\"minimum_free\":%u,\"largest\":%u},"
@@ -137,6 +140,7 @@ static esp_err_t status_get(httpd_req_t *req)
         started ? "true" : "false",
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
         elf, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+        (unsigned long)running_offset, (unsigned long)boot_offset,
 #endif
         (unsigned)SLZB_UART_PORT, (unsigned long)baud,
         flow == UART_HW_FLOWCTRL_CTS_RTS ? "true" : "false",

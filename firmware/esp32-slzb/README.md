@@ -137,7 +137,9 @@ node "$ap/sign.cjs" rebind "$key" "$challenge" "$mac" "$current" "$peer" "$out" 
 4. In an approved hardware trial the signed binary is the body of
    authenticated `PUT /v1/update` or `PUT /v1/rebind`. Never retry a
    timed-out write blindly. Check the active slot, firmware, fresh
-   authenticated traffic and device readback after restart. An aborted
+   authenticated traffic and device readback after restart. Under
+   `owner_update`, `running_offset` and `boot_offset` must both match
+   the intended partition address in bytes (zero means unknown). An aborted
    request can leave the router stopped. Keep the current NVS and
    network counters through recovery.
 

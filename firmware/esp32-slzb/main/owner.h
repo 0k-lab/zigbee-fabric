@@ -14,4 +14,6 @@ bool owner_approve(uint8_t op, const uint8_t *payload, size_t len, const uint8_t
 // The 2 MiB U board buffers the complete image before any erase.
 enum { OWNER_IMAGE_MAX = 1536 * 1024 };
 bool owner_approve_image(const uint8_t *image, size_t len, const uint8_t signature[64]);
+// Flash offsets. Zero indicates that ESP-IDF could not identify the slot.
+void owner_app_offsets(uint32_t *running, uint32_t *boot);
 bool install_inactive_app(uint8_t *image, size_t len);
