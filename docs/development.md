@@ -8,11 +8,11 @@ with two Ethernet APs. Keep production and lab identities separate.
 
 | When | Work and acceptance criteria |
 | --- | --- |
-| Now | [Automatic network key rotation](evidence/rotation.md). Monitor NWK and APS independently. Prove restart safety, delivery to sleepy devices and recovery from a missed update before enabling scheduled changes. |
+| Now | [Counter lifetime](evidence/recovery.md#bounded-coordinator-restarts) and [automatic network key rotation](evidence/rotation.md). Reduce wasted reservations on restart. Plan APS exhaustion independently. Prove restart safety and recovery from missed updates before scheduling changes. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
 | With approval | Prove isolated delivery and [power recovery](#next-test) one component at a time. |
-| Next | Add secure AP discovery and enrollment. Test duplicate identities, expired setup codes, interrupted setup and replacement while other APs carry traffic. |
-| Integration | Verify [MQTT discovery](../integrations/systemd/README.md) with a separate Home Assistant instance and restricted credentials. Check stable entity IDs, commands, physical reports, availability and restart. |
+| Next | Separate [board preparation](../firmware/README.md) from secure AP discovery and enrollment. Test duplicate identities, expired setup codes, interrupted setup and replacement while other APs carry traffic. |
+| After packaging | Test [Home Assistant with an existing broker](../integrations/zigbee2mqtt/README.md#home-assistant-deployment-options). Check stable entity IDs, commands, physical reports, availability and restart. |
 | Maintenance | Allow brief downtime. Update one component at a time, check state compatibility, preserve PAN and counters and verify delivery without pairing again. Defer unattended, seamless updates. |
 | After the first public build | [Benchmark](evidence/load.md#guest-resource-limits) the coordinator alone on native amd64 at 0.5, 1 and 2 CPU, with a separate traffic generator. |
 | After the flows pass | Migrate one noncritical room first. Verify automations, coverage and recovery before moving further. Keep an explicit way back for each device. |

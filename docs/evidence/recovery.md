@@ -51,6 +51,20 @@ on disk remains four bytes in the snapshot. The separate text floor
 contains the latest limits. Neither file stores a row per transmission.
 The 8-bit APS duplicate sequence still has its own 32-value margin.
 
+Each coordinator resume reserves a full range on **both** counters before
+transmission. Periodic checkpoints slide those limits forward by actual
+counter use. For example, starting from zero, after 100 NWK increments
+and no APS increments a completed checkpoint holds 65,636 and 65,536.
+On restart the next limits are 131,172 and 131,072. A service restart
+uses a range even after a clean stop. Restarting only an AP or Zigbee2MQTT
+does not restart the coordinator.
+
+If either addition would overflow, startup refuses to transmit. The
+65,535 figure is a theoretical number of allocations including initial
+startup. [Changing the NWK key](rotation.md) cannot extend the APS
+budget. Investigate smaller independent reservations with durable renewal
+before exhaustion. Never reclaim an issued range under the same key.
+
 While holding the owner lock, the managed server discards abandoned
 snapshot and floor drafts only after a successful new checkpoint.
 Tests covered the exact numeric PID and timestamp suffix, a lookalike,
