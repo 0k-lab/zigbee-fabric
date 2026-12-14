@@ -31,7 +31,7 @@
 //! devices at the hardware level; see the spike notes.
 
 mod psk;
-#[cfg(test)]
+#[cfg(all(test, not(public_phy)))]
 #[path = "../tests/common/mod.rs"]
 mod test_radio;
 pub use psk::Zls2Peer;
@@ -345,6 +345,10 @@ struct Shared {
     /// ack was lost.
     seen: HashMap<Eui64, VecDeque<u32>>,
     rx_tx: Option<mpsc::Sender<RxFrame>>,
+    // The driver subscribes first. Diagnostic readers cannot take its queue
+    // or cause the backbone to acknowledge a frame the driver cannot accept.
+    #[cfg(public_phy)]
+    observers: Vec<(mpsc::Sender<RxFrame>, u64)>,
     mdns_fullname: Option<String>,
     /// Coordinators seen on the backbone (mDNS `role=coordinator`), kept even before
     /// we have an identity of our own: satellites bootstrap from them
@@ -766,7 +770,11 @@ impl<P: RadioPhy> ZloePhy<P> {
             match enrollment {
                 Enrollment::AccessPoints(peers) => registry.replace(peers, &shared)?,
                 Enrollment::Coordinator(peer, eui, nwk) => {
-                    if !inner.has_local_radio()
+                    #[cfg(not(public_phy))]
+                    let valid_radio = inner.has_local_radio();
+                    #[cfg(public_phy)]
+                    let valid_radio = inner.hw_eui64().await.ok() == Some(eui);
+                    if !valid_radio
                         || peer.eui64 == eui
                         || eui.0 == [0; 8]
                         || eui.0 == [255; 8]
@@ -1234,17 +1242,34 @@ fn process_datagram(
         if !duplicate {
             // Only mark a frame delivered once the stack actually owns it.
             // A full queue must leave the sequence retryable and unacknowledged.
-            shared
-                .rx_tx
-                .as_ref()?
-                .try_send(RxFrame {
-                    psdu,
-                    channel: identity.channel,
-                    rssi: BACKBONE_RSSI,
-                    lqi,
-                    timestamp_us: 0,
-                })
-                .ok()?;
+            let frame = RxFrame {
+                psdu,
+                channel: identity.channel,
+                rssi: BACKBONE_RSSI,
+                lqi,
+                timestamp_us: 0,
+                #[cfg(public_phy)]
+                acked_frame_pending: false,
+            };
+            #[cfg(public_phy)]
+            {
+                let state = &mut *shared;
+                let slot = state.rx_tx.as_ref()?.try_reserve().ok()?;
+                state.observers.retain_mut(|(tx, dropped)| {
+                    match tx.try_send(frame.clone()) {
+                        Ok(()) => true,
+                        Err(mpsc::error::TrySendError::Closed(_)) => false,
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            *dropped = dropped.saturating_add(1);
+                            tracing::debug!(dropped = *dropped, "ZLOE observer lagged");
+                            true
+                        }
+                    }
+                });
+                slot.send(frame);
+            }
+            #[cfg(not(public_phy))]
+            shared.rx_tx.as_ref()?.try_send(frame).ok()?;
             let seen = shared.seen.entry(header.eui64).or_default();
             seen.push_back(header.seq);
             if seen.len() > DEDUP_WINDOW {
@@ -1377,7 +1402,7 @@ fn update_identity(shared: &mut Shared) -> Option<Identity> {
 /// IPv6.
 fn bind_socket(port: u16, ipv4_only: bool) -> std::io::Result<(UdpSocket, bool)> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let v6 = if ipv4_only {
+    let v6 = if ipv4_only || cfg!(public_phy) {
         Err(std::io::Error::other("IPv4 only requested"))
     } else {
         Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
@@ -1391,7 +1416,12 @@ fn bind_socket(port: u16, ipv4_only: bool) -> std::io::Result<(UdpSocket, bool)>
         Err(e) => {
             tracing::warn!("ZLOE: no IPv6 socket ({e}), using IPv4 only");
             let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-            s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+            // Keep the experimental coordinator isolated until recovery is proven.
+            #[cfg(public_phy)]
+            let bind = Ipv4Addr::LOCALHOST;
+            #[cfg(not(public_phy))]
+            let bind = Ipv4Addr::UNSPECIFIED;
+            s.bind(&SocketAddr::from((bind, port)).into())?;
             (s, false)
         }
     };
@@ -2121,11 +2151,27 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     type RxStream = ZloeRx;
     type ResetStream = P::ResetStream;
 
+    #[cfg(public_phy)]
+    async fn hw_eui64(&self) -> Result<Eui64, RadioError> {
+        self.inner.hw_eui64().await
+    }
+
+    #[cfg(public_phy)]
+    async fn set_tx_power(&self, dbm: i8) -> Result<(), RadioError> {
+        if self.ap_registry().is_some() {
+            return Ok(());
+        }
+        self.inner.set_tx_power(dbm).await
+    }
+
+    #[cfg(not(public_phy))]
     fn has_local_radio(&self) -> bool {
         self.ap_registry().is_none() && self.inner.has_local_radio()
     }
 
     async fn reset(&self) -> Result<(), RadioError> {
+        // The public driver awaits a reset event from the virtual backend.
+        #[cfg(not(public_phy))]
         if self.ap_registry().is_some() {
             return Ok(());
         }
@@ -2265,7 +2311,16 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
             64
         };
         let (tx, rx) = mpsc::channel(capacity);
-        self.shared.lock().rx_tx = Some(tx.clone());
+        {
+            let mut state = self.shared.lock();
+            #[cfg(public_phy)]
+            if self.ethernet_only && state.rx_tx.as_ref().is_some_and(|tx| !tx.is_closed()) {
+                state.observers.retain(|(tx, _)| !tx.is_closed());
+                state.observers.push((tx, 0));
+                return ZloeRx(rx);
+            }
+            state.rx_tx = Some(tx.clone());
+        }
 
         if self.ethernet_only {
             return ZloeRx(rx);

@@ -2,51 +2,101 @@
 //! Provisioning and endpoint adapted from zigpy/ziggurat's simulator at 86662bd.
 //! Modified for Zigbee Fabric by kricha in 2026 (Apache-2.0).
 #[allow(dead_code)]
+#[path = "../../crates/ziggurat-sim/src/lib.rs"]
 mod medium;
-use fabric_probe::{DenyList, ZloeConfig, ZloePhy, Zls2Peer};
+use super::{Coordinator, Host, Pan, Store, ZloePhy, Zls2Peer, application, config};
 use medium::{SimMedium, SimRadio};
-use std::fs::{DirBuilder, OpenOptions};
+use ring::rand::{SecureRandom, SystemRandom};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
 use std::net::UdpSocket;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 use ziggurat_driver::runtime::{TokioRuntime, TokioSpawner};
 use ziggurat_driver::zigbee_stack::{
-    ApsAck, NwkDeviceType, Persisted, RouteDirective, TxPriority, WELL_KNOWN_LINK_KEY,
+    ApsAck, Nvram, NwkDeviceType, Persisted, RouteDirective, TxPriority, WELL_KNOWN_LINK_KEY,
     ZigbeeNotification,
 };
 use ziggurat_driver::ziggurat::Ziggurat;
 use ziggurat_driver::ziggurat_nwk_join::{ChannelMask, SteeringConfig};
-use ziggurat_driver::ziggurat_zigbee::nwk::routing::Status;
-use ziggurat_driver::ziggurat_zigbee::zcl::application::{Application, Endpoint};
 use ziggurat_ieee_802154::types::{Eui64, Nwk};
-use ziggurat_phy::RadioPhy;
+use ziggurat_phy::{RadioPhy, Receiver};
 use ziggurat_sim::{
     network::{CHANNEL, CREDENTIALS},
     nvram::MemoryNvram,
 };
 
+pub(crate) struct Fixture(pub(crate) PathBuf);
+
+impl Fixture {
+    pub(crate) fn new() -> Self {
+        let mut id = [0; 8];
+        SystemRandom::new().fill(&mut id).unwrap();
+        let dir = std::env::temp_dir().join(format!("fabric-store-{:x}", u64::from_ne_bytes(id)));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self(dir)
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.join("store")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
 type Node<P> = Arc<Ziggurat<P, TokioRuntime, MemoryNvram>>;
 const TC: Eui64 = Eui64([1; 8]);
+
+fn create_pan(dir: &Path) {
+    let pan = Pan {
+        eui: TC,
+        id: CREDENTIALS.pan_id,
+        extended: CREDENTIALS.extended_pan_id,
+        channel: CHANNEL,
+    };
+    pan.create(dir, CREDENTIALS.network_key).unwrap();
+}
+
+#[test]
+fn reject_invalid_network_before_startup() {
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    create_pan(&dir);
+    let store = Store::open(&dir).unwrap();
+    let valid = store.entries();
+    assert!(Pan::validate(valid).is_ok());
+    for row in [
+        Persisted::DeviceType(NwkDeviceType::Router),
+        Persisted::NwkAddress(Nwk(4)),
+        Persisted::TrustCenterAddress(Eui64([2; 8])),
+        Persisted::Channel(27),
+        Persisted::NetworkKey {
+            key: WELL_KNOWN_LINK_KEY,
+            seq: 0,
+        },
+        Persisted::NwkFrameCounter(u32::MAX),
+        Persisted::ApsFrameCounter(u32::MAX),
+    ] {
+        let mut rows = valid.to_vec();
+        rows.retain(|old| old.key() != row.key());
+        assert!(Pan::validate(&rows).is_err());
+        rows.push(row);
+        assert!(Pan::validate(&rows).is_err());
+    }
+}
 
 fn node<P: RadioPhy>(phy: Arc<P>) -> Node<P> {
     let z = Arc::new(Ziggurat::new(
         phy,
         TokioSpawner::default(),
-        // Without a local endpoint the stack delegates ZDP to an absent client.
-        || {
-            Application::new(vec![Endpoint {
-                endpoint: 1,
-                profile_id: 0x0104,
-                device_id: 8,
-                device_version: 0,
-                servers: vec![],
-                client_clusters: vec![],
-            }])
-        },
+        application,
         |_| MemoryNvram::default(),
     ));
     let task = z.clone();
@@ -55,16 +105,11 @@ fn node<P: RadioPhy>(phy: Arc<P>) -> Node<P> {
 }
 
 async fn provision(phy: Arc<ZloePhy<SimRadio>>, eui: Eui64, nwk: Nwk) -> Node<ZloePhy<SimRadio>> {
-    let tc = nwk == Nwk(0);
     phy.set_extended_pan_id(CREDENTIALS.extended_pan_id);
     let z = node(phy);
     for entry in [
-        Persisted::DeviceType(if tc {
-            NwkDeviceType::Coordinator
-        } else {
-            NwkDeviceType::Router
-        }),
-        Persisted::Depth(u8::from(!tc)),
+        Persisted::DeviceType(NwkDeviceType::Router),
+        Persisted::Depth(1),
         Persisted::PanId(CREDENTIALS.pan_id),
         Persisted::ExtendedPanId(CREDENTIALS.extended_pan_id),
         Persisted::NwkAddress(nwk),
@@ -78,7 +123,7 @@ async fn provision(phy: Arc<ZloePhy<SimRadio>>, eui: Eui64, nwk: Nwk) -> Node<Zl
         Persisted::Channel(CHANNEL),
         Persisted::UpdateId(0),
         Persisted::TxPower(0),
-        Persisted::Concentrator(tc),
+        Persisted::Concentrator(false),
         Persisted::ApsFrameCounter(0),
     ] {
         z.write(entry).await.unwrap();
@@ -95,25 +140,8 @@ fn port() -> u16 {
         .port()
 }
 
-fn config(port: u16) -> ZloeConfig {
-    ZloeConfig {
-        port,
-        static_peers: vec![],
-        mdns: false,
-        interface: None,
-        prefer_ipv4: true,
-        mcast_port: 0,
-        mcast_block_file: None,
-        ipv4_only: true,
-        psk_state: None,
-        quic: None,
-        deny: DenyList::default(),
-        backbone_link_cost: 1,
-    }
-}
-
-fn state(id: u8, sender: u64) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("zls2-{id}-{sender}"));
+fn state(root: &Path, id: u8, sender: u64) -> PathBuf {
+    let dir = root.join(format!("zls2-{id}-{sender}"));
     DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let path = dir.join("linux.state");
     let mut bytes = [0; 64];
@@ -130,7 +158,11 @@ fn state(id: u8, sender: u64) -> PathBuf {
     path
 }
 
-async fn send<P: RadioPhy, Q: RadioPhy>(from: &Node<P>, to: &Node<Q>, tag: u8) {
+async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
+    from: &Arc<Ziggurat<P, TokioRuntime, A>>,
+    to: &Arc<Ziggurat<Q, TokioRuntime, B>>,
+    tag: u8,
+) {
     let mut events = to.notifications();
     let src = from.stack().unwrap().state.core.lock().nib.network_address;
     let dst = to.stack().unwrap().state.core.lock().nib.network_address;
@@ -170,22 +202,33 @@ async fn send<P: RadioPhy, Q: RadioPhy>(from: &Node<P>, to: &Node<Q>, tag: u8) {
     eprintln!("received {src:?} -> {dst:?} tag={tag}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fabric_on_public_ziggurat() {
-    timeout(Duration::from_secs(45), trial()).await.unwrap();
+#[test]
+fn fabric_on_public_ziggurat() {
+    // Tokio drains blocking ZLS2 writes when the runtime drops. Keep the
+    // fixture alive until then, even if a simulated peer is still sending.
+    let fixture = Fixture::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        timeout(Duration::from_secs(45), trial(&fixture))
+            .await
+            .unwrap();
+    });
 }
 
-async fn trial() {
+async fn trial(fixture: &Fixture) {
     let medium = SimMedium::default();
-    // A reset event source only. Neither AP has an RF edge to this node.
-    let dormant = medium.radio();
+    let dir = fixture.path();
+    create_pan(&dir);
     let host_port = port();
-    let host = Arc::new(
-        ZloePhy::new_managed(dormant.clone(), config(host_port), vec![])
-            .await
-            .unwrap(),
-    );
-    let coordinator = provision(host.clone(), TC, Nwk(0)).await;
+    let first = Coordinator::start(&dir, host_port, vec![]).await.unwrap();
+    assert!(Store::open(&dir).is_err());
+    let coordinator = &first.driver;
+    let host = coordinator.stack().unwrap().radio.clone();
+    let mut observer = host.subscribe_rx();
     let mut registry = vec![];
     let mut zones = vec![];
     for id in [2u8, 3] {
@@ -195,11 +238,11 @@ async fn trial() {
             addr: ([127, 0, 0, 1], cfg.port).into(),
             eui64: Eui64([id; 8]),
             nwk: parent,
-            state: state(id, 1),
+            state: state(&fixture.0, id, 1),
         });
         host.replace_peers(registry.clone()).unwrap();
         cfg.static_peers.push(([127, 0, 0, 1], host_port).into());
-        cfg.psk_state = Some(state(id, (1u64 << 63) | u64::from(id)));
+        cfg.psk_state = Some(state(&fixture.0, id, (1u64 << 63) | u64::from(id)));
         let radio = medium.radio();
         let child = medium.radio();
         medium.connect(&radio, &child);
@@ -213,8 +256,8 @@ async fn trial() {
     }
     for (i, (ap, child)) in zones.iter().enumerate() {
         let parent = Nwk(2 + i as u16);
-        send(&coordinator, ap, 10 + i as u8).await;
-        send(ap, &coordinator, 20 + i as u8).await;
+        send(coordinator, ap, 10 + i as u8).await;
+        send(ap, coordinator, 20 + i as u8).await;
         coordinator.stack().unwrap().permit_joins(60, false);
         ap.stack().unwrap().permit_joins(60, true);
         let ieee_address = Eui64([0xa0 + i as u8; 8]);
@@ -248,14 +291,17 @@ async fn trial() {
             }
         }
         ap.stack().unwrap().permit_joins(0, true);
-        send(child, &coordinator, 30 + i as u8).await;
-        send(&coordinator, child, 40 + i as u8).await;
+        send(child, coordinator, 30 + i as u8).await;
+        send(coordinator, child, 40 + i as u8).await;
     }
+    // Subscribing a second time must leave the driver receiving frames too.
+    assert_eq!(observer.recv().await.unwrap().channel, CHANNEL);
+    drop(observer);
     // Neither zone sees the other over RF.
     send(&zones[0].1, &zones[1].1, 48).await;
     send(&zones[1].1, &zones[0].1, 49).await;
 
-    let counters = || {
+    let counters = |coordinator: &Arc<Ziggurat<Host, TokioRuntime, Store>>| {
         let stack = coordinator.stack().unwrap();
         let core = stack.state.core.lock();
         (
@@ -269,42 +315,16 @@ async fn trial() {
         host.managed_ap_ids().unwrap(),
         vec![(Nwk(3), Eui64([3; 8]))]
     );
-    send(&zones[1].1, &coordinator, 50).await;
-    host.replace_peers(registry).unwrap();
-    send(&zones[0].1, &coordinator, 51).await;
-    // Only the upstream stack restarts. MemoryNvram and ZLS2 sessions stay alive.
-    let before = counters();
-    // The public driver restores Route rows but leaves saving them to the host.
-    // This fixture has a fixed PAN, fixed parents and no concurrent topology changes.
-    let routes = {
-        let stack = coordinator.stack().unwrap();
-        let core = stack.state.core.lock();
-        core.nib
-            .routing
-            .entries()
-            .filter(|e| e.status == Status::Active)
-            .map(|e| Persisted::Route {
-                destination: e.destination,
-                next_hop: e.next_hop_address,
-                path_cost: e.path_cost,
-            })
-            .collect::<Vec<_>>()
-    };
-    eprintln!("restoring {} active routes", routes.len());
-    // A new stack picks a random APS sequence. Let the receivers expire their
-    // old duplicate entries before this planned restart. Rapid reboot is a separate test.
-    let expiry = coordinator
-        .stack()
-        .unwrap()
-        .tunables
-        .aps_duplicate_rejection_timeout();
-    coordinator.shutdown().await.unwrap();
-    tokio::time::sleep(expiry).await;
-    for route in routes {
-        coordinator.write(route).await.unwrap();
-    }
-    coordinator.start().await.unwrap();
-    let after = counters();
+    send(&zones[1].1, coordinator, 50).await;
+    host.replace_peers(registry.clone()).unwrap();
+    send(&zones[0].1, coordinator, 51).await;
+    let before = counters(coordinator);
+    drop(host);
+    first.stop().await.unwrap();
+    // Reload disk state, reopen the UDP socket and reacquire all session locks.
+    let second = Coordinator::start(&dir, host_port, registry).await.unwrap();
+    let coordinator = &second.driver;
+    let after = counters(coordinator);
     eprintln!("NWK/APS before {before:?}, after {after:?}");
     assert!(after.0 > before.0 && after.1 > before.1);
     for (i, (_, child)) in zones.iter().enumerate() {
@@ -317,8 +337,8 @@ async fn trial() {
                 .lock()
                 .has_unique_link_key(Eui64([0xa0 + i as u8; 8]))
         );
-        send(child, &coordinator, 60 + i as u8).await;
-        send(&coordinator, child, 70 + i as u8).await;
+        send(child, coordinator, 60 + i as u8).await;
+        send(coordinator, child, 70 + i as u8).await;
     }
-    assert!(dormant.transmitted().is_empty());
+    second.stop().await.unwrap();
 }

@@ -8,6 +8,7 @@ from the repository root.
 
 | Working on | Open first | Related code |
 | --- | --- | --- |
+| Experimental coordinator on public Ziggurat | [Separate workspace](../coordinator/) | [Loopback test](../coordinator/src/tests.rs) |
 | AP membership and persistent state | [server fabric](ziggurat-server/src/fabric.rs) | [AP provisioning CLI](ziggurat-server/src/bin/zloe-provision.rs) |
 | Ethernet transport | [ziggurat-phy-zloe](ziggurat-phy-zloe/src/) | [shared ZLOE logic](ziggurat-zloe-core/src/) |
 | Linux AP | [headless router](ziggurat-server/src/bin/ziggurat-ap.rs) | [pinned RCP](ziggurat-phy-spinel/src/access_point.rs) |

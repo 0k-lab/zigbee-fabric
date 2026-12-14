@@ -801,6 +801,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(public_phy))] // Exercises the pilot RCP and RadioPhy ABI.
     #[tokio::test]
     async fn router_preserves_local_radio_and_pins_the_only_coordinator() {
         use crate::test_radio::{FakeRadio, FakeState, config, data_frame};
@@ -1099,6 +1100,7 @@ mod tests {
         assert!(receive(moved.addr, moved_binding, &mut [frame]).is_empty());
     }
 
+    #[cfg(not(public_phy))]
     fn esp(input: &[u8], seq: Option<u64>) -> Option<Vec<u8>> {
         use std::process::{Command, Stdio};
         let mut cmd =
@@ -1116,6 +1118,7 @@ mod tests {
         output.status.success().then_some(output.stdout)
     }
 
+    #[cfg(not(public_phy))]
     #[test]
     #[ignore = "requires the ESP mbedTLS host fixture"]
     fn mixed_c_and_rust() {

@@ -20,3 +20,7 @@ ziggurat-phy-zloe = { path = "../ziggurat-phy-zloe" }
 ziggurat-protocol.workspace = true
 ziggurat-runtime = { workspace = true, features = ["tokio"] }
 ziggurat-zigbee.workspace = true
+
+# Only the separate coordinator workspace builds this source against zigpy.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(public_phy)'] }

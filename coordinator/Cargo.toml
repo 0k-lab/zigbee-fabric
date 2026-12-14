@@ -1,0 +1,31 @@
+[workspace]
+members = ["transport"]
+
+[workspace.dependencies]
+ziggurat-driver = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+ziggurat-phy = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+ziggurat-ieee-802154 = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+ziggurat-sim = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+
+[package]
+name = "fabric-coordinator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+fabric-transport = { path = "transport" }
+ziggurat-driver.workspace = true
+ziggurat-phy.workspace = true
+ziggurat-ieee-802154.workspace = true
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
+ring = "0.17"
+
+[dev-dependencies]
+ziggurat-sim.workspace = true
+parking_lot = "0.12.5"
+
+[profile.release]
+panic = "abort"

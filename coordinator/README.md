@@ -1,0 +1,34 @@
+# Fabric coordinator on public Ziggurat
+
+Experimental Unix binary for synthetic networks on IPv4 loopback.
+The [pilot](../tools/README.md#build-the-coordinator) still uses the root
+workspace. Never use pilot keys, AP files or snapshots here.
+
+The [manifest](Cargo.toml) pins the public driver and its Zigbee stack.
+Fabric supplies the [host](src/main.rs), [virtual radio](src/radio.rs),
+[disk state](src/store.rs) and [Ethernet transport](transport/Cargo.toml).
+The two workspaces compile the same Fabric transport and test radio
+against their respective PHY interfaces. Only this workspace sets
+`public_phy`. The separate lockfile keeps upgrades out of pilot builds.
+
+From the repository root with Git and Rust 1.98+ run the [two-zone
+test](src/tests.rs) and [process restart test](tests/restart.rs).
+
+```sh
+cargo fetch --locked --manifest-path coordinator/Cargo.toml
+cargo test --offline --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml -- --nocapture
+```
+
+To start an empty PAN on channel 20, use a fresh private directory.
+Stop with Ctrl-C. Repeat only the last command to restart.
+
+```sh
+lab=$(mktemp -d)
+cargo run --locked --manifest-path coordinator/Cargo.toml -- init "$lab/pan" 20
+cargo run --locked --manifest-path coordinator/Cargo.toml -- run "$lab/pan" 19790
+```
+
+The PAN directory contains cleartext test keys. The first start needs
+no AP or client. Recovery waits nine seconds for duplicate entries to
+expire. The tests provision synthetic APs internally. Real AP enrollment,
+client access and safe migration remain [open](../docs/evidence/upstream.md).

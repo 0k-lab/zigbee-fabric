@@ -177,6 +177,17 @@ impl SimRadio {
                         rssi: -40,
                         lqi: 255,
                         timestamp_us: 0,
+                        #[cfg(public_phy)]
+                        acked_frame_pending: addressed
+                            && match header.src_address {
+                                Some(Ieee802154Address::Eui64(id)) => {
+                                    node.pending_extended.lock().contains(&id)
+                                }
+                                Some(Ieee802154Address::Nwk(id)) => {
+                                    node.pending_short.lock().contains(&id)
+                                }
+                                None => false,
+                            },
                     })
                     .await;
                 acked |= addressed;
@@ -220,6 +231,16 @@ impl RadioPhy for SimRadio {
     type Exclusive<'a> = SimExclusive;
     type RxStream = SimReceiver<RxFrame>;
     type ResetStream = SimReceiver<ResetEvent>;
+
+    #[cfg(public_phy)]
+    async fn hw_eui64(&self) -> Result<Eui64, RadioError> {
+        Err(RadioError::Rejected("simulated radio".into()))
+    }
+
+    #[cfg(public_phy)]
+    async fn set_tx_power(&self, _: i8) -> Result<(), RadioError> {
+        Ok(())
+    }
 
     async fn reset(&self) -> Result<(), RadioError> {
         let sink = { self.node.reset.lock().clone() };

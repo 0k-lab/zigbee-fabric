@@ -3,10 +3,10 @@
 **Simulated runtime behavior, 2026-12-14.** One software coordinator
 ran two isolated zones using the public [zigpy/ziggurat driver at
 86662bd](https://github.com/zigpy/ziggurat/tree/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates).
-The [trial](../../research/upstream/public.rs) builds Fabric as an external
-Cargo package. Only disposable copies of the Fabric PHY and simulated
-radio receive the [API port](../../research/upstream/fabric.patch).
-A final comparison checks all exported upstream files against Git.
+The [standalone coordinator](../../coordinator/) takes all eight Ziggurat
+packages, including test dependencies, from that Git revision. Cargo
+compiles Fabric's transport and test medium against the public PHY.
+There is no patch step. The root workspace still builds the pilot.
 
 ## Source history
 
@@ -27,7 +27,7 @@ ZLOE remains a dependency to supply on the Fabric side.
 
 One PAN, one Trust Center, two pre-provisioned APs, one freshly joining
 router per AP. Each router could hear only its own AP. The coordinator
-had no RF edges and its simulated backend transmitted zero frames.
+uses a [virtual PHY](../../coordinator/src/radio.rs) that rejects RF transmission.
 The real ZLS2 code used independent synthetic keys, temporary replay
 state and UDP loopback. APs used single-peer mode. Linux AP pinning,
 ESP firmware, real Ethernet, sleepy children and clients were outside
@@ -39,21 +39,34 @@ this trial.
   Tags 10–41 cover bidirectional AP and child traffic with the coordinator.
   Tags 48 and 49 cross zones. Removing AP 2 from the registry left AP 3
   delivering. Re-enrolling AP 2 restored traffic through it (50 and 51).
-- A planned stack restart retained both keys and advanced NWK and APS
-  security counters from (57, 8) to (4097, 4096) in the first clean run.
-  Both zones exchanged messages again (60–71). The same process kept
-  MemoryNvram and the transport alive. This gives no power-loss guarantee.
+- A planned restart dropped the host, reopened its UDP socket and ZLS2
+  sessions, and reloaded the PAN and both link keys from disk. Both
+  zones exchanged messages again (60–71). The [test](../../coordinator/src/tests.rs)
+  verified 16 payloads in total. Simulated APs and routers stayed alive.
+- In a separate [process test](../../coordinator/tests/restart.rs) the
+  parent killed a ready coordinator with no APs and started another
+  on the same directory. PAN ID and channel matched. NWK and APS counters
+  advanced from (1, 0) to (4097, 4096). Crash recovery during traffic
+  and loss of power remain unverified.
+
+The [store](../../coordinator/src/store.rs) encodes 23 kinds of public
+`Persisted` rows. It locks the directory, syncs a new file, renames it and
+syncs the directory. Failed writes terminate the process. Keys are
+cleartext in a private directory. SHA-256 detects accidental damage.
+An attacker could still replace or roll back the file. There is no
+import path for pilot snapshots.
 
 ## Failures and limits
 
 1. The default no-op reset timed out after five attempts. The test backend
    emits the event required by `ZigbeeStack::reset_radio`. A host without
-   hardware needs a virtual reset source. The test exercises one receiver
-   per node. Public `RadioPhy` also requires fan-out to concurrent listeners.
+   hardware needs a virtual reset source. The managed coordinator also
+   delivered frames to a second listener while the driver ran. Simulated
+   APs still use a single receiver.
 2. With no local application endpoint, key exchange failed with
    `NoNodeDescriptor`. Registering an endpoint lets Ziggurat serve ZDP
    without an attached client.
-3. After rapid restart, an APS acknowledgement waited for a missing
+3. In the earlier in-memory probe (Fabric `9402428`), after rapid restart, an APS acknowledgement waited for a missing
    route and route discovery hit duplicate requests. Waiting for both
    AP links alone also failed. The public driver accepts `Persisted::Route`
    but `zigbee_stack/nvram.rs::row_value` excludes routes from automatic
@@ -61,8 +74,9 @@ this trial.
    start passed four of five immediate restarts. One timed out before
    receipt of tag 71. The cause remains open. The planned test waits
    the upstream nine-second APS duplicate interval while stopped. All five
-   planned runs passed, including a fresh GitHub fetch. Test
-   stale routes, address reuse and fast restart separately.
+   planned runs passed, including a fresh GitHub fetch. The disk trial
+   keeps that delay and consumes route hints once, filtering by registered
+   next hop. Peer address reuse and stale source routes remain open.
 4. A joining router issued a 180-second permit broadcast. In
    `zigbee_stack/zdp.rs::handle_mgmt_permit_joining_req` non-TC routers
    can reopen local association. Verify that Fabric can restrict these
@@ -88,31 +102,34 @@ injection and the existing firmware, rotation and client checks pass.
 
 ## Reproduce
 
-Darwin 27.2 arm64, Rust 1.100.1, Git and the cached host dependencies
-from [the build guide](../../tools/README.md). From the Fabric root,
-use a Git checkout containing the pinned revision. The script runs
-offline and writes under an isolated directory in `build/`.
+Darwin 27.2 arm64, Rust 1.100.1, Git and the cached dependencies
+from [the coordinator guide](../../coordinator/) and [host checks](../../tools/README.md).
+Run from the Fabric root. All inputs are synthetic.
 
 ```sh
-mkdir -p build
-src=$(mktemp -d "$PWD/build/ziggurat.XXXXXX")
-git init -q "$src"
-git -C "$src" fetch --depth 1 https://github.com/zigpy/ziggurat.git 86662bd97e0c3bee7b78306281dbdbe928edd01b
-sh research/upstream/check.sh "$src"
+cargo tree --offline --locked --manifest-path coordinator/Cargo.toml -p fabric-coordinator --prefix none
+cargo test --offline --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml -- --nocapture
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml fabric_on_public_ziggurat -- --nocapture
+sh tools/test-host.sh
 ```
 
-For a repeat, enter the printed workspace's `probe/` and run
-`TMPDIR=$(mktemp -d "$PWD/../state.XXXXXX") cargo test --offline --locked --test public -- --nocapture`.
-For the immediate restart variant omit the sleep in the temporary
-`tests/public.rs`. For upstream controls run these commands in the
-exported `dev/` after the comparison, with the upstream dependencies cached.
+All 42 tests passed (10 host, one process, 31 transport). The two-zone
+test passed four consecutive runs including three repeats. Each verified
+16 payloads. The first run logged `NWK/APS before (57, 10), after (4097, 4096)`.
+The root host suite passed 383 Rust tests with mDNS discovery excluded.
+Local logs are `build/coord-verified.log`, `build/coord-verified-{1,2,3}.log`
+and `build/coord-root-ports.log`.
 
-```sh
-cargo test --offline --locked -p ziggurat-sim --test joins
-cargo test --offline --locked -p ziggurat-zigbee --lib reservation
-```
+One early repeat failed during cleanup after tag 71. The fixture now
+outlives Tokio's blocking file writes. The pilot regression also exposed
+`AddrInUse` in the sleepy-device simulation. The tests now hold distinct
+UDP reservations during setup.
 
-The upstream controls passed one 30-router test and eight reservation
-tests. Local logs are in `build/compat.9X72Nx/` (run, reset, trace,
-ready, join, reservation, recipe3 and fresh), `build/upstream.eoV78Z/route*.log`
-and `build/upstream.jqKesy/planned*.log`. All inputs were synthetic.
+The earlier in-memory probe and its reproduction instructions are in
+Fabric `9402428` under `research/upstream/` and `docs/evidence/upstream.md`.
+It kept the transport and MemoryNvram alive. At the pinned upstream
+checkout, `cargo test --offline --locked -p ziggurat-sim --test joins`
+and `cargo test --offline --locked -p ziggurat-zigbee --lib reservation`
+passed one 30-router test and eight reservation tests. Local records
+include `build/compat.9X72Nx/`, `build/upstream.eoV78Z/route*.log`
+and `build/upstream.jqKesy/planned*.log`.

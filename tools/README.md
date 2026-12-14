@@ -22,6 +22,7 @@ Run from the repository root. These checks use simulated endpoints.
 
 | Command | What it runs | Prerequisites |
 | --- | --- | --- |
+| `cargo test --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml` | [Experimental coordinator](../coordinator/) on public Ziggurat, two zones and process restart | Unix, Rust 1.98+, Git |
 | `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
 | `python3 -B tools/test_ap_registry.py` | AP registry checks on private temporary files | Python 3.11+ |
 | `python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer` | Pilot timing summaries | Python 3.11+ |

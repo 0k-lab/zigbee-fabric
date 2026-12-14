@@ -624,7 +624,14 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
     let child_radio = medium.radio();
     medium.connect(&satellite_a_radio, &child_radio);
 
-    let ports = [reserve_udp_port(), reserve_udp_port(), reserve_udp_port()];
+    // Keep both satellite ports distinct until their radios take them over.
+    let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let ports = [
+        reserve_udp_port(),
+        a.local_addr().unwrap().port(),
+        b.local_addr().unwrap().port(),
+    ];
     let coordinator = start_node(
         coordinator_radio.clone(),
         ports[0],
@@ -632,6 +639,7 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
         network_config(NwkDeviceType::Coordinator, Nwk(0x0000), Eui64([1; 8])),
     )
     .await;
+    drop(a);
     let satellite_a = start_node(
         satellite_a_radio.clone(),
         ports[1],
@@ -639,6 +647,7 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
         network_config(NwkDeviceType::Router, Nwk(0x1111), Eui64([2; 8])),
     )
     .await;
+    drop(b);
     let _satellite_b = start_node(
         satellite_b_radio.clone(),
         ports[2],
@@ -1143,14 +1152,16 @@ async fn ethernet_partition_falls_back_to_rf_and_recovers() {
     let radio_b = medium.radio();
     medium.connect(&radio_a, &radio_b);
 
+    let proxy = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let proxy_port = proxy.local_addr().unwrap().port();
     let port_a = reserve_udp_port();
+    let phy_a = ZloePhy::new(radio_a.clone(), zloe_config(port_a, &[proxy_port]))
+        .await
+        .unwrap();
     let port_b = reserve_udp_port();
-    let proxy_port = reserve_udp_port();
-    let proxy = Arc::new(
-        tokio::net::UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], proxy_port)))
-            .await
-            .unwrap(),
-    );
+    let phy_b = ZloePhy::new(radio_b.clone(), zloe_config(port_b, &[proxy_port]))
+        .await
+        .unwrap();
     let forwarding = Arc::new(AtomicBool::new(true));
     let proxy_task = {
         let proxy = proxy.clone();
@@ -1174,12 +1185,6 @@ async fn ethernet_partition_falls_back_to_rf_and_recovers() {
         })
     };
 
-    let phy_a = ZloePhy::new(radio_a.clone(), zloe_config(port_a, &[proxy_port]))
-        .await
-        .unwrap();
-    let phy_b = ZloePhy::new(radio_b.clone(), zloe_config(port_b, &[proxy_port]))
-        .await
-        .unwrap();
     let config_a = RadioConfig {
         channel: CHANNEL,
         tx_power: 0,

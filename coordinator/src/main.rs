@@ -1,0 +1,273 @@
+//! Loopback-only coordinator migration trial. Never load a pilot backup here.
+mod radio;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use fabric_transport::{DenyList, ZloeConfig, ZloePhy, Zls2Peer};
+use radio::EthernetOnly;
+use std::path::Path;
+use std::sync::Arc;
+use store::Store;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinHandle;
+use ziggurat_driver::rng::{random_array, random_u16};
+use ziggurat_driver::runtime::{TokioRuntime, TokioSpawner};
+use ziggurat_driver::zigbee_stack::{
+    NwkDeviceType, Persisted as Row, Tunables, WELL_KNOWN_LINK_KEY,
+};
+use ziggurat_driver::ziggurat::Ziggurat;
+use ziggurat_driver::ziggurat_zigbee::nwk::routing::Status;
+use ziggurat_driver::ziggurat_zigbee::zcl::application::{Application, Endpoint};
+use ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Host = ZloePhy<EthernetOnly>;
+
+struct Pan {
+    eui: Eui64,
+    id: PanId,
+    extended: Eui64,
+    channel: u8,
+}
+
+impl Pan {
+    fn create(&self, dir: &Path, key: Key) -> Result<(), Error> {
+        let initial = vec![
+            Row::DeviceType(NwkDeviceType::Coordinator),
+            Row::Depth(0),
+            Row::PanId(self.id),
+            Row::ExtendedPanId(self.extended),
+            Row::NwkAddress(Nwk(0)),
+            Row::IeeeAddress(self.eui),
+            Row::NetworkKey { key, seq: 0 },
+            Row::TcLinkKey(WELL_KNOWN_LINK_KEY),
+            Row::TrustCenterAddress(self.eui),
+            Row::Channel(self.channel),
+            Row::UpdateId(0),
+            Row::TxPower(0),
+            Row::Concentrator(true),
+            Row::NwkFrameCounter(0),
+            Row::ApsFrameCounter(0),
+        ];
+        Self::validate(&initial)?;
+        Store::create(dir, initial)?;
+        Ok(())
+    }
+
+    fn validate(rows: &[Row]) -> Result<Self, Error> {
+        if !Row::hold_network(rows) {
+            return Err("incomplete PAN".into());
+        }
+        let mut pan = Self {
+            eui: Eui64([0; 8]),
+            id: PanId(0xffff),
+            extended: Eui64([0; 8]),
+            channel: 0,
+        };
+        let mut tc = None;
+        for row in rows {
+            match row {
+                Row::IeeeAddress(eui) => pan.eui = *eui,
+                Row::PanId(id) => pan.id = *id,
+                Row::ExtendedPanId(id) => pan.extended = *id,
+                Row::Channel(channel) => pan.channel = *channel,
+                Row::TrustCenterAddress(eui) => tc = Some(*eui),
+                Row::NetworkKey { key, .. } if key.0 == [0; 16] || *key == WELL_KNOWN_LINK_KEY => {
+                    return Err("invalid network key".into());
+                }
+                Row::DeviceType(role) if *role != NwkDeviceType::Coordinator => {
+                    return Err("expected coordinator".into());
+                }
+                Row::NwkAddress(nwk) if *nwk != Nwk(0) => {
+                    return Err("expected address zero".into());
+                }
+                Row::Depth(d) if *d != 0 => return Err("invalid coordinator depth".into()),
+                Row::Concentrator(false) => return Err("expected a concentrator".into()),
+                Row::NwkFrameCounter(n) | Row::ApsFrameCounter(n) if *n >= u32::MAX - 1 => {
+                    return Err("counter exhausted".into());
+                }
+                _ => {}
+            }
+        }
+        if tc != Some(pan.eui)
+            || !(11..=26).contains(&pan.channel)
+            || pan.id.0 == 0xffff
+            || [pan.eui, pan.extended]
+                .iter()
+                .any(|e| e.0 == [0; 8] || e.0 == [255; 8])
+        {
+            return Err("invalid network or Trust Center identity".into());
+        }
+        Ok(pan)
+    }
+}
+
+fn config(port: u16) -> ZloeConfig {
+    ZloeConfig {
+        port,
+        static_peers: vec![],
+        mdns: false,
+        interface: None,
+        prefer_ipv4: true,
+        mcast_port: 0,
+        mcast_block_file: None,
+        ipv4_only: true,
+        psk_state: None,
+        quic: None,
+        deny: DenyList::default(),
+        backbone_link_cost: 1,
+    }
+}
+
+// Serve ZDP (including the TC node descriptor) without a Z2M client.
+fn application() -> Application {
+    Application::new(vec![Endpoint {
+        endpoint: 1,
+        profile_id: 0x0104,
+        device_id: 8,
+        device_version: 0,
+        servers: vec![],
+        client_clusters: vec![],
+    }])
+}
+
+struct Coordinator {
+    driver: Arc<Ziggurat<Host, TokioRuntime, Store>>,
+    task: JoinHandle<()>,
+}
+
+impl Coordinator {
+    async fn start(dir: &Path, port: u16, peers: Vec<Zls2Peer>) -> Result<Self, Error> {
+        let mut store = Store::open(dir)?;
+        let pan = Pan::validate(store.entries())?;
+        if peers.iter().any(|p| !p.addr.ip().is_loopback()) {
+            return Err("only loopback APs are supported in this trial".into());
+        }
+        // This driver starts with a random 8-bit APS duplicate sequence.
+        // Do not transmit on a recovered network until the old cache expires.
+        if store
+            .entries()
+            .iter()
+            .any(|r| matches!(r, Row::ApsFrameCounter(n) if *n != 0))
+        {
+            tokio::time::sleep(Tunables::default().aps_duplicate_rejection_timeout()).await;
+        }
+        let host = ZloePhy::new_managed(EthernetOnly::new(pan.eui), config(port), peers).await?;
+        let registered = host.managed_ap_ids().ok_or("missing AP registry")?;
+        store.filter_routes(|hop| registered.iter().any(|p| p.0 == hop))?;
+        host.set_extended_pan_id(pan.extended);
+        let driver = Arc::new(Ziggurat::new(
+            Arc::new(host),
+            TokioSpawner::default(),
+            application,
+            |_| store,
+        ));
+        let runner = driver.clone();
+        let task = tokio::spawn(async move { runner.run().await });
+        let mut this = Self { driver, task };
+        tokio::select! {
+            r = this.driver.start() => { r?; }
+            _ = &mut this.task => return Err("driver stopped during startup".into()),
+        }
+        Ok(this)
+    }
+
+    async fn stop(mut self) -> Result<(), Error> {
+        // Freeze the driver before reading hints. Only restore routes through
+        // currently registered peers, and consume them on the next boot.
+        let stack = self.driver.stack().ok_or("network is down")?;
+        self.driver.shutdown().await?;
+        let peers = stack.radio.managed_ap_ids().ok_or("missing AP registry")?;
+        let routes = {
+            let core = stack.state.core.lock();
+            core.nib
+                .routing
+                .entries()
+                .filter(|e| {
+                    e.status == Status::Active && peers.iter().any(|p| p.0 == e.next_hop_address)
+                })
+                .map(|e| Row::Route {
+                    destination: e.destination,
+                    next_hop: e.next_hop_address,
+                    path_cost: e.path_cost,
+                })
+                .collect::<Vec<_>>()
+        };
+        for route in routes {
+            self.driver.write(route).await?;
+        }
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        Ok(())
+    }
+}
+
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd, dir, channel] if cmd == "init" => {
+            let mut eui = random_array::<TokioRuntime, 8>();
+            eui[7] = eui[7] & 0xfc | 2; // locally administered unicast
+            let pan = Pan {
+                eui: Eui64(eui),
+                id: PanId(random_u16::<TokioRuntime>() % 0xffff),
+                extended: Eui64(random_array::<TokioRuntime, 8>()),
+                channel: channel.parse()?,
+            };
+            pan.create(Path::new(dir), Key(random_array::<TokioRuntime, 16>()))?;
+            println!(
+                "Initialized test PAN {:?} on channel {}",
+                pan.id, pan.channel
+            );
+        }
+        [cmd, dir, port, peers @ ..] if cmd == "run" && peers.len() % 4 == 0 => {
+            let mut interrupt = signal(SignalKind::interrupt())?;
+            let mut terminate = signal(SignalKind::terminate())?;
+            let mut registry = Vec::new();
+            for p in peers.chunks_exact(4) {
+                registry.push(Zls2Peer {
+                    eui64: Eui64::try_from_hex(&p[0])?,
+                    nwk: Nwk::try_from_hex(&p[1])?,
+                    addr: ([127, 0, 0, 1], p[2].parse::<u16>()?).into(),
+                    state: p[3].clone().into(),
+                });
+            }
+            let mut host = Coordinator::start(Path::new(dir), port.parse()?, registry).await?;
+            let stack = host.driver.stack().ok_or("network is down")?;
+            let count = stack
+                .radio
+                .managed_ap_ids()
+                .ok_or("missing AP registry")?
+                .len();
+            {
+                let core = stack.state.core.lock();
+                println!(
+                    "Ready 127.0.0.1:{port} ap_count={count} pan={:04x} channel={} nwk_tx={} aps_tx={}",
+                    core.nib.pan_id.0,
+                    core.nib.channel,
+                    core.nib.nwk_security.outgoing_frame_counter(),
+                    core.aib.aps_security.outgoing_frame_counter()
+                );
+            }
+            tokio::select! {
+                _ = interrupt.recv() => (),
+                _ = terminate.recv() => (),
+                _ = &mut host.task => return Err("driver stopped".into()),
+            }
+            host.stop().await?;
+        }
+        _ => return Err(
+            "usage: fabric-coordinator init DIR CHANNEL | run DIR PORT [EUI64 NWK PORT STATE]..."
+                .into(),
+        ),
+    }
+    Ok(())
+}

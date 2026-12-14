@@ -5,7 +5,10 @@ adapter and shared tests together. A single revision captures compatible
 versions and their [verification records](../evidence/monorepo.md).
 Track [upstream changes and licenses](../licenses.md) explicitly.
 
-**Proposed dependency boundary.** Pin the public Zigbee stack by commit.
+**Coordinator experiment.** The [nested workspace](../../coordinator/)
+pins public Ziggurat by commit and has its own lockfile. Both host
+builds share the Fabric transport source. The root workspace keeps
+the pilot stack during migration.
 Fabric owns Ethernet transport, peer enrollment, host storage, hardware
 adapters and client integration. Test upgrades in the [isolated trial](../evidence/upstream.md)
 before changing the shipped stack. Retain the current implementation until
