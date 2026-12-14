@@ -8,11 +8,12 @@ with two Ethernet APs. Keep production and lab identities separate.
 
 | When | Work and acceptance criteria |
 | --- | --- |
-| Now | [Counter lifetime](evidence/recovery.md#bounded-coordinator-restarts) and [automatic network key rotation](evidence/rotation.md). Reduce wasted reservations on restart. Plan APS exhaustion independently. Prove restart safety and recovery from missed updates before scheduling changes. |
+| Now | [Coordinator](evidence/recovery.md#bounded-coordinator-restarts) and [AP counter lifetime](evidence/recovery.md#ap-restart-limits). Monitor each sender, limit restart loops and preserve a recovery channel. Plan APS exhaustion separately from [NWK rotation](evidence/rotation.md). Prove recovery from missed updates before scheduling changes. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
+| In parallel | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Validate one bidirectional interface with an unmodified client. Test attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
 | With approval | Prove isolated delivery and [power recovery](#next-test) one component at a time. |
 | Next | Separate [board preparation](../firmware/README.md) from secure AP discovery and enrollment. Test duplicate identities, expired setup codes, interrupted setup and replacement while other APs carry traffic. |
-| After packaging | Test [Home Assistant with an existing broker](../integrations/zigbee2mqtt/README.md#home-assistant-deployment-options). Check stable entity IDs, commands, physical reports, availability and restart. |
+| After client compatibility | Verify [Home Assistant options](../integrations/zigbee2mqtt/README.md#home-assistant-deployment-options). Keep packaging optional. Check stable entity IDs, commands, physical reports, availability and restart. |
 | Maintenance | Allow brief downtime. Update one component at a time, check state compatibility, preserve PAN and counters and verify delivery without pairing again. Defer unattended, seamless updates. |
 | After the first public build | [Benchmark](evidence/load.md#guest-resource-limits) the coordinator alone on native amd64 at 0.5, 1 and 2 CPU, with a separate traffic generator. |
 | After the flows pass | Migrate one noncritical room first. Verify automations, coverage and recovery before moving further. Keep an explicit way back for each device. |
@@ -53,8 +54,8 @@ Keep failed traces and report the exact revision and workload.
 
 ## Software acceptance checks
 
-- Start Linux without a radio. Verify one PAN and coordinator identity
-  through Zigbee2MQTT before and after restart. Reject stale counters.
+- Start Linux without a radio, client or broker. Verify one PAN and
+  coordinator identity across client and host restarts. Reject stale counters.
 - Add, replace and revoke APs during traffic. Check each replay window,
   reject wrong-peer acknowledgements and verify unaffected devices.
 - Verify cross-zone unicast, broadcast deduplication and loop prevention.

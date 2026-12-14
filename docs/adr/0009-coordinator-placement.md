@@ -8,14 +8,15 @@ on 2026-12-14. The guest now talks directly to the SLZB and
 ## Path 1 — Linux coordinator (active)
 
 An always-on Linux host runs the coordinator and Trust Center without a
-local radio. Each SLZB-06Mg24U runs the same router firmware. The first
-AP provides radio coverage. More APs extend it over Ethernet.
+local radio. The first AP provides radio coverage. More APs extend it over
+Ethernet. The host starts and maintains the PAN independently of any
+automation client, MQTT broker or Home Assistant installation.
 
 1. [Build the service](../../tools/README.md#build-the-coordinator) and
    [initialize a fresh test network](../operations.md) on durable storage.
 2. Authorize each AP separately and verify its identity and reachability.
-3. Attach one [Zigbee2MQTT client](0007-managed-zigbee2mqtt.md). Open a
-   short join window and pair devices near an eligible AP.
+3. Attach one [application client](0007-managed-zigbee2mqtt.md). The pilot
+   uses Zigbee2MQTT. Open a short join window and pair devices near an AP.
 
 Linux keeps the network identity independent of any AP. Losing one AP
 can disconnect its children until another parent is available. Losing
@@ -38,8 +39,12 @@ does not establish embedded coordinator capability.
 
 ## Rules for both paths
 
+- Support Ethernet APs by capability. Each board needs a supported runtime,
+  compatible radio firmware, durable storage and the authenticated Fabric
+  transport. Keep installation and recovery board-specific. Discovery and
+  enrollment share one protocol across vendors. Wi-Fi is out of scope.
 - One PAN has one coordinator at address zero and one Trust Center.
-  No AP promotes itself on failure. Zigbee2MQTT owns device interviews.
+  No AP promotes itself on failure. The client owns device interviews.
   The coordinator owns network keys, admission policy and durable state.
 - The radio handles time-critical MAC acknowledgements locally. The AP
   handles association, child queues and polls from sleeping devices.

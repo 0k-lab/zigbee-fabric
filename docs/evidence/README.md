@@ -13,6 +13,7 @@
 | Can a sleepy device switch APs? | [Secured rejoin simulation](scale.md) |
 | What happens during retries or a coordinator restart? | [Delivery and Ethernet faults](delivery.md) · [Interrupted writes](recovery.md) |
 | Can the Trust Center rotate the network key? | [Counter checks and key update tests](rotation.md) |
+| Can stock Zigbee2MQTT or ZHA attach? | [Client compatibility](clients.md) |
 | How many synthetic reports reached the adapter? | [Concurrent load](load.md) |
 | Can the shared source build and run without pilot files? | [Repository checks](monorepo.md) |
 | What still needs physical verification? | [Acceptance plan](../hardware.md#next-hardware-test) |

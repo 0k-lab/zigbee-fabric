@@ -14,24 +14,22 @@ a loopback coordinator and a temporary MQTT broker. See the
 
 ## Home Assistant deployment options
 
-Use the existing Mosquitto broker when Home Assistant already has one.
-The [MQTT integration](https://github.com/home-assistant/core/blob/2026.12.0/homeassistant/components/mqtt/manifest.json)
-declares `single_config_entry` in Core 2026.12.0. Two proposed layouts
-share the same broker and keep the coordinator socket on loopback.
+The [target](../../docs/adr/0007-managed-zigbee2mqtt.md) is a standalone
+coordinator with a protected endpoint. Keep the user's stock Zigbee2MQTT
+app and broker in Home Assistant OS, or run them independently elsewhere.
+An optional HA app could run just the coordinator. A ZHA client would
+connect directly without MQTT. [Neither stock client](../../docs/evidence/clients.md)
+can attach to the managed pilot today.
 
-- **External Linux host.** Run Fabric and its patched Zigbee2MQTT together.
-  Connect that client to the HA broker using its reachable LAN address,
-  TLS and dedicated credentials. The [current guest installer](../systemd/README.md)
-  configures a local broker only. External broker setup is pending.
-- **Home Assistant OS.** Package the coordinator and patched Zigbee2MQTT
-  together as one app with persistent state and access to the Mosquitto
-  app. Verify UDP reachability from the APs and recovery after a restore.
-  The stock Zigbee2MQTT app lacks the [managed adapter](stage.cjs).
+For Zigbee2MQTT, use the existing Mosquitto broker when HA already has one.
+The [MQTT integration](https://github.com/home-assistant/core/blob/2026.12.0/homeassistant/components/mqtt/manifest.json)
+declares `single_config_entry` in Core 2026.12.0. The [lab installer](../systemd/README.md)
+still bundles the patched client and a local broker for testing.
 
 An existing Zigbee2MQTT instance may keep its own coordinator and PAN.
 Give Fabric a distinct [MQTT base topic](https://www.zigbee2mqtt.io/guide/configuration/mqtt.html)
 and match HA's [discovery prefix and status topic](https://www.zigbee2mqtt.io/guide/configuration/homeassistant.html).
-Keep one client per coordinator. These layouts are untested proposals.
+Keep one client per coordinator.
 Source and configuration review on 2026-12-14 at `dff4dad`.
 
 ## Managed AP inventory
