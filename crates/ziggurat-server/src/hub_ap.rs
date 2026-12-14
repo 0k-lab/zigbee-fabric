@@ -1,8 +1,11 @@
-//! Loopback-only preparation for a second AP after a coordinator handover.
+//! Offline preparation for a second AP after a coordinator handover.
 //! No serial access or firmware control. The hardware EUI stays with the
 //! migrated Trust Center. Slot 2 needs a distinct logical MAC identity.
 use super::{Args, Error, Eui64, Nwk, proto, write_new};
+use ring::digest::{SHA256, digest};
+use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 use ziggurat_phy_spinel::ApIdentity;
@@ -19,11 +22,22 @@ pub(super) fn check_addresses(
         state.network_key_tx_counter,
         state.aps_frame_counter
     );
-    if fs::read_to_string(dir.join("coordinator.floor"))? != floor
-        || state.tclk_seed.0 != [0; 16]
-        || state.tx_power != -10
+    if args.hub_radio_eui.is_some()
+        && (fs::read_to_string(dir.join("coordinator.floor"))? != floor
+            || state.tclk_seed.0 != [0; 16]
+            || state.tx_power != -10)
     {
-        return Err("unexpected Slot 2 rehearsal network or counter floor".into());
+        return Err("unexpected Slot 2 network or counter floor".into());
+    }
+    if args.probed_ap_eui.is_some()
+        && (saved.aps_seq.is_none()
+            || state.network_key_tx_counter == 0
+            || state.aps_frame_counter == 0
+            || state.network_key.0 == [0; 16]
+            || !(1..=0xfff0).contains(&state.pan_id.0)
+            || [[0; 8], [255; 8]].contains(&state.extended_pan_id.0))
+    {
+        return Err("expected an active v2 coordinator checkpoint".into());
     }
     let (ieee, nwk) = (args.router_eui, args.router_nwk);
     if saved
@@ -41,14 +55,29 @@ pub(super) fn check_addresses(
         || saved.keys.iter().any(|e| e.partner_ieee == ieee)
         || saved.replay.iter().any(|e| e.sender == ieee)
     {
-        return Err("Slot 2 identity or address appears in saved PAN state".into());
+        return Err("AP identity or address appears in saved PAN state".into());
     }
     // The snapshot need not yet contain every issued AP. Include offline
     // and revoked addresses in this conservative first-boot check.
+    let mut issued = HashSet::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if !entry.file_name().as_encoded_bytes().starts_with(b"issued-") {
             continue;
+        }
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("issued-"))
+            .ok_or("invalid AP issuance name")?;
+        let prior = Eui64::try_from_hex(id)?;
+        if prior == ieee
+            || prior == args.coordinator_eui
+            || [[0; 8], [255; 8]].contains(&prior.0)
+            || id != super::hex(&prior.to_be_bytes())
+            || !issued.insert(prior)
+        {
+            return Err("invalid or previously issued AP EUI".into());
         }
         let meta = fs::symlink_metadata(entry.path())?;
         if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() != 22 {
@@ -66,12 +95,35 @@ pub(super) fn check_addresses(
             return Err("invalid AP record or already issued address".into());
         }
     }
+    if args.probed_ap_eui.is_some() {
+        // A stale or malformed registry cannot establish which APs were
+        // already enrolled before this handover. Never modify it here.
+        let text = fs::read_to_string(dir.join("aps.txt"))?;
+        let mut lines = text.lines();
+        if lines.next() != Some("v1") || !text.ends_with('\n') || lines.clone().next().is_none() {
+            return Err("expected an existing AP after handover".into());
+        }
+        for line in lines {
+            let (id, addr) = line.split_once(' ').ok_or("invalid AP inventory")?;
+            let prior = Eui64::try_from_hex(id)?;
+            let addr: SocketAddrV4 = addr.parse()?;
+            if id != super::hex(&prior.to_be_bytes())
+                || !issued.remove(&prior)
+                || !addr.ip().is_private()
+                || *addr.ip() == args.coordinator_ip
+                || addr.port() == 0
+            {
+                return Err("unexpected prior AP in inventory".into());
+            }
+        }
+    }
     Ok(())
 }
 
-pub(super) fn write_fixture(
+pub(super) fn write_kit(
     output: &Path,
     radio: Eui64,
+    ip: Ipv4Addr,
     config: proto::ConfigurePayload,
     linux: &[u8; 64],
     peer: &[u8; 43],
@@ -79,9 +131,7 @@ pub(super) fn write_fixture(
     let pins = ApIdentity::new(radio, config.state.ieee_address)?;
     let nwk = config.state.nwk_address;
     write_records(output, radio, config, linux, peer)?;
-    // Never replace the ordinary satellite's factory-EUI check with this
-    // exception. These files only feed the loopback handover rehearsal.
-    read_hub_snapshot(&output.join("hub"), pins, nwk)?;
+    read_hub_snapshot(&output.join("hub"), pins, nwk, ip)?;
     Ok(())
 }
 
@@ -113,6 +163,7 @@ fn write_records(
     write_new(&hub, "router.state", &router)?;
     write_new(&hub, "radio.bin", &radio.to_be_bytes())?;
     write_new(&hub, "peer.bin", peer)?;
+    write_new(&hub, "router.seal", digest(&SHA256, &encoded).as_ref())?;
     File::open(hub)?.sync_all()?;
     Ok(())
 }
@@ -121,6 +172,7 @@ fn read_hub_snapshot(
     hub: &Path,
     pins: ApIdentity,
     nwk: Nwk,
+    ip: Ipv4Addr,
 ) -> Result<proto::RouterSnapshot, Error> {
     let radio = Eui64::from_be_bytes(
         fs::read(hub.join("radio.bin"))?
@@ -139,12 +191,13 @@ fn read_hub_snapshot(
         nwk_address: Nwk(0),
         ..state.clone()
     };
-    if !saved.supported()
+    if fs::read(hub.join("router.seal"))? != digest(&SHA256, &bytes).as_ref()
+        || !saved.supported()
         || proto::encode_router_snapshot(&saved).as_deref() != Some(bytes.as_slice())
         || saved.config.role != proto::NodeRole::Router
         || state.nwk_address != nwk
         || !(1..=0xfff7).contains(&nwk.0)
-        || peer != super::peer_record(&coordinator, std::net::Ipv4Addr::LOCALHOST)
+        || peer != super::peer_record(&coordinator, ip)
     {
         return Err("Slot 2 snapshot or coordinator identity mismatch".into());
     }
@@ -167,16 +220,124 @@ mod tests {
     use ziggurat_sim::SimMedium;
     use ziggurat_zigbee::zcl::application::Application;
 
-    #[tokio::test]
-    async fn second_ap_after_handover() {
+    #[test]
+    fn private_hub_kit_requires_pins_and_spent_checkpoint_and_cannot_be_reissued() {
+        let dir = std::env::temp_dir().join(format!("hub-lan-{}", std::process::id()));
+        assert!(!dir.exists());
+        let coord = Eui64::from_hex("0011223344556677");
+        let ip = Ipv4Addr::new(10, 0, 0, 9);
+        let first = Eui64([4; 8]);
+        let ap = Eui64::from_hex("0200000000000002");
+        let args = |router: Eui64, addr: u16, hub: bool| Args {
+            fabric: Some(dir.clone()),
+            output: dir.join(hex(&router.to_be_bytes())),
+            hub_radio_eui: hub.then_some(coord),
+            probed_ap_eui: hub.then_some(router),
+            coordinator_eui: coord,
+            router_eui: router,
+            coordinator_ip: ip,
+            router_nwk: Nwk(addr),
+            channel: 25,
+        };
+        let hub = || args(ap, 0x3142, true);
+        let marker = dir.join("hub-radio-0011223344556677");
+        assert!(provision(hub()).is_err());
+        provision(args(first, 0x3141, false)).unwrap();
+        let registry = dir.join("aps.txt");
+        let original = b"v1\n0404040404040404 10.0.0.8:19790\n";
+        fs::write(&registry, original).unwrap();
+        assert!(provision(hub()).is_err());
+        let network = dir.join("coordinator.snapshot");
+        let mut saved: proto::RouterSnapshot = proto::parse(&fs::read(&network).unwrap()).unwrap();
+        saved.version = 2;
+        saved.aps_seq = Some(42);
+        saved.config.state.network_key_tx_counter = 50_000_000;
+        saved.config.state.aps_frame_counter = 40_000_000;
+        let checkpoint = proto::encode_router_snapshot(&saved).unwrap();
+        fs::write(&network, &checkpoint).unwrap();
+        assert!(provision(hub()).is_err());
+        fs::write(
+            dir.join("coordinator.floor"),
+            "0011223344556677 50000000 40000000\n",
+        )
+        .unwrap();
+        let mut bad = hub();
+        bad.probed_ap_eui = None;
+        assert!(provision(bad).is_err());
+        let mut bad = hub();
+        bad.probed_ap_eui = Some(first);
+        assert!(provision(bad).is_err());
+        let mut bad = hub();
+        bad.hub_radio_eui = Some(first);
+        assert!(provision(bad).is_err());
+        assert!(provision(args(ap, 0x3141, false)).is_err());
+        assert!(provision(args(ap, 0x3141, true)).is_err());
+        for bad in [
+            "v1\n",
+            "v1\n0404040404040404 127.0.0.1:19790\n",
+            "v1\n0200000000000002 10.0.0.8:19790\n",
+        ] {
+            fs::write(&registry, bad).unwrap();
+            assert!(provision(hub()).is_err());
+        }
+        fs::write(&registry, original).unwrap();
+        let lock = File::open(&dir).unwrap();
+        lock.try_lock().unwrap();
+        assert!(provision(hub()).is_err());
+        drop(lock);
+        assert!(!marker.exists() && !hub().output.exists());
+        provision(hub()).unwrap();
+        let output = hub().output;
+        let local = output.join("hub");
+        assert_eq!(fs::read(&marker).unwrap(), b"0200000000000002");
+        assert_eq!(fs::read_dir(&local).unwrap().count(), 5);
+        let pins = ApIdentity::new(coord, ap).unwrap();
+        let loaded = read_hub_snapshot(&local, pins, Nwk(0x3142), ip).unwrap();
+        assert!(read_hub_snapshot(&local, pins, Nwk(0x3142), Ipv4Addr::LOCALHOST).is_err());
+        assert!(loaded.config.state.network_key == saved.config.state.network_key);
+        assert_eq!(loaded.config.state.network_key_tx_counter, 0);
+        assert_eq!(loaded.config.state.aps_frame_counter, 0);
+        let mut linux = fs::read(output.join("linux.state")).unwrap();
+        assert_eq!(linux[32] & 0x80, 0);
+        linux[32] |= 0x80;
+        assert!(fs::read(local.join("router.state")).unwrap() == linux);
+        assert!(!output.join("configure.bin").exists());
+        assert!(fs::read(network).unwrap() == checkpoint);
+        assert_eq!(fs::read(&registry).unwrap(), original);
+
+        fs::remove_dir_all(&output).unwrap();
+        assert!(provision(hub()).is_err());
+        assert!(provision(args(Eui64::from_hex("0200000000000003"), 0x3143, true)).is_err());
+        assert!(provision(args(ap, 0x3143, false)).is_err());
+        let mut legacy = args(ap, 0x3143, false);
+        legacy.fabric = None;
+        assert!(provision(legacy).is_err());
+        assert!(!output.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn second_ap_after_handover() {
         let dir = std::env::temp_dir().join(format!("hub-ap-{}", std::process::id()));
         assert!(!dir.exists());
+        // Drop the runtime and join outstanding blocking checkpoint writes
+        // before removing their directories.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_handover(&dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn run_handover(dir: &Path) {
         let coord = Eui64::from_hex("0011223344556677");
         let ap = Eui64::from_hex("0200000000000002");
         let args = |radio, router: Eui64, nwk| Args {
-            fabric: Some(dir.clone()),
+            fabric: Some(dir.to_path_buf()),
             output: dir.join(hex(&router.to_be_bytes())),
             hub_radio_eui: radio,
+            probed_ap_eui: None,
             coordinator_eui: coord,
             router_eui: router,
             coordinator_ip: Ipv4Addr::LOCALHOST,
@@ -200,13 +361,13 @@ mod tests {
         assert!(provision(args(Some(coord), ap, 0x3141)).is_err());
         let mut saved: proto::RouterSnapshot = proto::parse(&original).unwrap();
         saved.config.state.aps_frame_counter = 1;
-        assert!(check_addresses(&hub(), &dir, &saved).is_err());
+        assert!(check_addresses(&hub(), dir, &saved).is_err());
         saved.config.state.aps_frame_counter = 0;
         saved.addresses.push(proto::AddressEntry {
             ieee: Eui64([5; 8]),
             nwk: Nwk(0x3142),
         });
-        assert!(check_addresses(&hub(), &dir, &saved).is_err());
+        assert!(check_addresses(&hub(), dir, &saved).is_err());
         provision(hub()).unwrap();
         assert!(provision(hub()).is_err());
         assert!(fs::read(&network).unwrap() == original);
@@ -239,14 +400,23 @@ mod tests {
         )
         .unwrap();
         let pins = ApIdentity::new(coord, ap).unwrap();
-        let read = || read_hub_snapshot(&local, pins, Nwk(0x3142));
-        assert!(read_hub_snapshot(&local, pins, Nwk(0x3141)).is_err());
-        assert!(read_hub_snapshot(&first_dir.join("hub"), pins, Nwk(0x3141)).is_err());
+        let read = || read_hub_snapshot(&local, pins, Nwk(0x3142), Ipv4Addr::LOCALHOST);
+        assert!(read_hub_snapshot(&local, pins, Nwk(0x3141), Ipv4Addr::LOCALHOST).is_err());
+        assert!(
+            read_hub_snapshot(
+                &first_dir.join("hub"),
+                pins,
+                Nwk(0x3141),
+                Ipv4Addr::LOCALHOST
+            )
+            .is_err()
+        );
         for (name, offset) in [
             ("radio.bin", 0),
             ("peer.bin", 0),
             ("peer.bin", 31),
             ("router.snapshot", 0),
+            ("router.seal", 0),
         ] {
             let path = local.join(name);
             let mut data = fs::read(&path).unwrap();
@@ -400,6 +570,5 @@ mod tests {
         for node in nodes {
             node.shutdown().await;
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }

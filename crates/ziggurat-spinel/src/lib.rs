@@ -810,8 +810,23 @@ impl SpinelProtocol {
         } else if let Some(transaction @ (Transaction::Queued | Transaction::AwaitingResponse)) =
             self.transactions.get_mut(usize::from(tid))
         {
-            // This client only submits property GET and SET on interface zero.
-            if header.network_link_id != 0 || command_id != SpinelCommandId::PropValueIs {
+            // INSERT and REMOVE echo exactly the requested property and item.
+            // Both may instead report LAST_STATUS, e.g. an absent item.
+            use SpinelCommandId::*;
+            let request = &self.requests[usize::from(tid)];
+            let expected = match request.get(1).copied() {
+                Some(v) if v == PropValueInsert as u8 => Some(PropValueInserted),
+                Some(v) if v == PropValueRemove as u8 => Some(PropValueRemoved),
+                _ => None,
+            };
+            let matches_request = match expected {
+                Some(reply) => {
+                    (command_id == reply && payload == &request[2..])
+                        || (command_id == PropValueIs && payload.first() == Some(&0))
+                }
+                None => command_id == PropValueIs,
+            };
+            if header.network_link_id != 0 || !matches_request {
                 return None;
             }
             // `Queued` too: the response can be read before the write is reported

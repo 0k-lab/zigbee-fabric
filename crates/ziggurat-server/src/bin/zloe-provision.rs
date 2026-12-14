@@ -26,9 +26,12 @@ struct Args {
     /// This writes no live AP registry entries. Preserve issued-* permanently.
     #[arg(long)]
     fabric: Option<PathBuf>,
-    /// Simulate Slot 2 after handover. Requires an existing loopback fabric.
+    /// Slot 2 factory EUI. Must match the migrated coordinator identity.
     #[arg(long, requires = "fabric", value_parser = Eui64::try_from_hex)]
     hub_radio_eui: Option<Eui64>,
+    /// For a private LAN, repeat the logical EUI verified by the radio probe.
+    #[arg(long, requires = "hub_radio_eui", value_parser = Eui64::try_from_hex)]
+    probed_ap_eui: Option<Eui64>,
     /// New private directory. With --fabric use FABRIC/<lowercase router EUI>.
     #[arg(long)]
     output: PathBuf,
@@ -99,13 +102,18 @@ fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Erro
     {
         return Err("coordinator identity, IP or network mismatch".into());
     }
-    if args.hub_radio_eui.is_some() {
-        hub_ap::check_addresses(args, dir, &snapshot)?;
-    }
+    hub_ap::check_addresses(args, dir, &snapshot)?;
     Ok(snapshot.config.state)
 }
 
 fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::NetworkState, Error> {
+    // A deleted AP directory remains reserved. Neither standalone mixed
+    // provisioning nor a nested fabric may recreate it as a fresh PAN.
+    if let Some(parent) = dir.parent()
+        && parent.join("aps.txt").try_exists()?
+    {
+        return Err("cannot create a network inside an existing fabric".into());
+    }
     let mut network = [0u8; 26];
     rng.read_exact(&mut network)?;
     let pan = u16::from_le_bytes([network[0], network[1]]) % 0xfff0 + 1;
@@ -165,12 +173,17 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
 
 fn provision(args: Args) -> Result<(), Error> {
     let local_test = args.fabric.is_some() && args.coordinator_ip == Ipv4Addr::LOCALHOST;
-    if let Some(radio) = args.hub_radio_eui
-        && (!local_test
+    if let Some(radio) = args.hub_radio_eui {
+        ziggurat_phy_spinel::ApIdentity::new(radio, args.router_eui)?;
+        if args.fabric.is_none()
             || radio != args.coordinator_eui
-            || args.router_eui.to_be_bytes()[0] & 3 != 2)
-    {
-        return Err("Slot 2 rehearsal needs loopback, the original coordinator EUI and a locally administered unicast AP EUI".into());
+            || args.probed_ap_eui != (!local_test).then_some(args.router_eui)
+            || matches!(args.coordinator_ip.octets()[3], 0 | 255)
+        {
+            return Err("Slot 2 needs the original coordinator EUI and a matching probed AP EUI on a private LAN".into());
+        }
+    } else if args.probed_ap_eui.is_some() {
+        return Err("a probed AP EUI requires a Slot 2 factory EUI".into());
     }
     if args.coordinator_eui == args.router_eui
         || [args.coordinator_eui, args.router_eui]
@@ -195,18 +208,28 @@ fn provision(args: Args) -> Result<(), Error> {
         if args.output != dir.join(&eui) || args.output.try_exists()? {
             return Err("need a new --output FABRIC/<lowercase router EUI>".into());
         }
-        let state = if dir.try_exists()? {
-            existing_network(&args, dir)?
-        } else if args.hub_radio_eui.is_some() {
-            return Err("Slot 2 rehearsal requires an existing fabric".into());
-        } else {
-            create_network(&args, dir, &mut rng)?
-        };
+        if !dir.try_exists()? {
+            if args.hub_radio_eui.is_some() {
+                return Err("Slot 2 requires an existing fabric".into());
+            }
+            create_network(&args, dir, &mut rng)?;
+        }
+        // Serialize the address check and reservation across provisioners.
+        // The running coordinator owns a separate lock on coordinator.conf.
+        let guard = File::open(dir)?;
+        guard.try_lock()?;
+        let state = existing_network(&args, dir)?;
+        if args.probed_ap_eui.is_some() {
+            // Reserve this physical radio once even if the operator later
+            // supplies another logical EUI. Never recreate a lost AP kit.
+            let factory = hex(&args.coordinator_eui.to_be_bytes());
+            write_new(dir, &format!("hub-radio-{factory}"), eui.as_bytes())?;
+        }
         // This EUI starts at counter zero exactly once under this PAN key.
         // Permanently reserve it before publishing any first-boot material.
         let issued = format!("{:04x} {}\n", args.router_nwk.0, hex(&linux[32..40]));
         write_new(dir, &format!("issued-{eui}"), issued.as_bytes())?;
-        File::open(dir)?.sync_all()?;
+        guard.sync_all()?;
         DirBuilder::new().mode(0o700).create(&args.output)?;
         state
     } else {
@@ -227,7 +250,14 @@ fn provision(args: Args) -> Result<(), Error> {
     };
     write_new(&args.output, "linux.state", &linux)?;
     if let Some(radio) = args.hub_radio_eui {
-        hub_ap::write_fixture(&args.output, radio, router, &linux, &peer)?;
+        hub_ap::write_kit(
+            &args.output,
+            radio,
+            args.coordinator_ip,
+            router,
+            &linux,
+            &peer,
+        )?;
     } else {
         write_esp(&args.output, &router, &linux, &peer)?;
     }
@@ -281,6 +311,7 @@ mod tests {
         let args = |eui: &str, nwk: u16| Args {
             fabric: Some(dir.clone()),
             hub_radio_eui: None,
+            probed_ap_eui: None,
             output: dir.join(eui),
             coordinator_eui: Eui64::from_hex("0011223344556677"),
             router_eui: Eui64::from_hex(eui),
@@ -345,6 +376,7 @@ mod tests {
         let args = || Args {
             fabric: None,
             hub_radio_eui: None,
+            probed_ap_eui: None,
             output: dir.clone(),
             coordinator_eui: Eui64::from_hex("0011223344556677"),
             router_eui: Eui64::from_hex("0011223344556688"),

@@ -1584,6 +1584,22 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
         core.aib.aps_counter
     }
 
+    /// Arm before starting a managed stack, then refresh after each durable
+    /// checkpoint. A stale pair leaves both previous limits in effect.
+    /// Exhaustion is fatal before encryption, like counter overflow.
+    #[cfg(feature = "tokio")]
+    #[must_use]
+    pub fn commit_frame_counter_lease(&self, nwk: u32, aps: u32) -> bool {
+        let mut guard = self.core();
+        let core = &mut *guard;
+        ziggurat_zigbee::commit_frame_counter_lease(
+            &mut core.nib.nwk_security,
+            &mut core.aib.aps_security,
+            nwk,
+            aps,
+        )
+    }
+
     pub fn next_nwk_frame_counter(&self) -> u32 {
         let advance = self.core().nib.nwk_security.next_outgoing_frame_counter();
 

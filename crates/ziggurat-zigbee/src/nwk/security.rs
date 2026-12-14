@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use crate::flat_map::FlatMap;
 
 use ziggurat_ieee_802154::types::{Eui64, Key};
@@ -33,6 +34,8 @@ pub struct CounterAdvance {
 #[derive(Debug)]
 pub struct NwkSecurity {
     primary: NwkSecurityDescriptor,
+    #[cfg(feature = "counter-leases")]
+    pub(crate) reserved_through: Option<u32>,
     /// Key rotation is not yet implemented; the alternate material is a placeholder
     #[allow(dead_code)]
     alternate: NwkSecurityDescriptor,
@@ -53,6 +56,8 @@ impl NwkSecurity {
         persist_interval: u32,
     ) -> Self {
         Self {
+            #[cfg(feature = "counter-leases")]
+            reserved_through: None,
             primary: NwkSecurityDescriptor {
                 key_seq_number,
                 outgoing_frame_counter,
@@ -93,6 +98,13 @@ impl NwkSecurity {
     /// that would reuse a CCM* nonce. The spec's remedy near the end of the counter
     /// space is key rotation, which is not yet implemented.
     pub const fn next_outgoing_frame_counter(&mut self) -> CounterAdvance {
+        #[cfg(feature = "counter-leases")]
+        if let Some(limit) = self.reserved_through {
+            assert!(
+                self.primary.outgoing_frame_counter < limit,
+                "NWK counter lease exhausted"
+            );
+        }
         self.primary.outgoing_frame_counter =
             self.primary.outgoing_frame_counter.checked_add(1).unwrap();
 

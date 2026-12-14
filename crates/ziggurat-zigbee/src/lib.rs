@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 #![no_std]
 
 extern crate alloc;
@@ -17,6 +18,29 @@ pub mod zcl;
 pub mod zdp;
 
 pub use time::Instant;
+
+/// Publish both inclusive ceilings only after their checkpoint is durable.
+/// The first commit opts into enforcement. Subsequent commits cannot lower
+/// either ceiling or disable enforcement for this network.
+#[cfg(feature = "counter-leases")]
+#[must_use]
+pub fn commit_frame_counter_lease(
+    nwk: &mut nwk::security::NwkSecurity,
+    aps: &mut aps::security::ApsSecurity,
+    nwk_limit: u32,
+    aps_limit: u32,
+) -> bool {
+    if nwk_limit < nwk.outgoing_frame_counter()
+        || aps_limit < aps.outgoing_frame_counter()
+        || nwk.reserved_through.is_some_and(|old| nwk_limit < old)
+        || aps.reserved_through.is_some_and(|old| aps_limit < old)
+    {
+        return false;
+    }
+    nwk.reserved_through = Some(nwk_limit);
+    aps.reserved_through = Some(aps_limit);
+    true
+}
 
 /// Failure to parse an NWK or APS frame (or one of its fields) off the wire.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

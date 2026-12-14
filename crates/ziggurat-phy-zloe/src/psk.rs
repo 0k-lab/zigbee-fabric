@@ -16,7 +16,7 @@ const TAG: usize = 16;
 const MAX: usize = 512;
 const LEASE: u64 = 4096;
 
-/// A provisioned router, never learned from the network. The 64-byte ZLS2
+/// A provisioned peer, never learned from the network. The 64-byte ZLS2
 /// state file for each AP lives in its own private, exclusively locked directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Zls2Peer {
@@ -74,9 +74,30 @@ pub(super) struct Registry {
 }
 
 impl Registry {
+    /// The router has exactly one immutable peer, at address zero.
+    pub(super) fn pin_coordinator(
+        &mut self,
+        peer: Zls2Peer,
+        shared: &Mutex<Shared>,
+    ) -> io::Result<()> {
+        if peer.nwk != Nwk(0) || !self.entries.is_empty() {
+            return Err(io::Error::other("expected one coordinator at zero"));
+        }
+        self.install(vec![peer], shared)
+    }
+
     /// Caller holds the registry write lock. Validate and acquire *all* new
     /// states before publishing any change to routing, dedup or live sessions.
     pub fn replace(&mut self, peers: Vec<Zls2Peer>, shared: &Mutex<Shared>) -> io::Result<()> {
+        if peers.iter().any(|peer| !(1..0xfff8).contains(&peer.nwk.0))
+            || self.entries.values().any(|e| e.peer.nwk == Nwk(0))
+        {
+            return Err(io::Error::other("cannot replace a coordinator"));
+        }
+        self.install(peers, shared)
+    }
+
+    fn install(&mut self, peers: Vec<Zls2Peer>, shared: &Mutex<Shared>) -> io::Result<()> {
         let mut staged = HashMap::new();
         let mut euis = HashSet::new();
         let mut nwks = HashSet::new();
@@ -96,7 +117,6 @@ impl Registry {
                 && !a.ip().is_unspecified() && !a.ip().is_multicast() && !a.ip().is_broadcast())
                 || peer.eui64.0 == [0; 8]
                 || peer.eui64.0 == [255; 8]
-                || !(1..0xfff8).contains(&peer.nwk.0)
                 || !euis.insert(peer.eui64)
                 || !nwks.insert(peer.nwk)
                 || staged.contains_key(&peer.addr)
@@ -168,6 +188,7 @@ pub(super) struct Session {
     state: [u8; 64],
     sent: u64,
     binding: Option<Eui64>,
+    pinned_sender: Option<u64>,
     failed: bool,
 }
 
@@ -250,6 +271,7 @@ impl Session {
             state,
             sent: number(&state[40..48]),
             binding: None,
+            pinned_sender: None,
             failed: false,
         })
     }
@@ -272,6 +294,17 @@ impl Session {
 
     fn load_managed(peer: &Zls2Peer) -> io::Result<Self> {
         let mut s = Self::load_locked(&peer.state, peer.addr)?;
+        if peer.nwk == Nwk(0) {
+            // The Linux AP kit issues two sender domains under one key.
+            // Pin the coordinator even before the first replay checkpoint.
+            let local = number(&s.state[32..40]);
+            let coordinator = local ^ (1 << 63);
+            let remote = number(&s.state[48..56]);
+            if local >> 63 != 1 || coordinator == 0 || (remote != 0 && remote != coordinator) {
+                return Err(invalid());
+            }
+            s.pinned_sender = Some(coordinator);
+        }
         s.binding = Some(peer.eui64);
         let floor = s.floor_path();
         let tag = floor_tag(&s.state, peer.eui64);
@@ -303,6 +336,9 @@ impl Session {
         let sent = number(&next[40..48]);
         let reserve = self.sent.checked_add(LEASE) == Some(sent) && self.state[48..] == next[48..];
         let receive = self.sent == sent
+            && self
+                .pinned_sender
+                .is_none_or(|sender| number(&next[48..56]) == sender)
             && (self.state[48..56] == [0; 8] || self.state[48..56] == next[48..56])
             && number(&self.state[56..]) < number(&next[56..]);
         if self.state[..40] != next[..40] || !(reserve || receive) {
@@ -423,6 +459,7 @@ impl Session {
         let remote = number(&self.state[48..56]);
         let counter = number(&wire[13..21]);
         if sender == 0
+            || self.pinned_sender.is_some_and(|id| sender != id)
             || sender == number(&self.state[32..40])
             || (remote != 0 && sender != remote)
             || counter <= number(&self.state[56..])
@@ -726,6 +763,207 @@ mod tests {
         assert!(rx.open(p.addr, &mut frame(&mut tx, 7)).is_some());
     }
 
+    #[test]
+    fn router_session_pins_both_senders_before_first_frame() {
+        let router = Fixture::new();
+        let coordinator = Fixture::new();
+        let mut p = peer(&router, 2);
+        p.nwk = Nwk(0);
+        assert!(Session::load_managed(&p).is_err(), "wrong sender direction");
+        let mut state = fs::read(&p.state).unwrap();
+        state[32] = 0x80;
+        fs::write(&p.state, &state).unwrap();
+        let mut ap = Session::load_managed(&p).unwrap();
+        let mut tx = coordinator.session();
+        tx.state[39] = 3;
+        let mut wrong = tx.seal(addr(), b"wrong sender").unwrap();
+        assert!(ap.open(p.addr, &mut wrong).is_none());
+        tx.state[39] = 1;
+        let good = tx.seal(addr(), b"right sender").unwrap();
+        assert_eq!(ap.open(p.addr, &mut good.clone()).unwrap(), b"right sender");
+        let first = ap.seal(p.addr, b"up").unwrap();
+        assert_eq!(number(&first[13..21]), 1);
+        drop(ap);
+        let mut resumed = Session::load_managed(&p).unwrap();
+        assert!(resumed.open(p.addr, &mut good.clone()).is_none());
+        assert_eq!(
+            number(&resumed.seal(p.addr, b"up").unwrap()[13..21]),
+            LEASE + 1
+        );
+        drop(resumed);
+        let mut swapped = p.clone();
+        swapped.eui64 = Eui64([4; 8]);
+        assert!(Session::load_managed(&swapped).is_err());
+        fs::write(&p.state, &state).unwrap();
+        assert!(
+            Session::load_managed(&p).is_err(),
+            "restored first-boot state"
+        );
+    }
+
+    #[tokio::test]
+    async fn router_preserves_local_radio_and_pins_the_only_coordinator() {
+        use crate::test_radio::{FakeRadio, FakeState, config, data_frame};
+        use crate::{Enrollment, ZloePhy};
+        use std::net::UdpSocket;
+        use std::time::Duration;
+        use ziggurat_phy::{RadioPhy, Receiver, RxFrame, TxResult};
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let ap_eui = Eui64([2; 8]);
+        let ap_nwk = Nwk(0x3142);
+        let mut pin = peer(&a, 1);
+        pin.nwk = Nwk(0);
+        let mut state = fs::read(&pin.state).unwrap();
+        state[32] = 0x80;
+        fs::write(&pin.state, state).unwrap();
+        let radio = Arc::new(FakeState::default());
+        let construct = |peer| ZloePhy::new_router(FakeRadio(radio.clone()), peer, ap_eui, ap_nwk);
+        for invalid in [
+            "127.0.0.1:19790",
+            "10.0.0.1:1234",
+            "10.0.0.255:19790",
+            "192.0.2.1:19790",
+            "[::1]:19790",
+        ] {
+            pin.addr = invalid.parse().unwrap();
+            assert!(construct(pin.clone()).await.is_err());
+        }
+        pin.addr = "10.0.0.1:19790".parse().unwrap();
+        let mut wrong = pin.clone();
+        wrong.nwk = Nwk(1);
+        assert!(construct(wrong).await.is_err());
+        wrong = pin.clone();
+        wrong.eui64 = ap_eui;
+        assert!(construct(wrong).await.is_err());
+        assert!(!pin.state.with_added_extension("floor").exists());
+
+        // Substitute loopback sockets below the public address gate.
+        let sockets = [0, 1].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let [host, router] = sockets.each_ref().map(|s| s.local_addr().unwrap());
+        drop(sockets);
+        pin.addr = host;
+        let mut child = peer(&b, 2);
+        child.nwk = ap_nwk;
+        child.addr = router;
+        let managed = |port| ZloePhy::<FakeRadio>::router_config(port);
+        let coord = ZloePhy::new_managed(
+            FakeRadio(Arc::default()),
+            managed(host.port()),
+            vec![child.clone()],
+        )
+        .await
+        .unwrap();
+        let ap = ZloePhy::build(
+            FakeRadio(radio.clone()),
+            managed(router.port()),
+            Some(Enrollment::Coordinator(pin.clone(), ap_eui, ap_nwk)),
+        )
+        .await
+        .unwrap();
+        assert!(ap.has_local_radio() && !coord.has_local_radio());
+        assert!(ap.replace_peers(vec![]).is_err());
+        assert!(ap.replace_peers(vec![child]).is_err());
+        assert!(coord.replace_peers(vec![pin]).is_err());
+        assert!(ap.managed_ap_ids().is_none());
+        for bad in [config(1, ap_nwk.0), config(2, 0), config(2, 33)] {
+            assert!(ap.reconfigure(&bad).await.is_err());
+        }
+        assert!(radio.configured.lock().is_none());
+        ap.reconfigure(&config(2, ap_nwk.0)).await.unwrap();
+        assert_eq!(
+            radio.configured.lock().as_ref().unwrap().short_address,
+            ap_nwk
+        );
+        coord.reconfigure(&config(1, 0)).await.unwrap();
+        for phy in [&ap, &coord] {
+            phy.set_extended_pan_id(Eui64([9; 8]));
+        }
+        let mut down = ap.subscribe_rx();
+        let mut up = coord.subscribe_rx();
+        let timeout = Duration::from_secs(2);
+        ap.set_frame_pending_table(&[Nwk(21)], &[Eui64([3; 8])])
+            .await
+            .unwrap();
+        {
+            let saved = radio.configured.lock();
+            let active = saved.as_ref().unwrap();
+            assert_eq!(active.frame_pending_short, [Nwk(21)]);
+            assert_eq!(active.frame_pending_extended, [Eui64([3; 8])]);
+        }
+        let rf = radio.rx.lock().clone().unwrap();
+        for sender in [0, 21] {
+            rf.send(RxFrame {
+                psdu: data_frame(ap_nwk.0, sender, true).psdu,
+                channel: 15,
+                rssi: -65,
+                lqi: 100,
+                timestamp_us: 1,
+            })
+            .await
+            .unwrap();
+        }
+        let child_frame = tokio::time::timeout(timeout, down.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            child_frame.psdu.to_vec(),
+            data_frame(ap_nwk.0, 21, true).psdu.to_vec()
+        );
+        assert_eq!(child_frame.lqi, 100);
+        let uplink = data_frame(0, ap_nwk.0, true);
+        assert_eq!(ap.transmit(uplink.clone()).await.unwrap(), TxResult::Acked);
+        assert_eq!(
+            tokio::time::timeout(timeout, up.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .psdu
+                .to_vec(),
+            uplink.psdu.to_vec()
+        );
+        let downlink = data_frame(ap_nwk.0, 0, true);
+        assert_eq!(
+            coord.transmit(downlink.clone()).await.unwrap(),
+            TxResult::Acked
+        );
+        assert_eq!(
+            tokio::time::timeout(timeout, down.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .psdu
+                .to_vec(),
+            downlink.psdu.to_vec()
+        );
+        assert!(radio.sent.lock().is_empty());
+        let local = data_frame(0x100, ap_nwk.0, true);
+        let broadcast = data_frame(0xffff, ap_nwk.0, false);
+        ap.transmit(local.clone()).await.unwrap();
+        ap.transmit(broadcast.clone()).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(timeout, up.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .psdu
+                .to_vec(),
+            broadcast.psdu.to_vec()
+        );
+        assert_eq!(
+            *radio.sent.lock(),
+            vec![local.psdu.to_vec(), broadcast.psdu.to_vec()]
+        );
+        coord.replace_peers(vec![]).unwrap();
+        assert_eq!(ap.transmit(uplink).await.unwrap(), TxResult::NoAck);
+        assert_eq!(
+            radio.sent.lock().len(),
+            2,
+            "no RF fallback to a radio-free coordinator"
+        );
+        assert!(ap.ethernet_only().is_err());
+    }
     #[tokio::test]
     async fn managed_checks_binding_before_ack_and_delivery() {
         use crate::{

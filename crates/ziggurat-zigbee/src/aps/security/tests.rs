@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use ziggurat_ieee_802154::types::{Eui64, Key};
 
 use crate::aps::frame::{
@@ -173,6 +174,37 @@ fn advance(security: &mut ApsSecurity, frames: u32) {
     for _ in 0..frames {
         security.next_outgoing_frame_counter();
     }
+}
+
+#[cfg(feature = "counter-leases")]
+#[test]
+fn frame_counter_lease_stops_both_allocators_before_exceeding_durable_limits() {
+    extern crate std;
+    use crate::{commit_frame_counter_lease as commit, nwk::security::NwkSecurity};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut nwk = NwkSecurity::new(FIRST_KEY, 0, 41, PERSIST_INTERVAL);
+    let mut aps = security();
+    aps.restore_outgoing_frame_counter(80);
+    assert!(!commit(&mut nwk, &mut aps, 40, 90));
+    assert!(!commit(&mut nwk, &mut aps, 52, 79));
+    assert!(commit(&mut nwk, &mut aps, 42, 81));
+    // A checkpoint racing with an older one cannot extend just one side.
+    assert!(!commit(&mut nwk, &mut aps, 41, 90));
+    assert!(!commit(&mut nwk, &mut aps, 52, 80));
+    assert_eq!(nwk.next_outgoing_frame_counter().value, 42);
+    advance(&mut aps, 1);
+    assert!(catch_unwind(AssertUnwindSafe(|| nwk.next_outgoing_frame_counter())).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| advance(&mut aps, 1))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| aps.restore_outgoing_frame_counter(82))).is_err());
+    assert_eq!(nwk.outgoing_frame_counter(), 42);
+    assert_eq!(aps.outgoing_frame_counter(), 81);
+
+    assert!(commit(&mut nwk, &mut aps, 42, 81));
+    assert!(commit(&mut nwk, &mut aps, 43, 83));
+    assert_eq!(nwk.next_outgoing_frame_counter().value, 43);
+    advance(&mut aps, 2);
+    assert_eq!(aps.outgoing_frame_counter(), 83);
 }
 
 /// A device's trust center link key request, APS-secured with `key_id` and encrypted

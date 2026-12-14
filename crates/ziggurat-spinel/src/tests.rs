@@ -8,6 +8,39 @@ use rand::rngs::StdRng;
 
 const NOW: Duration = Duration::from_secs(100);
 
+#[test]
+fn list_response_must_match_request() {
+    use SpinelCommandId::*;
+    for (request, reply, other) in [
+        (PropValueInsert, PropValueInserted, PropValueRemoved),
+        (PropValueRemove, PropValueRemoved, PropValueInserted),
+    ] {
+        let mut p = SpinelProtocol::new();
+        let tid = p.allocate_tid(NOW).unwrap();
+        let mut update = Vec::new();
+        let data = [0x84, 0x26, 0x21, 0x43];
+        p.write_request(tid, request, |out| out.extend(data));
+        let header = SpinelProtocol::request_frame(tid, request, vec![]).header;
+        let other_iface = SpinelHeader {
+            network_link_id: 1,
+            ..header
+        };
+        for (h, command, value) in [
+            (header.clone(), PropValueIs, &data[..]),
+            (header.clone(), other, &data),
+            (other_iface, reply, &data),
+            (header.clone(), reply, &[0x84, 0x26, 0x43, 0x21]),
+        ] {
+            assert_eq!(p.handle_inbound_frame(h, command, value, &mut update), None);
+        }
+        assert_eq!(
+            p.handle_inbound_frame(header, reply, &data, &mut update),
+            Some(SpinelEvent::Response(tid))
+        );
+        assert_eq!(p.response(tid), &data);
+    }
+}
+
 // A parsed response waits in the client until its command runs. Another request
 // made in between must not get the same transaction id.
 #[test]

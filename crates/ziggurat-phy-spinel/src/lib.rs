@@ -36,7 +36,9 @@ const SPINEL_CAP_CONFIG_RADIO: u32 = 34;
 const SPINEL_CAP_MAC_RAW: u32 = 513;
 const REQUIRED_RADIO_CAPS: u32 = (1 << 0) | (1 << 1) | (1 << 3);
 
+mod access_point;
 mod probe;
+use access_point::AccessPoint;
 pub use probe::ApIdentity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,6 +343,7 @@ impl Drop for CloseStreamsOnDrop<'_> {
 
 pub struct SpinelPhy<R: Runtime> {
     diagnostics_only: bool,
+    ap: Option<Arc<AccessPoint>>,
     client: SpinelClient<R>,
     home_channel: Mutex<u8>,
     streams: Arc<Streams>,
@@ -354,12 +357,12 @@ impl<R: Runtime> Default for SpinelPhy<R> {
 
 impl<R: Runtime> SpinelPhy<R> {
     pub fn new() -> Self {
-        Self::build(false)
+        Self::build(false, None)
     }
 
     /// Freshly reset RCP. Never configure, transmit, scan or deliver raw RX.
     pub fn diagnostics_only() -> Self {
-        Self::build(true)
+        Self::build(true, None)
     }
 
     pub async fn verify_idle(&self) -> Result<(), RadioError> {
@@ -372,17 +375,22 @@ impl<R: Runtime> SpinelPhy<R> {
         Ok(())
     }
 
-    fn build(diagnostics_only: bool) -> Self {
+    fn build(diagnostics_only: bool, ap: Option<Arc<AccessPoint>>) -> Self {
         let streams = Arc::new(Streams {
             rx: new_slot(),
             reset: new_slot(),
             energy: Queue::new("energy scan results", 8),
         });
         let client_streams = Arc::clone(&streams);
+        let client_ap = ap.clone();
 
         Self {
             diagnostics_only,
+            ap,
             client: SpinelClient::new(Box::new(move |event, value| {
+                if let Some(ap) = &client_ap && !ap.accept(&event) {
+                    return;
+                }
                 if diagnostics_only && matches!(event, SpinelEvent::PropertyUpdate(SpinelPropertyId::StreamRaw)) {
                     tracing::error!("MG21 control: unexpected raw RX");
                     return;
@@ -485,7 +493,7 @@ pub struct SpinelExclusive<'a, R: Runtime> {
 
 impl<R: Runtime> ExclusiveRadio for SpinelExclusive<'_, R> {
     async fn set_channel(&self, channel: u8) -> Result<(), RadioError> {
-        if self.phy.diagnostics_only {
+        if self.phy.diagnostics_only || self.phy.ap.is_some() {
             tracing::info!("MG21 control: blocked exclusive retune");
             return Err(RadioError::Rejected(format!("RF disabled")));
         }
@@ -506,6 +514,12 @@ impl<R: Runtime> ExclusiveRadio for SpinelExclusive<'_, R> {
             return Ok(TxResult::NoAck);
         }
         let home = *self.phy.home_channel.lock();
+        if let Some(ap) = &self.phy.ap {
+            ap.check_ready()?;
+            if frame.channel.is_some_and(|c| c != home) {
+                return Err(RadioError::Rejected("off-channel AP transmit".into()));
+            }
+        }
         let spinel_frame = tx_frame_to_spinel(frame, home);
         let status = self
             .guard
@@ -542,29 +556,57 @@ async fn set_spinel_prop<R: Runtime>(
     client.prop_value_set(id, value).await.map_err(map_err)
 }
 
+async fn set_match_table<R: Runtime>(
+    client: &SpinelClient<R>,
+    id: SpinelPropertyId,
+    encode: impl Fn(&mut Vec<u8>) + Sync,
+) -> Result<(), RadioError> {
+    let (property, value) = client
+        .prop_value_set_with(id, &encode)
+        .await
+        .map_err(map_err)?;
+    // Write-only OpenThread tables return LAST_STATUS(OK). A readable
+    // implementation may instead echo the property and its entire value.
+    if property == SpinelPropertyId::LastStatus && value == [0] {
+        return Ok(());
+    }
+    if property == id {
+        let mut expected = Vec::new();
+        encode(&mut expected);
+        if value == expected {
+            return Ok(());
+        }
+    }
+    Err(RadioError::Rejected(format!(
+        "unexpected {id:?} SET response"
+    )))
+}
+
 async fn write_frame_pending<R: Runtime>(
     client: &SpinelClient<R>,
     short: &[Nwk],
     extended: &[Eui64],
 ) -> Result<(), RadioError> {
-    client
-        .prop_value_set_with(SpinelPropertyId::MacSrcMatchShortAddresses, |value| {
+    set_match_table(
+        client,
+        SpinelPropertyId::MacSrcMatchShortAddresses,
+        |value| {
             for nwk in short {
                 value.extend(nwk.to_bytes());
             }
-        })
-        .await
-        .map_err(map_err)?;
-
-    client
-        .prop_value_set_with(SpinelPropertyId::MacSrcMatchExtendedAddresses, |value| {
+        },
+    )
+    .await?;
+    set_match_table(
+        client,
+        SpinelPropertyId::MacSrcMatchExtendedAddresses,
+        |value| {
             for eui64 in extended {
                 value.extend(eui64.to_be_bytes());
             }
-        })
-        .await
-        .map_err(map_err)?;
-    Ok(())
+        },
+    )
+    .await
 }
 
 async fn apply_config<R: Runtime>(
@@ -672,6 +714,10 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
     type ResetStream = QueueRx<ResetEvent>;
 
     async fn reset(&self) -> Result<(), RadioError> {
+        if let Some(ap) = &self.ap {
+            let _guard = self.client.lock_radio().await;
+            return self.reset_ap(ap).await;
+        }
         self.client.send_reset(SpinelResetReason::Stack);
         Ok(())
     }
@@ -681,7 +727,11 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
         if self.diagnostics_only {
             return self.verify_idle().await;
         }
-        apply_config(&self.client, config).await?;
+        if let Some(ap) = &self.ap {
+            self.configure_ap(ap, config).await?;
+        } else {
+            apply_config(&self.client, config).await?;
+        }
         *self.home_channel.lock() = config.channel;
         Ok(())
     }
@@ -699,10 +749,22 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
         if self.diagnostics_only {
             return Ok(());
         }
+        if let Some(ap) = &self.ap {
+            let _guard = self.client.lock_radio().await;
+            ap.check_ready()?;
+            if let Err(error) = write_frame_pending(&self.client, short, extended).await {
+                self.fail_ap(ap).await;
+                return Err(error);
+            }
+            return ap.check_ready();
+        }
         write_frame_pending(&self.client, short, extended).await
     }
 
     async fn transmit(&self, frame: TxFrame) -> Result<TxResult, RadioError> {
+        if self.ap.is_some() {
+            return self.lock().await.transmit(frame).await;
+        }
         if self.diagnostics_only {
             tracing::info!("MG21 control: blocked TX");
             return Ok(TxResult::NoAck);
@@ -718,7 +780,7 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
     }
 
     async fn energy_detect(&self, channel: u8, duration: Duration) -> Result<i8, RadioError> {
-        if self.diagnostics_only {
+        if self.diagnostics_only || self.ap.is_some() {
             tracing::info!("MG21 control: blocked scan");
             return Err(RadioError::Rejected(format!("RF disabled")));
         }

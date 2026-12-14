@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use crate::flat_map::FlatMap;
 
 use subtle::ConstantTimeEq;
@@ -129,6 +130,8 @@ pub struct ApsSecurity {
     /// The outgoing security frame counter shared by all frames encrypted with keys
     /// derived from link keys
     outgoing_frame_counter: u32,
+    #[cfg(feature = "counter-leases")]
+    pub(crate) reserved_through: Option<u32>,
     /// The counter asks to be persisted once it is this far past the last value the
     /// client was given
     persist_interval: u32,
@@ -150,6 +153,8 @@ impl ApsSecurity {
             devices: FlatMap::new(),
             tclk_seed,
             outgoing_frame_counter: 0,
+            #[cfg(feature = "counter-leases")]
+            reserved_through: None,
             persist_interval,
             persisted_frame_counter: 0,
         }
@@ -215,6 +220,10 @@ impl ApsSecurity {
     /// Restore the shared outgoing frame counter persisted by the client. Never
     /// moves it backwards.
     pub fn restore_outgoing_frame_counter(&mut self, counter: u32) {
+        #[cfg(feature = "counter-leases")]
+        if let Some(limit) = self.reserved_through {
+            assert!(counter <= limit, "APS counter exceeds lease");
+        }
         self.outgoing_frame_counter = self.outgoing_frame_counter.max(counter);
     }
 
@@ -392,6 +401,13 @@ impl ApsSecurity {
 
     /// Security frame counters must never wrap: that would reuse a CCM* nonce.
     const fn next_outgoing_frame_counter(&mut self) -> u32 {
+        #[cfg(feature = "counter-leases")]
+        if let Some(limit) = self.reserved_through {
+            assert!(
+                self.outgoing_frame_counter < limit,
+                "APS counter lease exhausted"
+            );
+        }
         self.outgoing_frame_counter = self.outgoing_frame_counter.checked_add(1).unwrap();
         self.outgoing_frame_counter
     }

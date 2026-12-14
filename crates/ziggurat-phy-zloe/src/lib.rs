@@ -31,6 +31,9 @@
 //! devices at the hardware level; see the spike notes.
 
 mod psk;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_radio;
 pub use psk::Zls2Peer;
 pub mod quic;
 pub mod security;
@@ -444,6 +447,18 @@ enum Sessions {
     Managed(parking_lot::RwLock<psk::Registry>),
 }
 
+enum Enrollment {
+    AccessPoints(Vec<Zls2Peer>),
+    Coordinator(Zls2Peer, Eui64, Nwk),
+}
+
+#[derive(Clone, Copy)]
+struct RouterIdentity {
+    eui: Eui64,
+    nwk: Nwk,
+    coordinator: Eui64,
+}
+
 struct LinkSocket {
     endpoint: Arc<UdpSocket>,
     session: Option<Sessions>,
@@ -606,6 +621,7 @@ impl Drop for Backbone {
 pub struct ZloePhy<P: RadioPhy> {
     inner: P,
     ethernet_only: bool,
+    router: Option<RouterIdentity>,
     backbone: Option<Backbone>,
     deny: DenyList,
     shared: Arc<Mutex<Shared>>,
@@ -644,10 +660,56 @@ impl<P: RadioPhy> ZloePhy<P> {
                 "managed ZLS2 requires exclusive UDP mode",
             ));
         }
-        Self::build(inner, config, Some(peers)).await
+        Self::build(inner, config, Some(Enrollment::AccessPoints(peers))).await
     }
 
-    fn registry(&self) -> Option<&parking_lot::RwLock<psk::Registry>> {
+    /// Local Zigbee router with one pinned, radio-free coordinator. The
+    /// private router.state and its managed floor stay on the AP. The
+    /// owner must verify the PAN and reserve Zigbee counters separately.
+    pub async fn new_router(
+        inner: P,
+        coordinator: Zls2Peer,
+        router_eui: Eui64,
+        router_nwk: Nwk,
+    ) -> std::io::Result<Self> {
+        const PORT: u16 = 19790;
+        if !matches!(coordinator.addr, SocketAddr::V4(a) if a.port() == PORT
+            && a.ip().is_private() && !matches!(a.ip().octets()[3], 0 | 255))
+        {
+            return Err(std::io::Error::other(
+                "router needs a private coordinator IPv4 on UDP 19790",
+            ));
+        }
+        Self::build(
+            inner,
+            Self::router_config(PORT),
+            Some(Enrollment::Coordinator(coordinator, router_eui, router_nwk)),
+        )
+        .await
+    }
+
+    fn router_config(port: u16) -> ZloeConfig {
+        ZloeConfig {
+            port,
+            static_peers: vec![],
+            mdns: false,
+            interface: None,
+            prefer_ipv4: true,
+            mcast_port: 0,
+            mcast_block_file: None,
+            ipv4_only: true,
+            quic: None,
+            psk_state: None,
+            deny: DenyList::default(),
+            backbone_link_cost: 1,
+        }
+    }
+
+    // Only the radio-free coordinator has an editable AP registry.
+    fn ap_registry(&self) -> Option<&parking_lot::RwLock<psk::Registry>> {
+        if self.router.is_some() {
+            return None;
+        }
         match &self.backbone.as_ref()?.socket.session {
             Some(Sessions::Managed(registry)) => Some(registry),
             _ => None,
@@ -655,7 +717,7 @@ impl<P: RadioPhy> ZloePhy<P> {
     }
 
     pub fn replace_peers(&self, peers: Vec<Zls2Peer>) -> std::io::Result<()> {
-        self.registry()
+        self.ap_registry()
             .ok_or_else(|| std::io::Error::other("no ZLS2 registry"))?
             .write()
             .replace(peers, &self.shared)
@@ -665,7 +727,7 @@ impl<P: RadioPhy> ZloePhy<P> {
     /// A single-peer PSK link learns its route from authenticated traffic.
     pub fn managed_ap_ids(&self) -> Option<Vec<(Nwk, Eui64)>> {
         let shared = self.shared.lock();
-        if !shared.zls2 {
+        if !shared.zls2 || self.router.is_some() {
             return None;
         }
         let mut peers: Vec<_> = shared
@@ -680,7 +742,7 @@ impl<P: RadioPhy> ZloePhy<P> {
     async fn build(
         inner: P,
         config: ZloeConfig,
-        managed: Option<Vec<Zls2Peer>>,
+        managed: Option<Enrollment>,
     ) -> std::io::Result<Self> {
         let lqi = backbone_lqi(config.backbone_link_cost).ok_or_else(|| {
             std::io::Error::new(
@@ -697,10 +759,31 @@ impl<P: RadioPhy> ZloePhy<P> {
             ..Shared::default()
         }));
 
-        let ethernet_only = managed.is_some();
-        let session = if let Some(peers) = managed {
+        let ethernet_only = matches!(managed, Some(Enrollment::AccessPoints(_)));
+        let mut router = None;
+        let session = if let Some(enrollment) = managed {
             let mut registry = psk::Registry::default();
-            registry.replace(peers, &shared)?;
+            match enrollment {
+                Enrollment::AccessPoints(peers) => registry.replace(peers, &shared)?,
+                Enrollment::Coordinator(peer, eui, nwk) => {
+                    if !inner.has_local_radio()
+                        || peer.eui64 == eui
+                        || eui.0 == [0; 8]
+                        || eui.0 == [255; 8]
+                        || !(1..0xfff8).contains(&nwk.0)
+                    {
+                        return Err(std::io::Error::other(
+                            "invalid local router identity or radio",
+                        ));
+                    }
+                    router = Some(RouterIdentity {
+                        eui,
+                        nwk,
+                        coordinator: peer.eui64,
+                    });
+                    registry.pin_coordinator(peer, &shared)?;
+                }
+            }
             Some(Sessions::Managed(parking_lot::RwLock::new(registry)))
         } else if let Some(path) = &config.psk_state {
             if config.port == 0
@@ -834,6 +917,7 @@ impl<P: RadioPhy> ZloePhy<P> {
         Ok(Self {
             inner,
             ethernet_only,
+            router,
             backbone,
             deny: config.deny,
             shared,
@@ -842,6 +926,9 @@ impl<P: RadioPhy> ZloePhy<P> {
 
     /// Lab coordinator only. Remote routers still need local air broadcasts.
     pub fn ethernet_only(mut self) -> std::io::Result<Self> {
+        if self.router.is_some() {
+            return Err(std::io::Error::other("a managed AP needs its local radio"));
+        }
         if !self.shared.lock().zls2 {
             return Err(std::io::Error::other("Ethernet-only requires ZLS2"));
         }
@@ -2035,18 +2122,25 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     type ResetStream = P::ResetStream;
 
     fn has_local_radio(&self) -> bool {
-        self.registry().is_none() && self.inner.has_local_radio()
+        self.ap_registry().is_none() && self.inner.has_local_radio()
     }
 
     async fn reset(&self) -> Result<(), RadioError> {
-        if self.registry().is_some() {
+        if self.ap_registry().is_some() {
             return Ok(());
         }
         self.inner.reset().await
     }
 
     async fn reconfigure(&self, config: &RadioConfig) -> Result<(), RadioError> {
-        if self.registry().is_none() {
+        if let Some(pin) = self.router
+            && (config.extended_address != pin.eui
+                || config.short_address != pin.nwk
+                || config.promiscuous)
+        {
+            return Err(RadioError::Rejected("invalid pinned AP identity".into()));
+        }
+        if self.ap_registry().is_none() {
             self.inner.reconfigure(config).await?;
         }
 
@@ -2056,7 +2150,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         }
         let identity = {
             let mut shared = self.shared.lock();
-            if self.registry().is_some()
+            if self.ap_registry().is_some()
                 && (config.short_address != Nwk(0)
                     || shared.peers.contains_key(&config.extended_address))
             {
@@ -2080,7 +2174,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         short: &[Nwk],
         extended: &[Eui64],
     ) -> Result<(), RadioError> {
-        if self.registry().is_some() {
+        if self.ap_registry().is_some() {
             return Ok(());
         }
         self.inner.set_frame_pending_table(short, extended).await
@@ -2122,6 +2216,10 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                     tracing::trace!("ZLOE: tx to {:?} via backbone", mac.dest);
                     return Ok(TxResult::Acked);
                 }
+                if self.router.is_some() {
+                    // A radio-free coordinator never receives over the air.
+                    return Ok(TxResult::NoAck);
+                }
                 tracing::info!(
                     "ZLOE: backbone to {:?} failed, falling back to air",
                     mac.dest
@@ -2147,7 +2245,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     }
 
     async fn energy_detect(&self, channel: u8, duration: Duration) -> Result<i8, RadioError> {
-        if self.registry().is_some() {
+        if self.ap_registry().is_some() {
             return Err(RadioError::Rejected("no local radio".into()));
         }
         self.inner.energy_detect(channel, duration).await
@@ -2161,7 +2259,11 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         // The managed receiver merges bursts from many APs. Keep this
         // queue below the server notification backlog and preserve the
         // original limit on standalone radios.
-        let capacity = if self.registry().is_some() { 256 } else { 64 };
+        let capacity = if self.ap_registry().is_some() {
+            256
+        } else {
+            64
+        };
         let (tx, rx) = mpsc::channel(capacity);
         self.shared.lock().rx_tx = Some(tx.clone());
 
@@ -2172,12 +2274,18 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         let deny = self.deny.clone();
         let shared = Arc::clone(&self.shared);
         let has_backbone = self.backbone.is_some();
+        let router = self.router;
 
         // Over-the-air frames: apply the deny list, and drop copies of what a live
         // backbone peer also sends over the backbone
         tokio::spawn(async move {
             while let Some(frame) = inner_rx.recv().await {
                 if let Some(mac) = MacHeader::parse(&frame.psdu) {
+                    // Only the authenticated link can originate a direct
+                    // coordinator MAC frame. RF relays use their own MAC.
+                    if router.is_some_and(|pin| mac.source.matches(pin.coordinator, Nwk(0))) {
+                        continue;
+                    }
                     if deny.denies(&mac.source) {
                         tracing::trace!("ZLOE deny: dropping air frame from {:?}", mac.source);
                         continue;
