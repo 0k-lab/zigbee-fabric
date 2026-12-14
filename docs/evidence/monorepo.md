@@ -105,3 +105,38 @@ The first isolated run failed at `distributed.rs:1257` with
 `NwkNoAck { next_hop: Nwk(Nwk(0x0000)) }`. It passed in the host suite
 and on an unchanged isolated repeat. The cause is unknown. Local logs
 are `build/public-quick.log` and `build/public-quick-repeat.log`.
+
+## External rotation experiment
+
+2026-12-14, Darwin 27.2 arm64, Rust 1.100.1. Comparing `git ls-tree -r`
+paths and blob IDs under `crates/` at Fabric `f9ef9b4` and
+[Ziggurat c1cb525](https://github.com/t3hk0d3/ziggurat/tree/c1cb5255f66cc78a7696fbf418152bfaa251fe4a)
+gave 71 identical, 32 modified, 18 new and zero removed Rust files.
+Counts include tests and exclude manifests, glue and board firmware.
+Upstream already includes ZLOE and satellite routers. The radio-free host,
+counter bounds and join handling touch the PHY, driver and security code.
+
+An isolated Cargo project used six upstream crates. All 129 exported
+files matched the upstream archive after the build. Directly re-exporting
+the protocol failed on the coordinator reservation constant, snapshot
+validation and APS sequence. A local wrapper extended the v1 codec with
+the v2 sequence byte and supplied the constant and validation. The
+[rotation module](../../crates/ziggurat-protocol/src/rotation.rs) and
+[two-peer fixture](../../crates/ziggurat-server/src/rotation_test.rs)
+ran unchanged. Both runs and a clean replay passed. This checks offline key transitions
+only. The upstream transmit allocators, network startup, radios and
+Ethernet were outside the test.
+
+Replay from the repository root with the cached upstream checkout, host
+dependencies and local `build/overlay-fixture.tar.gz` (manifest, lock and
+wrapper, SHA-256 `39b2dc27fd989ef12602b8d6a7fc77ca3b9f16aae5976e59d8820a0bb6987044`).
+Logs are `build/overlay-check.LJK1bP/{baseline,test,repeat}.log`.
+
+```sh
+out=$(mktemp -d "$PWD/build/overlay.XXXXXX")
+mkdir "$out/base"
+tar -xzf build/overlay-fixture.tar.gz -C "$out"
+git -C .cache/host-research/ziggurat-t3hk0d3 archive c1cb5255f66cc78a7696fbf418152bfaa251fe4a Cargo.toml Cargo.lock crates | tar -xf - -C "$out/base"
+cp crates/ziggurat-protocol/src/rotation.rs crates/ziggurat-server/src/rotation_test.rs crates/ziggurat-server/src/provision.rs "$out/src/"
+(cd "$out" && ZIGGURAT_GIT_VERSION=c1cb525 cargo test --offline --locked --lib)
+```
