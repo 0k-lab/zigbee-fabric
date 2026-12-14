@@ -137,10 +137,12 @@ const a = new Adapter({networkKey:Array(16).fill(0), channelList:[25],
     require(dict(json.loads(result.stdout)) == expected, "stale live AP inventory")
 
 
-def backup(root, records, conf, recipient, output):
-    """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
-    require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
-    require(not os.path.lexists(output), "destination exists")
+def configuration(root):
+    lines = private(root / "coordinator.conf").read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
+def counter_limits(root, conf):
     coordinator = conf["coordinator_eui"]
     snapshot = private(root / "coordinator.snapshot").read_bytes()
     # RouterSnapshot v1/v2 share the fixed NetworkState prefix. This checks
@@ -152,7 +154,16 @@ def backup(root, records, conf, recipient, output):
             snapshot[25:41].hex() == conf["key"], "unexpected coordinator snapshot")
     nwk, aps = (int.from_bytes(snapshot[i:i+4], "little") for i in (42, 81))
     require(private(root / "coordinator.floor").read_bytes() == f"{coordinator} {nwk} {aps}\n".encode(),
-            "incomplete coordinator checkpoint")
+            "incomplete coordinator checkpoint, retry after the server settles")
+    return nwk, aps
+
+
+def backup(root, records, conf, recipient, output):
+    """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
+    require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
+    require(not os.path.lexists(output), "destination exists")
+    coordinator = conf["coordinator_eui"]
+    counter_limits(root, conf)
     files = ["coordinator.conf", "coordinator.floor", "coordinator.snapshot", "aps.txt"]
     for marker in root.glob("hub-radio-*"):
         require(marker.name == "hub-radio-" + coordinator and
@@ -199,6 +210,7 @@ def main():
     parser.add_argument("--fabric", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    actions.add_parser("counters", help="show coordinator reservations without stopping the server")
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
     export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
     export.add_argument("--output", type=Path, required=True)
@@ -213,6 +225,10 @@ def main():
         action.add_argument("--revision", required=True, help="revision from list")
     args = parser.parse_args()
     root = private(args.fabric, True)
+    if args.action == "counters":
+        for name, limit in zip(("NWK", "APS"), counter_limits(root, configuration(root))):
+            print(f"{name} reserved_through={limit} remaining_to_max={0xffffffff - limit}")
+        return
     path = private(root / "aps.txt")
     with ExitStack() as locks, path.open("rb") as current:
         fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -227,7 +243,7 @@ def main():
         raw = current.read()
         revision = hashlib.sha256(raw).hexdigest()
         require(getattr(args, "revision", revision) == revision, "stale inventory, list again")
-        conf = dict(line.split("=", 1) for line in private(root / "coordinator.conf").read_text().splitlines())
+        conf = configuration(root)
         records = issued(root, conf["coordinator_eui"])
         rows = inventory(raw, records)
         if args.action == "enroll":

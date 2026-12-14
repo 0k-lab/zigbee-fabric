@@ -1601,7 +1601,21 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
     }
 
     pub fn next_nwk_frame_counter(&self) -> u32 {
-        let advance = self.core().nib.nwk_security.next_outgoing_frame_counter();
+        self.next_nwk_security().0
+    }
+
+    /// A transmit attempt must use the key that owned its counter and sequence
+    /// when it was allocated. Release the core before notifying the client.
+    fn next_nwk_security(&self) -> (u32, u8, Key) {
+        let (advance, sequence, key) = {
+            let mut core = self.core();
+            let security = &mut core.nib.nwk_security;
+            (
+                security.next_outgoing_frame_counter(),
+                security.key_seq_number(),
+                security.network_key(),
+            )
+        };
 
         if advance.should_persist {
             self.push_notification(ZigbeeNotification::FrameCounterUpdate {
@@ -1609,7 +1623,7 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             });
         }
 
-        advance.value
+        (advance.value, sequence, key)
     }
 }
 

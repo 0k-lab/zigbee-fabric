@@ -71,6 +71,22 @@ the existing adapter to compare AP EUIs and NWKs over loopback (0x7d).
 It cannot establish endpoint reachability, radio coverage or full disk
 freshness. Run offline tests with `python3 -B tools/test_ap_registry.py`.
 
+## Coordinator counters
+
+As the Fabric owner, read the latest matching checkpoint while the server runs.
+
+```sh
+python3 tools/ap-registry.py --fabric "$dir" counters
+```
+
+For NWK and APS separately, `reserved_through` is the saved upper limit.
+`remaining_to_max` is its distance to the 32-bit maximum. Receivers reject
+the maximum itself. These numbers cannot tell you how many frames were sent
+or how many restarts remain. A new reservation must fit on both counters.
+If a write interrupted the read, retry. Investigate a persistent mismatch
+without editing either file. [Network key rotation](evidence/rotation.md)
+does not replenish the APS counter.
+
 ## Cold coordinator backup
 
 For an offline Fabric directory, use OpenSSL 3 and a trusted RSA recovery

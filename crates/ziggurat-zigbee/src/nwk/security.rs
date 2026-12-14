@@ -39,7 +39,6 @@ pub struct NwkSecurity {
     /// Key rotation is not yet implemented; the alternate material is a placeholder
     #[allow(dead_code)]
     alternate: NwkSecurityDescriptor,
-    active_key_seq_number: u8,
     /// Indicates whether incoming NWK frames SHALL be all checked for freshness when
     /// the memory for incoming frame counts is exceeded.
     #[allow(dead_code)]
@@ -72,7 +71,6 @@ impl NwkSecurity {
                 key: Key::from_hex("00000000000000000000000000000000"),
                 network_key_type: NetworkKeyType::Standard,
             },
-            active_key_seq_number: key_seq_number,
             all_fresh: false,
             persist_interval,
         }
@@ -87,7 +85,7 @@ impl NwkSecurity {
     }
 
     pub const fn active_key_seq_number(&self) -> u8 {
-        self.active_key_seq_number
+        self.primary.key_seq_number
     }
 
     pub const fn outgoing_frame_counter(&self) -> u32 {
@@ -126,7 +124,7 @@ impl NwkSecurity {
         key_sequence_number: u8,
         frame_counter: u32,
     ) -> Option<Key> {
-        if key_sequence_number != self.active_key_seq_number {
+        if key_sequence_number != self.active_key_seq_number() {
             tracing::debug!("Ignoring frame, key sequence number is unknown");
             return None;
         }

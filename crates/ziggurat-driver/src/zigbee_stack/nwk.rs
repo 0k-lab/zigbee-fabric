@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use super::{BroadcastAdmission, TrafficClass};
 use crate::runtime::Runtime;
 use crate::ziggurat_ieee_802154::{
@@ -562,10 +563,9 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
     /// encrypt it with, or `None` for a frame sent unsecured.
     fn secure_nwk_frame(&self, nwk_frame: &mut NwkFrame, security: NwkSecurityMode) -> Option<Key> {
         if security == NwkSecurityMode::NetworkKey {
-            // The encryption frame counter always increments
-            nwk_frame.aux_header = Some(self.outgoing_aux_header(self.next_nwk_frame_counter()));
-
-            Some(self.core().nib.nwk_security.network_key())
+            let (counter, sequence, key) = self.next_nwk_security();
+            nwk_frame.aux_header = Some(self.outgoing_aux_header(counter, sequence));
+            Some(key)
         } else {
             None
         }
@@ -582,7 +582,7 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
         security: NwkSecurityMode,
     ) -> Result<(), EnqueueError> {
         if security == NwkSecurityMode::NetworkKey {
-            nwk_frame.aux_header = Some(self.outgoing_aux_header(0));
+            nwk_frame.aux_header = Some(self.outgoing_aux_header(0, 0));
         }
 
         if nwk_frame.fits() {
@@ -599,7 +599,7 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
     /// [`AsduWriter`]: ziggurat_zigbee::aps::asdu::AsduWriter
     pub(super) fn spare_room(&self, nwk_frame: &NwkFrame) -> (usize, usize) {
         let mut frame = nwk_frame.clone();
-        frame.aux_header = Some(self.outgoing_aux_header(0));
+        frame.aux_header = Some(self.outgoing_aux_header(0, 0));
 
         let now = self.core_now();
         let planned = {
@@ -622,8 +622,12 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
     }
 
     /// The auxiliary header our frames are secured with. Its length does not depend on
-    /// the frame counter, so a size check can pass any.
-    pub(super) fn outgoing_aux_header(&self, frame_counter: u32) -> NwkAuxHeader {
+    /// the counter or sequence, so size checks can pass zeros.
+    pub(super) fn outgoing_aux_header(
+        &self,
+        frame_counter: u32,
+        key_sequence_number: u8,
+    ) -> NwkAuxHeader {
         NwkAuxHeader {
             security_control: NwkSecurityHeaderControlField {
                 security_level: NwkSecurityLevel::NoSecurity,
@@ -633,7 +637,7 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             },
             frame_counter,
             extended_source: Some(self.state.ieee_address),
-            key_sequence_number: self.core().nib.nwk_security.active_key_seq_number(),
+            key_sequence_number,
         }
     }
 

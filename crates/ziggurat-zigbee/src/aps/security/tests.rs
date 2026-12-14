@@ -3,7 +3,8 @@ use ziggurat_ieee_802154::types::{Eui64, Key};
 
 use crate::aps::frame::{
     ApsCommandFrameCommand, ApsDeliveryMode, ApsFrameControl, ApsFrameType,
-    ApsRequestKeyCommandFrame, ApsRequestKeyType,
+    ApsNetworkKeyDescriptor, ApsRequestKeyCommandFrame, ApsRequestKeyType, ApsStandardKeyType,
+    ApsSwitchKeyCommandFrame, ApsTransportKeyCommandFrame, ApsTransportKeyDescriptor,
 };
 use crate::nwk::frame::Nsdu;
 
@@ -23,6 +24,72 @@ fn security() -> ApsSecurity {
 const JOINER: Eui64 = Eui64::from_be_bytes([0x10; 8]);
 const FIRST_KEY: Key = Key([0x31; 16]);
 const SECOND_KEY: Key = Key([0x42; 16]);
+
+#[test]
+fn network_key_update_commands_preserve_aps_replay_across_restart() {
+    // APS codec and link security only. No driver command dispatch or NWK activation.
+    const TC: Eui64 = Eui64::from_be_bytes([0; 8]);
+    const LINK: Key = Key([0x71; 16]);
+    let mut tc = security();
+    tc.restore_device_key(JOINER, LINK);
+    tc.restore_outgoing_frame_counter(1000);
+    let receiver = || {
+        let mut peer = ApsSecurity::new(Key([0; 16]), JOINER, None, PERSIST_INTERVAL);
+        peer.restore_device_key(TC, LINK);
+        peer
+    };
+    let mut peer = receiver();
+    let transport = ApsCommandFrame {
+        frame_control: ApsFrameControl {
+            frame_type: ApsFrameType::Command,
+            delivery_mode: ApsDeliveryMode::Unicast,
+            reserved1: 0,
+            security: true,
+            ack_request: false,
+            extended_header: false,
+        },
+        counter: 7,
+        command: ApsCommandFrameCommand::TransportKey(ApsTransportKeyCommandFrame {
+            standard_key_type: ApsStandardKeyType::StandardNetworkKey,
+            key_descriptor: ApsTransportKeyDescriptor::NetworkKey(ApsNetworkKeyDescriptor {
+                key: SECOND_KEY,
+                sequence_number: 0,
+                destination_address: JOINER,
+                source_address: TC,
+            }),
+        }),
+    };
+    let bytes = tc
+        .encrypt_command(JOINER, NwkSecurityHeaderKeyId::KeyTransportKey, &transport)
+        .to_bytes();
+    let frame = EncryptedApsCommandFrame::from_bytes(&bytes).unwrap();
+    let mut stranger = security();
+    assert!(stranger.decrypt_command(TC, &frame, &FIRST_KEY).is_none());
+    assert_eq!(
+        peer.decrypt_command(TC, &frame, &FIRST_KEY),
+        Some((transport.clone(), AppliedKey::Device))
+    );
+    let mut restarted = receiver();
+    restarted.restore_incoming_frame_counter(TC, peer.incoming_frame_counter(TC).unwrap());
+    assert!(restarted.decrypt_command(TC, &frame, &FIRST_KEY).is_none());
+
+    let switch = ApsCommandFrame {
+        counter: 8,
+        command: ApsCommandFrameCommand::SwitchKey(ApsSwitchKeyCommandFrame { sequence_number: 0 }),
+        ..transport
+    };
+    let bytes = tc
+        .encrypt_command(JOINER, NwkSecurityHeaderKeyId::DataKey, &switch)
+        .to_bytes();
+    let frame = EncryptedApsCommandFrame::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        restarted.decrypt_command(TC, &frame, &FIRST_KEY),
+        Some((switch, AppliedKey::Device))
+    );
+    assert_eq!(tc.outgoing_frame_counter(), 1002);
+    assert_eq!(restarted.incoming_frame_counter(TC), Some(1003));
+    assert!(restarted.decrypt_command(TC, &frame, &SECOND_KEY).is_none());
+}
 
 #[test]
 fn test_repeated_request_key_reissues_the_pending_key() {

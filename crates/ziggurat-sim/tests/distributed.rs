@@ -43,6 +43,8 @@ const CHANNEL: u8 = 15;
 const PAN_ID: PanId = PanId(0x1234);
 const EXTENDED_PAN_ID: Eui64 = Eui64([0xAA; 8]);
 const NETWORK_KEY: Key = Key([0x55; 16]);
+// Exercise the last sequence before rollover. A hardcoded zero must fail.
+const KEY_SEQUENCE: u8 = u8::MAX;
 const CHILD_EUI64: Eui64 = Eui64([0xC1; 8]);
 
 type Child = ZigbeeStack<SimRadio, TokioRuntime>;
@@ -86,7 +88,7 @@ fn network_config(role: NwkDeviceType, nwk: Nwk, ieee: Eui64) -> NetworkConfig {
         network_address: nwk,
         ieee_address: ieee,
         network_key: NETWORK_KEY.clone(),
-        network_key_seq_number: 0,
+        network_key_seq_number: KEY_SEQUENCE,
         network_key_tx_counter: 0x1000,
         tc_link_key: WELL_KNOWN_LINK_KEY.clone(),
         tclk_seed: None,
@@ -482,6 +484,7 @@ async fn join_child(
         panic!("expected network key descriptor");
     };
     assert_eq!(descriptor.key, NETWORK_KEY);
+    assert_eq!(descriptor.sequence_number, KEY_SEQUENCE);
     assert_eq!(descriptor.destination_address, child_eui);
 
     // Hand the joined identity to a complete stack. Association and key
@@ -705,6 +708,7 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
         .outgoing_frame_counter();
     let snapshot = protocol::router_snapshot(&satellite_a).expect("counter reservation overflow");
     assert!(snapshot.config.state.network_key_tx_counter > live_nwk_counter);
+    assert_eq!(snapshot.config.state.network_key_seq, KEY_SEQUENCE);
     assert!(snapshot.children.iter().any(|entry| {
         entry.ieee == CHILD_EUI64 && entry.nwk == child_nwk && !entry.flags.rx_on_when_idle
     }));
@@ -763,7 +767,7 @@ async fn sleepy_device_joins_through_satellite_and_receives_trust_center_key() {
             .lock()
             .nib
             .nwk_security
-            .inbound_network_key(CHILD_EUI64, 0, child_replay)
+            .inbound_network_key(CHILD_EUI64, KEY_SEQUENCE, child_replay)
             .is_none(),
         "restart accepted a replay at the persisted counter"
     );
@@ -938,6 +942,13 @@ async fn coordinator_restart_skips_recent_aps_sequences() {
     let recent: Vec<_> = (0..32).map(|_| old.next_aps_counter()).collect();
     let restored = stack();
     restored.state.core.lock().aib.aps_counter = 250; // force an unlucky seed
+    let mut mismatch = saved.clone();
+    mismatch.config.state.network_key_seq = KEY_SEQUENCE.wrapping_add(1);
+    assert!(!protocol::apply_router_snapshot(&restored, &mismatch));
+    mismatch.config.state.network_key_seq = KEY_SEQUENCE;
+    mismatch.config.state.network_key = Key([0xab; 16]);
+    assert!(!protocol::apply_router_snapshot(&restored, &mismatch));
+    assert_eq!(restored.state.core.lock().aib.aps_counter, 250);
     assert!(protocol::apply_router_snapshot(&restored, &saved));
     let next = restored.next_aps_counter();
     assert_eq!(next, 27);
@@ -1312,7 +1323,7 @@ async fn move_child(
             },
             frame_counter: child.next_nwk_frame_counter(),
             extended_source: Some(ieee),
-            key_sequence_number: 0,
+            key_sequence_number: KEY_SEQUENCE,
         }),
         // Rejoin Request with allocate-address set and receiver-off-when-idle.
         payload: NwkPayload::Command(NwkCommand::from_bytes(&[0x06, 0x80])),

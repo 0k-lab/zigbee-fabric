@@ -269,6 +269,18 @@ pub fn apply_router_snapshot<P: RadioPhy, R: Runtime>(
         return false;
     }
 
+    // A replay table belongs to one network key. A sequence can recur after
+    // 256 updates, so check both fields before restoring any tables.
+    {
+        let core = stack.state.core.lock();
+        let security = &core.nib.nwk_security;
+        if snapshot.config.state.network_key_seq != security.key_seq_number()
+            || snapshot.config.state.network_key != security.network_key()
+        {
+            return false;
+        }
+    }
+
     apply_key_table(
         stack,
         LoadKeyTablePayload {

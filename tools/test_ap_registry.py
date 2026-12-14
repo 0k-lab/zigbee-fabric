@@ -37,6 +37,36 @@ class Registry(unittest.TestCase):
             self.assertEqual(before, self.aps.read_bytes())
         return result.stdout
 
+    def test_counters_require_matching_private_checkpoint(self):
+        eui, epid, key = "0200000000000abc", "1234567890abcdef", "ab"*16
+        self.write(self.root / "coordinator.conf",
+                   f"coordinator_eui={eui}\nchannel=25\npan=4321\nepid={epid}\nkey={key}\n".encode())
+        snapshot = self.root / "coordinator.snapshot"
+        floor = self.root / "coordinator.floor"
+        self.write(self.aps, b"invalid\n")  # Independent of AP registry and transport state.
+        data = bytearray(95)
+        data[0], data[3] = 1, 25
+        data[5:15] = bytes.fromhex(epid + "4321")[::-1]
+        data[17:25] = bytes.fromhex(eui)[::-1]
+        data[25:41] = bytes.fromhex(key)
+        data[42:46] = (65536).to_bytes(4, "little")
+        data[81:85] = (0xffffffff).to_bytes(4, "little")
+        self.write(floor, f"{eui} 65536 4294967295\n".encode())
+        for version in (1, 2):
+            data[0] = version
+            self.write(snapshot, data + bytes(version - 1))
+            self.assertEqual(self.cli("counters"),
+                             "NWK reserved_through=65536 remaining_to_max=4294901759\n"
+                             "APS reserved_through=4294967295 remaining_to_max=0\n")
+        snapshot.chmod(0o644)
+        self.assertEqual(self.cli("counters", fail=True), "")
+        self.write(snapshot, data)
+        self.assertEqual(self.cli("counters", fail=True), "")
+        self.write(snapshot, data + bytes(1))
+        for value in (f"{eui} 65537 4294967295\n", f"{eui} 65536 1\n", f"{A} 65536 4294967295\n"):
+            self.write(floor, value.encode())
+            self.assertEqual(self.cli("counters", fail=True), "")
+
     def test_atomic_and_stale(self):
         old = self.aps.stat()
         self.cli("enroll", A, ADDR, "--revision", self.rev)

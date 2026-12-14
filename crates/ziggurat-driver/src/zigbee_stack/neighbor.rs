@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use crate::runtime::Runtime;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -204,7 +205,7 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             .with_radius(1)
         };
         // Measured with the auxiliary header the frame is sent with
-        let aux_header = self.outgoing_aux_header(0);
+        let aux_header = self.outgoing_aux_header(0, 0);
         let fits = |start: usize, end: usize| {
             let mut frame = build_frame(start, end);
             frame.aux_header = Some(aux_header.clone());
