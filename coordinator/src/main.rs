@@ -1,15 +1,23 @@
-//! Loopback-only coordinator migration trial. Never load a pilot backup here.
+//! Standalone Fabric coordinator. Never load a historical pilot backup here.
+extern crate alloc;
+mod client;
 mod guard;
+mod lan;
 mod radio;
+#[cfg(target_os = "linux")]
+#[path = "../../crates/ziggurat-server/src/ready.rs"]
+mod ready;
 mod store;
 #[cfg(test)]
 mod tests;
 
 use fabric_transport::{DenyList, ZloeConfig, ZloePhy, Zls2Peer};
 use radio::EthernetOnly;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
 use store::{Storage, Store};
+use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
 use ziggurat_driver::rng::{random_array, random_u16};
@@ -140,10 +148,18 @@ struct Coordinator {
 
 impl Coordinator {
     async fn start(dir: &Path, port: u16, peers: Vec<Zls2Peer>) -> Result<Self, Error> {
-        let mut store = Store::open(dir)?;
+        Self::launch(Store::open(dir)?, port, peers, None).await
+    }
+
+    async fn launch(
+        mut store: Store,
+        port: u16,
+        peers: Vec<Zls2Peer>,
+        local: Option<Ipv4Addr>,
+    ) -> Result<Self, Error> {
         let pan = Pan::validate(store.entries())?;
-        if peers.iter().any(|p| !p.addr.ip().is_loopback()) {
-            return Err("only loopback APs are supported in this trial".into());
+        if local.is_none() && peers.iter().any(|p| !p.addr.ip().is_loopback()) {
+            return Err("expected loopback APs".into());
         }
         // This driver starts with a random 8-bit APS duplicate sequence.
         // Do not transmit on a recovered network until the old cache expires.
@@ -154,7 +170,11 @@ impl Coordinator {
         {
             tokio::time::sleep(Tunables::default().aps_duplicate_rejection_timeout()).await;
         }
-        let host = ZloePhy::new_managed(EthernetOnly::new(pan.eui), config(port), peers).await?;
+        let radio = EthernetOnly::new(pan.eui);
+        let host = match local {
+            Some(ip) => Host::new_managed_lan(radio, ip, peers).await?,
+            None => Host::new_managed(radio, config(port), peers).await?,
+        };
         let registered = host.managed_ap_ids().ok_or("missing AP registry")?;
         store.filter_routes(|hop| registered.iter().any(|p| p.0 == hop))?;
         let store = Storage::arm(store)?;
@@ -236,9 +256,41 @@ async fn main() -> Result<(), Error> {
                 pan.id, pan.channel
             );
         }
-        [cmd, dir, port, peers @ ..] if cmd == "run" && peers.len() % 4 == 0 => {
-            let mut interrupt = signal(SignalKind::interrupt())?;
-            let mut terminate = signal(SignalKind::terminate())?;
+        [cmd, dir, eui, ip] if cmd == "check-lan" => {
+            store::transfer::check(Path::new(dir), Eui64::try_from_hex(eui)?, ip.parse()?)?;
+        }
+        [cmd, dir, eui, ip] if cmd == "transfer" => {
+            store::transfer::transfer(Path::new(dir), Eui64::try_from_hex(eui)?, ip.parse()?)?;
+        }
+        [cmd, dir, eui, ip, ws] if cmd == "serve-lan" => {
+            let local = ip.parse()?;
+            let api = ws.parse()?;
+            // Keep the pilot configuration locked through shutdown.
+            let store::transfer::Owner {
+                store,
+                peers,
+                config: _config,
+                inventory,
+            } = store::transfer::resume(Path::new(dir), Eui64::try_from_hex(eui)?, local)?;
+            run(
+                Coordinator::launch(store, 19790, peers, Some(local)),
+                local,
+                19790,
+                Some(api),
+                Some((Path::new(dir), inventory)),
+            )
+            .await?;
+        }
+        [cmd, dir, port, rest @ ..] if cmd == "run" || cmd == "serve" => {
+            let (api, peers) = if cmd == "serve" {
+                let (ws, peers) = rest.split_first().ok_or("missing client port")?;
+                (Some(ws.parse()?), peers)
+            } else {
+                (None, rest)
+            };
+            if peers.len() % 4 != 0 {
+                return Err("incomplete AP parameters".into());
+            }
             let mut registry = Vec::new();
             for p in peers.chunks_exact(4) {
                 registry.push(Zls2Peer {
@@ -248,34 +300,95 @@ async fn main() -> Result<(), Error> {
                     state: p[3].clone().into(),
                 });
             }
-            let mut host = Coordinator::start(Path::new(dir), port.parse()?, registry).await?;
-            let stack = host.driver.stack().ok_or("network is down")?;
-            let count = stack
-                .radio
-                .managed_ap_ids()
-                .ok_or("missing AP registry")?
-                .len();
-            {
-                let core = stack.state.core.lock();
-                println!(
-                    "Ready 127.0.0.1:{port} ap_count={count} pan={:04x} channel={} nwk_tx={} aps_tx={}",
-                    core.nib.pan_id.0,
-                    core.nib.channel,
-                    core.nib.nwk_security.outgoing_frame_counter(),
-                    core.aib.aps_security.outgoing_frame_counter()
-                );
-            }
-            tokio::select! {
-                _ = interrupt.recv() => (),
-                _ = terminate.recv() => (),
-                _ = &mut host.task => return Err("driver stopped".into()),
-            }
-            host.stop().await?;
+            let port = port.parse()?;
+            run(
+                Coordinator::start(Path::new(dir), port, registry),
+                Ipv4Addr::LOCALHOST,
+                port,
+                api,
+                None,
+            )
+            .await?;
         }
-        _ => return Err(
-            "usage: fabric-coordinator init DIR CHANNEL | run DIR PORT [EUI64 NWK PORT STATE]... | check-pilot EUI NWK_FLOOR APS_FLOOR [AP_EUI AP_NWK]..."
-                .into(),
-        ),
+        _ => {
+            return Err(concat!(
+                "usage: fabric-coordinator init DIR CHANNEL | ",
+                "run DIR PORT [EUI64 NWK PORT STATE]... | ",
+                "serve DIR PORT WS_PORT [EUI64 NWK PORT STATE]... | ",
+                "check-lan DIR EUI IP | transfer DIR EUI IP | serve-lan DIR EUI IP WS_PORT | ",
+                "check-pilot EUI NWK_FLOOR APS_FLOOR [AP_EUI AP_NWK]..."
+            )
+            .into());
+        }
     }
     Ok(())
+}
+
+async fn run(
+    start: impl Future<Output = Result<Coordinator, Error>>,
+    local: Ipv4Addr,
+    port: u16,
+    api: Option<u16>,
+    inventory: Option<(&Path, std::fs::File)>,
+) -> Result<(), Error> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut host = start.await?;
+    let stack = host.driver.stack().ok_or("network is down")?;
+    let radio = stack.radio.clone();
+    let eui = stack.state.ieee_address;
+    if let Some((_, current)) = &inventory {
+        current.unlock()?;
+    }
+    let count = stack
+        .radio
+        .managed_ap_ids()
+        .ok_or("missing AP registry")?
+        .len();
+    let listener = match api {
+        Some(port) => Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?),
+        None => None,
+    };
+    let address = match &listener {
+        Some(listener) => format!(" ws={}", listener.local_addr()?),
+        None => String::new(),
+    };
+    #[cfg(target_os = "linux")]
+    if listener.is_some()
+        && let Some(socket) = std::env::var_os("NOTIFY_SOCKET")
+    {
+        ready::notify_ready(&socket)?;
+    }
+    {
+        let core = stack.state.core.lock();
+        println!(
+            "Ready {local}:{port} ap_count={count} pan={:04x} channel={} nwk_tx={} aps_tx={}{address}",
+            core.nib.pan_id.0,
+            core.nib.channel,
+            core.nib.nwk_security.outgoing_frame_counter(),
+            core.aib.aps_security.outgoing_frame_counter()
+        );
+    }
+    let events = host.driver.notifications();
+    // Dropping this future closes the listener and every connection before
+    // shutdown. No detached command or notification writer owns the stack.
+    let result = tokio::select! {
+        _ = interrupt.recv() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+        _ = &mut host.task => return Err("driver stopped".into()),
+        _ = async {
+            match inventory {
+                Some((root,current)) => store::transfer::watch(root,current,eui,local,&radio).await,
+                None => std::future::pending().await,
+            }
+        } => Err("AP watcher stopped".into()),
+        result = async {
+            match listener {
+                Some(socket) => client::serve(socket,stack,events).await,
+                None => std::future::pending().await,
+            }
+        } => result,
+    };
+    host.stop().await?;
+    result
 }

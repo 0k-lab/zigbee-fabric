@@ -1,6 +1,6 @@
 # Fabric coordinator on public Ziggurat
 
-Experimental Unix binary for synthetic networks on IPv4 loopback.
+Experimental Unix binary for loopback tests and isolated LAN rehearsals.
 The [pilot](../tools/README.md#build-the-coordinator) still uses the root
 workspace. Never start this binary with live pilot state. The [v2 check](../docs/evidence/upstream.md#pilot-state-transfer) converts in memory without starting the stack.
 
@@ -20,7 +20,7 @@ cargo test --offline --locked --workspace --all-targets --manifest-path coordina
 ```
 
 For the [pilot AP compatibility check](../docs/evidence/upstream.md#pilot-ap-compatibility),
-also fetch the root dependencies with `cargo fetch --locked`, set the
+run `sh tools/test-client.sh`, fetch the root dependencies with `cargo fetch --locked`, set the
 [mbedTLS paths](../tools/README.md#integration-tests) and run
 `sh tools/test-compat.sh`. It starts the pilot simulator as a separate process.
 
@@ -40,5 +40,37 @@ transmit guard stopped before encryption. Check storage and the driver
 revision before restarting. Never reset counters to recover.
 
 The first start needs no AP or client. Recovery waits nine seconds for
-duplicate entries to expire. The tests provision synthetic APs internally. Real AP enrollment,
-client access and safe migration remain [open](../docs/evidence/upstream.md).
+duplicate entries to expire. To expose the privileged client interface on
+loopback, use `serve DIR UDP_PORT WS_PORT` in place of `run DIR UDP_PORT`.
+The [pilot adapter](../integrations/zigbee2mqtt/) expects channel 25.
+Wait for the intended AP to exchange link status before pairing.
+Opening returns NoRoute (0x24) while all APs lack a bidirectional
+link. Closing and normal startup remain available.
+
+## LAN transfer rehearsal
+
+Run [the disconnected Linux test](../docs/evidence/lan.md#linux-rehearsal)
+with synthetic files. The following commands describe the ownership
+transition. **Transfer fences the old owner permanently.** Use the current
+private directory in place. Never restore an earlier copy.
+
+| Command after `fabric-coordinator` | Effect |
+| --- | --- |
+| `check-lan DIR EUI IP` | Check a pilot v2 checkpoint, configuration, inventory and authenticated session floors in memory. No lock or socket. Retry if files changed. |
+| `transfer DIR EUI IP` | After a [verified final stop](../docs/evidence/final-sync.md), lock the directory, configuration, inventory and AP sessions. Retire the source and publish the new state. Both services stay down. |
+| `serve-lan DIR EUI IP WS_PORT` | Resume the transferred PAN. Bind UDP 19790 only to the pinned private IPv4 address and the privileged WebSocket only to 127.0.0.1. |
+
+EUI is the pinned 16-digit coordinator IEEE address. Stop pairing and
+client writes, prevent automatic restarts and require a successful sealed
+exit before transfer. The installed pilot lacks this stop contract.
+A valid read-only check alone never authorizes transfer.
+
+If interrupted after `coordinator.snapshot` became `coordinator.retired`,
+leave all files in place. With `coordinator.final` still present, resolve
+the storage fault and repeat the same transfer. A differing `pan.state`
+blocks recovery. Once `coordinator.transferred` exists, only the new owner
+may resume. Use the entire directory for recovery and independently check
+freshness. The original floor and retired snapshot describe the handover,
+not current traffic. Pilot backup, counter and provisioning tools need
+new state readers. Previously issued APs can be revoked and re-enabled
+by atomically replacing `aps.txt`. Confirm the change via the client.

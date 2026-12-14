@@ -39,7 +39,7 @@ use ziggurat_zigbee::crypto::key_transport_key;
 use ziggurat_zigbee::nwk::frame::EncryptedNwkFrame;
 use ziggurat_zigbee::zcl::application::Application;
 
-const CHANNEL: u8 = 15;
+const CHANNEL: u8 = 25;
 const PAN_ID: PanId = PanId(0x1234);
 const EXTENDED_PAN_ID: Eui64 = Eui64([0xAA; 8]);
 const NETWORK_KEY: Key = Key([0x55; 16]);
@@ -561,7 +561,8 @@ fn send_downlink(coordinator: &Stack, child: &Child, downlink: &[u8]) -> SendHan
 }
 
 async fn send_uplink(satellite_a: &Stack, child: &Child, sequence: u8) -> Vec<u8> {
-    let uplink = format!("satellite-uplink-{sequence}").into_bytes();
+    // HA On/Off attribute report, usable by the real adapter.
+    let uplink = vec![0x18, sequence, 10, 0, 0, 16, 1];
     let (sent, _) = child
         .send_aps_unicast(
             Nwk(0x0000),
@@ -1564,10 +1565,8 @@ async fn pilot_ap_peer() {
         aps.push((ap, child_radio, kind));
     }
     fs::write("listening", []).unwrap();
-    if std::env::var_os("PILOT_MIGRATION").is_some() {
-        while !Path::new("opening").exists() {
-            sleep(Duration::from_millis(20)).await;
-        }
+    while !Path::new("opening").exists() {
+        sleep(Duration::from_millis(20)).await;
     }
     let mut zones = Vec::new();
     for (index, (ap, radio, kind)) in aps.into_iter().enumerate() {
@@ -1586,6 +1585,19 @@ async fn pilot_ap_peer() {
             Tunables::default(),
         )
         .await;
+        // The synthetic child's stack starts after association. Give it
+        // the parent learned by the actor so stack-generated APS ACKs can
+        // take the same path as its reports. Never seed the TC's route.
+        protocol::apply_route_table(
+            &child,
+            protocol::LoadRouteTablePayload {
+                entries: vec![protocol::RouteEntry {
+                    destination: Nwk(0),
+                    next_hop: ap.state.network_address,
+                    path_cost: 2,
+                }],
+            },
+        );
         zones.push((ap, child));
     }
     for round in [0, 1] {
@@ -1604,18 +1616,20 @@ async fn pilot_ap_peer() {
         for (i, (ap, child)) in zones.iter().enumerate() {
             let tag = 10 + 2 * round + i as u8;
             send_uplink(ap, child, tag).await;
-            let reply = format!("downlink-{tag}");
+            let reply = [17, tag, 1];
             if child.state.role == NwkDeviceType::Router {
-                wait_for_payload(child, Nwk(0), reply.as_bytes()).await;
+                wait_for_payload(child, Nwk(0), &reply).await;
             } else {
-                wait_for_sleepy_payload(ap, child, tag, reply.as_bytes()).await;
+                wait_for_sleepy_payload(ap, child, tag, &reply).await;
             }
             eprintln!(
-                "pilot child via {:?} received {reply}",
+                "pilot child via {:?} received {reply:?}",
                 ap.state.network_address
             );
         }
     }
+    // Keep the simulated radios up until their final APS ACK is delivered.
+    sleep(Duration::from_millis(600)).await;
 }
 
 #[cfg(feature = "loopback-test")]
@@ -1655,7 +1669,24 @@ async fn pilot_previous_owner() {
     }
     // The migration source models an already running pilot. Let both APs
     // announce their links before the old TC opens the network.
-    sleep(Tunables::default().link_status_period()).await;
+    timeout(2 * Tunables::default().link_status_period(), async {
+        loop {
+            let ready = {
+                let core = tc.state.core.lock();
+                peers.iter().all(|ap| {
+                    core.nib.neighbors.link(ap.nwk).is_some_and(|link| {
+                        link.eui64 == ap.eui64 && link.incoming_cost > 0 && link.outgoing_cost > 0
+                    })
+                })
+            };
+            if ready {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("missing AP link status at pilot");
     fs::write("opening", []).unwrap();
     tc.permit_joins(60, false);
     let mut joins = join_routes::JoinRoutes::default();
@@ -1676,11 +1707,11 @@ async fn pilot_previous_owner() {
                     children[index] = Some(nwk);
                 }
                 ZigbeeNotification::ReceivedApsCommand { source, data, .. }
-                    if data.starts_with(b"satellite-uplink-") =>
+                    if data.starts_with(&[0x18]) =>
                 {
                     let tag = 10 + received;
                     assert_eq!(Some(source), children[received]);
-                    assert_eq!(data, format!("satellite-uplink-{tag}").as_bytes());
+                    assert_eq!(data, [0x18, tag as u8, 10, 0, 0, 16, 1]);
                     let hop = joins.hint(&tc, source).expect("no pilot join hint");
                     assert_eq!(hop, peers[received].nwk);
                     let (sent, _) = tc
@@ -1693,7 +1724,7 @@ async fn pilot_previous_owner() {
                             ApsAck::None,
                             None,
                             30,
-                            format!("downlink-{tag}").into_bytes(),
+                            vec![17, tag as u8, 1],
                             None,
                             received == 0,
                             TxPriority::UserNormal,

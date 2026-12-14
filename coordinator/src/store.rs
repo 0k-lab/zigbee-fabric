@@ -1,9 +1,10 @@
-//! Experimental host storage for one simulated PAN. A private directory holds
+//! Experimental host storage for one PAN. A private directory holds
 //! keys in cleartext. SHA-256 detects corruption. Replacement and rollback
 //! require a trust anchor outside this directory.
 mod codec;
 pub(crate) mod pilot;
 mod replay;
+pub(crate) mod transfer;
 
 use crate::guard::Limits;
 use std::collections::BTreeMap;
@@ -37,7 +38,9 @@ fn invalid() -> io::Error {
 fn check_path(path: &Path, file: &File) -> io::Result<()> {
     let expected = fs::symlink_metadata(path)?;
     let actual = file.metadata()?;
-    if actual.mode() & 0o077 != 0
+    // SAFETY: geteuid has no arguments or preconditions.
+    if actual.uid() != unsafe { libc::geteuid() }
+        || actual.mode() & 0o077 != 0
         || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino())
     {
         return Err(invalid());
@@ -45,7 +48,15 @@ fn check_path(path: &Path, file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn private(path: &Path, directory: bool) -> io::Result<File> {
+pub(crate) fn present(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn private(path: &Path, directory: bool) -> io::Result<File> {
     let metadata = fs::symlink_metadata(path)?;
     let valid = if directory {
         metadata.is_dir()
@@ -98,7 +109,18 @@ impl Store {
 
     pub(crate) fn open(dir: &Path) -> io::Result<Self> {
         let mut store = Self::lock(dir)?;
-        let file = private(&store.path.join(STATE), false)?;
+        if present(&dir.join("coordinator.conf"))?
+            || present(&dir.join("coordinator.retired"))?
+            || present(&dir.join("coordinator.transferred"))?
+        {
+            return Err(io::Error::other("use serve-lan for a transferred PAN"));
+        }
+        store.load_state()?;
+        Ok(store)
+    }
+
+    fn load_state(&mut self) -> io::Result<()> {
+        let file = private(&self.path.join(STATE), false)?;
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -109,8 +131,8 @@ impl Store {
                 "legacy test PAN lacks replay state, use a fresh test directory",
             ));
         }
-        (store.entries, store.replay) = codec::decode(&bytes).ok_or_else(invalid)?;
-        Ok(store)
+        (self.entries, self.replay) = codec::decode(&bytes).ok_or_else(invalid)?;
+        Ok(())
     }
 
     #[cfg(test)]

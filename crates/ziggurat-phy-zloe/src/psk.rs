@@ -5,6 +5,8 @@ use ring::{aead, digest, hmac};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(public_phy)]
+use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -27,6 +29,55 @@ pub struct Zls2Peer {
 }
 
 impl Zls2Peer {
+    /// Check a stopped peer's committed checkpoint without claiming or
+    /// repairing the session. Recovery of a pending write needs its owner.
+    #[cfg(public_phy)]
+    pub fn verify_floor(
+        eui: Eui64,
+        state: &[u8; 64],
+        floor: &[u8; 32],
+        active: bool,
+    ) -> io::Result<()> {
+        Self::transfer_state(state, active)?;
+        if floor_tag(state, eui).as_ref() != floor {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn transfer_state(state: &[u8; 64], active: bool) -> io::Result<()> {
+        Session::validate_state(state)?;
+        let reserved = number(&state[40..48]);
+        let high = number(&state[56..]);
+        if state[32] & 0x80 != 0
+            || (high != 0 && state[48] & 0x80 == 0)
+            || (active && (reserved == 0 || high == 0))
+            || reserved.checked_add(LEASE).is_none()
+            || high.checked_add(LEASE).is_none()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// Validate the LAN binding before inspecting or locking any PSK files.
+    #[cfg(public_phy)]
+    pub fn check_lan(local: Ipv4Addr, coordinator: Eui64, peers: &[Self]) -> io::Result<()> {
+        let private = |ip: Ipv4Addr| ip.is_private() && !matches!(ip.octets()[3], 0 | 255);
+        if !private(local) || coordinator.0 == [0; 8] || coordinator.0 == [255; 8] {
+            return Err(io::Error::other("invalid LAN coordinator identity or IPv4"));
+        }
+        for peer in peers {
+            if peer.eui64 == coordinator
+                || !matches!(peer.addr, SocketAddr::V4(addr)
+                if addr.port() == 19790 && private(*addr.ip()) && *addr.ip() != local)
+            {
+                return Err(io::Error::other("AP outside managed ZLS2 binding"));
+            }
+        }
+        Ok(())
+    }
+
     /// Bind a spent mixed session to its original AP. Call only after
     /// verifying the final stop seal. The independent provisioning pin
     /// binds the AP's wire addresses, PSK and Linux sender, not freshness.
@@ -36,21 +87,15 @@ impl Zls2Peer {
         state: &[u8; 64],
         ap_pin: &[u8; 32],
     ) -> io::Result<[u8; 32]> {
-        Session::validate_state(state)?;
+        Self::transfer_state(state, true)?;
         let mut pin = digest::Context::new(&digest::SHA256);
         pin.update(&eui.to_bytes());
         pin.update(&nwk.to_bytes());
         pin.update(&state[..40]);
-        let reserved = number(&state[40..48]);
         if pin.finish().as_ref() != ap_pin
             || eui.0 == [0; 8]
             || eui.0 == [255; 8]
             || !(1..0xfff8).contains(&nwk.0)
-            || state[32] & 0x80 != 0
-            || state[48] & 0x80 == 0
-            || reserved == 0
-            || reserved.checked_add(LEASE).is_none()
-            || number(&state[56..]).checked_add(LEASE).is_none()
         {
             return Err(invalid());
         }
@@ -71,9 +116,20 @@ pub(super) struct Entry {
 pub(super) struct Registry {
     pub entries: HashMap<SocketAddr, Entry>,
     next: u64,
+    #[cfg(public_phy)]
+    lan: Option<(Ipv4Addr, Eui64)>,
 }
 
 impl Registry {
+    #[cfg(public_phy)]
+    pub(super) fn lan(local: Ipv4Addr, coordinator: Eui64) -> io::Result<Self> {
+        Zls2Peer::check_lan(local, coordinator, &[])?;
+        Ok(Self {
+            lan: Some((local, coordinator)),
+            ..Self::default()
+        })
+    }
+
     /// The router has exactly one immutable peer, at address zero.
     pub(super) fn pin_coordinator(
         &mut self,
@@ -89,6 +145,12 @@ impl Registry {
     /// Caller holds the registry write lock. Validate and acquire *all* new
     /// states before publishing any change to routing, dedup or live sessions.
     pub fn replace(&mut self, peers: Vec<Zls2Peer>, shared: &Mutex<Shared>) -> io::Result<()> {
+        #[cfg(public_phy)]
+        if let Some((local, coordinator)) = self.lan {
+            Zls2Peer::check_lan(local, coordinator, &peers)?;
+        } else if peers.iter().any(|p| !p.addr.ip().is_loopback()) {
+            return Err(io::Error::other("expected loopback ZLS2 APs"));
+        }
         if peers.iter().any(|peer| !(1..0xfff8).contains(&peer.nwk.0))
             || self.entries.values().any(|e| e.peer.nwk == Nwk(0))
         {
@@ -577,6 +639,91 @@ mod tests {
             addr: ([127, 0, 0, id], 19790).into(),
             state: fixture.0.clone(),
         }
+    }
+
+    #[cfg(public_phy)]
+    #[test]
+    fn transfer_rejects_unspent_or_exhausted_ap_even_with_matching_floor() {
+        let eui = Eui64([7; 8]);
+        let check = |sent: u64, high: u64| {
+            let mut state = [42; 64];
+            state[40..48].copy_from_slice(&sent.to_be_bytes());
+            state[48..56].copy_from_slice(&(if high == 0 { 0u64 } else { 1 << 63 }).to_be_bytes());
+            state[56..].copy_from_slice(&high.to_be_bytes());
+            let tag = floor_tag(&state, eui);
+            Zls2Peer::verify_floor(eui, &state, tag.as_ref().try_into().unwrap(), true)
+        };
+        assert!(check(LEASE, 1).is_ok());
+        assert!(check(0, 1).is_err());
+        assert!(check(LEASE, 0).is_err());
+        assert!(check(u64::MAX - LEASE + 1, 1).is_err());
+        assert!(check(LEASE, u64::MAX - LEASE + 1).is_err());
+    }
+
+    #[cfg(public_phy)]
+    #[tokio::test]
+    async fn lan_is_the_only_opt_in_to_private_ipv4() {
+        use crate::{Enrollment, bind_socket, public_bind};
+        let normal = Enrollment::AccessPoints(vec![]);
+        let local = Ipv4Addr::new(10, 1, 2, 3);
+        let lan = Enrollment::Lan(vec![], local, Eui64([1; 8]));
+        assert_eq!(public_bind(None), Ipv4Addr::LOCALHOST);
+        assert_eq!(public_bind(Some(&normal)), Ipv4Addr::LOCALHOST);
+        assert_eq!(public_bind(Some(&lan)), local);
+        // Test the socket path entirely on loopback.
+        let (sock, dual) = bind_socket(0, false, Some(public_bind(Some(&normal)))).unwrap();
+        assert!(!dual);
+        assert_eq!(sock.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
+    }
+
+    #[cfg(public_phy)]
+    #[test]
+    fn lan_replacement_keeps_the_original_binding_on_rejection() {
+        let coordinator = Eui64([1; 8]);
+        let local = Ipv4Addr::new(10, 1, 2, 3);
+        let f = Fixture::new();
+        let shared = Mutex::new(Shared::default());
+        let mut ap = peer(&f, 2);
+        ap.addr = "192.168.1.2:19790".parse().unwrap();
+        let replace = |reg: &mut Registry, ap| reg.replace(vec![ap], &shared);
+        assert!(replace(&mut Registry::default(), ap.clone()).is_err());
+        for ip in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "10.1.2.0",
+            "10.1.2.255",
+            "192.0.2.1",
+        ] {
+            assert!(Registry::lan(ip.parse().unwrap(), coordinator).is_err());
+        }
+        let mut reg = Registry::lan(local, coordinator).unwrap();
+        replace(&mut reg, ap.clone()).unwrap();
+        let binding = reg.entries[&ap.addr].binding;
+        for addr in [
+            "127.0.0.1:19790",
+            "192.0.2.1:19790",
+            "10.1.2.3:19790",
+            "192.168.1.2:1",
+            "10.1.2.255:19790",
+            "[::1]:19790",
+        ] {
+            let mut wrong = ap.clone();
+            wrong.addr = addr.parse().unwrap();
+            assert!(replace(&mut reg, wrong).is_err());
+        }
+        let mut wrong = ap.clone();
+        wrong.eui64 = coordinator;
+        assert!(replace(&mut reg, wrong).is_err());
+        assert_eq!(reg.entries[&ap.addr].binding, binding);
+        assert_eq!(reg.entries[&ap.addr].session.lock().peer, ap.addr);
+        let mut moved = ap.clone();
+        moved.addr = "172.16.2.10:19790".parse().unwrap();
+        replace(&mut reg, moved.clone()).unwrap();
+        assert!(!reg.entries.contains_key(&ap.addr));
+        assert_ne!(reg.entries[&moved.addr].binding, binding);
+        reg.replace(vec![], &shared).unwrap();
+        assert!(reg.entries.is_empty());
+        assert!(replace(&mut reg, peer(&f, 2)).is_err());
     }
 
     #[test]

@@ -30,7 +30,7 @@ use ziggurat_phy::{RadioConfig, RadioPhy, Receiver};
 use ziggurat_phy_spinel::SpinelPhy;
 use ziggurat_phy_zloe::{DenyList, ZloeConfig, ZloePhy};
 
-use ziggurat_protocol::{self as proto};
+use ziggurat_protocol::{self as proto, lighting_group};
 use ziggurat_zigbee::zcl::application::Application;
 
 use reconnect::{Outage, ReconnectPolicy};
@@ -74,32 +74,6 @@ const fn capture_config(channel: u8) -> RadioConfig {
 fn radio_error(e: impl std::fmt::Display) -> proto::Error {
     tracing::warn!("Radio error: {e}");
     proto::Status::RadioError.into()
-}
-
-// Managed group delivery has no per-device acknowledgement. Only admit
-// explicit lighting targets, never toggle, relative steps or vendor frames.
-fn lighting_group(p: &proto::SendGroupcastPayload) -> bool {
-    if !(1..=0xfff7).contains(&p.group_id)
-        || p.profile_id != 0x0104
-        || p.src_ep != 1
-        || p._aps_seq != 0
-        || p.radius != 30
-        || p.priority != 0
-    {
-        return false;
-    }
-    let [0x11, _, command, body @ ..] = p.asdu.as_slice() else {
-        return false;
-    };
-    let len = match (p.cluster_id, *command) {
-        (6, 0 | 1) => return body.is_empty(),
-        (8, 0 | 4) => 3,
-        (0x0300, 6 | 10) => 4,
-        (0x0300, 7) => 6,
-        _ => return false,
-    };
-    // Optional OptionsMask and OptionsOverride must both be zero.
-    body.len() == len || body.get(len..) == Some(&[0, 0])
 }
 
 /// One connection's send-confirmation machinery: a per-connection [`proto::SendTracker`]
@@ -711,6 +685,11 @@ impl ZigguratServer {
                 self.stream_scan(request_id, outbound, events).await
             }
             R::SendUnicast(mut payload) => {
+                let _admission = self
+                    .fabric
+                    .as_ref()
+                    .map(fabric::Fabric::admit)
+                    .transpose()?;
                 let stack = self.running()?;
                 if self.fabric.is_some()
                     && payload.route == proto::RouteControl::StackDecides
@@ -729,6 +708,11 @@ impl ZigguratServer {
                 Ok(proto::Response::Empty)
             }
             R::SendGroupcast(payload) => {
+                let _admission = self
+                    .fabric
+                    .as_ref()
+                    .map(fabric::Fabric::admit)
+                    .transpose()?;
                 let tracked = proto::send_groupcast(&*self.running()?, payload)?;
                 self.register_send(request_id, sends, tracked);
                 Ok(proto::Response::Empty)
@@ -739,6 +723,11 @@ impl ZigguratServer {
                 Ok(proto::Response::Empty)
             }
             R::PermitJoins(payload) => {
+                let _admission = self
+                    .fabric
+                    .as_ref()
+                    .map(fabric::Fabric::admit)
+                    .transpose()?;
                 self.running()?
                     .permit_joins(u64::from(payload.duration), payload.accept_direct_joins);
                 Ok(proto::Response::Empty)
@@ -1638,6 +1627,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let permit_joins = args.test_permit_joins;
             let state = args.zloe_state.clone();
             // Do not expose the API during the snapshot load window.
+            if server.fabric.is_some() {
+                return satellite::serve_fabric(server, &path, state.unwrap(), &args.listen)
+                    .await
+                    .map_err(|err| format!("Fabric coordinator failed: {err}").into());
+            }
             satellite::test_coordinator(&server, &path, channel, permit_joins, state)
                 .await
                 .map_err(|err| format!("Test network bring-up failed: {err}"))?;

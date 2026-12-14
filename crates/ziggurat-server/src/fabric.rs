@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::Duration;
 use ziggurat_phy_zloe::Zls2Peer;
 
@@ -14,45 +14,14 @@ use ziggurat_phy_zloe::Zls2Peer;
 pub struct Fabric {
     pub ieee: Eui64,
     dir: PathBuf,
+    closed: Arc<RwLock<bool>>,
 }
 
-/// Type=notify. The coordinator holds its locks and has bound the local API.
-/// APs may still be booting after a shared power loss.
 #[cfg(target_os = "linux")]
-pub fn notify_ready(socket: &std::ffi::OsStr) -> io::Result<()> {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::{SocketAddr, UnixDatagram};
-
-    let addr = match socket.as_bytes() {
-        [b'@', name @ ..] if !name.is_empty() => SocketAddr::from_abstract_name(name)?,
-        [b'/', ..] => SocketAddr::from_pathname(socket)?,
-        _ => return Err(io::Error::other("invalid NOTIFY_SOCKET")),
-    };
-    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr)?;
-    Ok(())
-}
-
-#[cfg(all(target_os = "linux", test))]
-#[test]
-fn manager_receives_readiness() {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixDatagram};
-
-    let name = format!("ziggurat-test-{}", std::process::id());
-    let address = SocketAddr::from_abstract_name(&name).unwrap();
-    let manager = UnixDatagram::bind_addr(&address).unwrap();
-    manager.set_nonblocking(true).unwrap();
-    notify_ready(format!("@{name}").as_ref()).unwrap();
-    let mut buf = [0; 64];
-    let len = manager.recv(&mut buf).unwrap();
-    assert_eq!(&buf[..len], b"READY=1");
-    drop(manager);
-    assert!(notify_ready(format!("@{name}").as_ref()).is_err());
-    for invalid in ["", "@", "relative.sock"] {
-        assert!(notify_ready(invalid.as_ref()).is_err());
-    }
-}
+#[path = "ready.rs"]
+mod ready;
+#[cfg(target_os = "linux")]
+pub use ready::notify_ready;
 
 fn private(path: &Path, directory: bool) -> io::Result<()> {
     let m = fs::symlink_metadata(path)?;
@@ -118,7 +87,64 @@ impl Fabric {
         ] {
             private(&dir.join(name), false)?;
         }
-        Ok(Some(Self { dir, ieee }))
+        Ok(Some(Self {
+            dir,
+            ieee,
+            closed: Arc::default(),
+        }))
+    }
+
+    // WebSocket requests outlive their listener. Hold this guard for each
+    // synchronous mutation, never across a socket write or a table scan.
+    pub fn admit(&self) -> Result<RwLockReadGuard<'_, bool>, ziggurat_protocol::Error> {
+        let closed = self.closed.read().unwrap();
+        if *closed {
+            return Err(ziggurat_protocol::Status::NotStarted.into());
+        }
+        Ok(closed)
+    }
+
+    pub fn close_admission(&self) {
+        *self.closed.write().unwrap() = true;
+    }
+
+    // Under coordinator.conf's exclusive lock, before opening any AP
+    // sessions. A crash during this boot must not look like a clean stop.
+    pub fn invalidate_final(&self) -> io::Result<()> {
+        // Transfer may have acquired the lock after argument validation.
+        // A stale startup must never consume a pending transfer's seal.
+        for name in [
+            "coordinator.retired",
+            "coordinator.transferred",
+            "pan.state",
+        ] {
+            match fs::symlink_metadata(self.dir.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => return Err(io::Error::other("pilot ownership retired")),
+            }
+        }
+        let path = self.dir.join("coordinator.final");
+        match fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        File::open(&self.dir)?.sync_all()
+    }
+
+    pub fn publish_final(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+        let path = self.dir.join("coordinator.final");
+        if let Err(e) = crate::satellite::replace_snapshot(&path, digest.as_ref()) {
+            // A failed directory fsync may already have exposed the rename.
+            self.invalidate_final()?;
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn pin(&self) -> String {
@@ -199,7 +225,8 @@ impl Fabric {
             let name = entry.file_name();
             let Some((pid, stamp)) = name.to_str().and_then(|name| {
                 name.strip_prefix("coordinator.snapshot.tmp.")
-                    .or_else(|| name.strip_prefix("coordinator.floor.tmp."))?
+                    .or_else(|| name.strip_prefix("coordinator.floor.tmp."))
+                    .or_else(|| name.strip_prefix("coordinator.final.tmp."))?
                     .split_once('.')
             }) else {
                 continue;
@@ -296,6 +323,11 @@ impl Fabric {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(link) = weak.upgrade() else { break };
+                // Wait for an in-flight reload before clearing the registry,
+                // and never reinstall APs during the final checkpoint.
+                let Ok(_admission) = fabric.admit() else {
+                    break;
+                };
                 let result = fabric.inventory().and_then(|next| {
                     // Keep the old inode open. Ignore partial in-place writes.
                     if next.metadata()?.ino() != current.metadata()?.ino() {

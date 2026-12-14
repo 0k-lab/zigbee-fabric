@@ -20,6 +20,12 @@ and keep incoming NWK replay history at managed Ethernet ingress. This
 keeps the pinned source intact at the cost of an extra authentication
 and disk sync per accepted secured frame.
 
+**2026-12-15.** Use an [in-place transfer](../evidence/lan.md#linux-rehearsal)
+with one owner. The old service must [seal its final snapshot](../evidence/final-sync.md)
+before conversion. The new host keeps the AP sessions and the existing
+[managed client protocol](../evidence/upstream.md#managed-clients).
+It cannot downgrade to the retired snapshot after spending counters.
+
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store
 sensitive records and retired prototypes privately. Record the next step

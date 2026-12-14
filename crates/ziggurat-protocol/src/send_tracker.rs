@@ -16,10 +16,10 @@ use alloc::sync::Arc;
 
 use ziggurat_driver::sync::Notify;
 use ziggurat_driver::zigbee_stack::{SendHandle, SendId};
-use ziggurat_zigbee::flat_map::FlatMap;
+use ziggurat_driver::ziggurat_zigbee::flat_map::FlatMap;
 
-use crate::bridge::send_status;
-use crate::wire::{
+use super::delivery::send_status;
+use super::wire::{
     ApsAckConfirmPayload, BroadcastConfirmPayload, Notification, RequestId, SendConfirmPayload,
 };
 
@@ -82,6 +82,11 @@ impl SendTracker {
                 emitted_send_confirm: false,
             },
         );
+    }
+
+    /// Limit outstanding sends per client before admitting another request.
+    pub fn pending(&self) -> usize {
+        self.entries.len()
     }
 
     /// The driver's id of the send tracked under `id`, to cancel it with

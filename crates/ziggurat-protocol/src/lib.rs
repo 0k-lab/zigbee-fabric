@@ -14,6 +14,7 @@ extern crate alloc;
 use alloc::string::String;
 
 pub mod bridge;
+mod delivery;
 pub mod rotation;
 pub mod send_tracker;
 pub mod wire;

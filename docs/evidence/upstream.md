@@ -219,8 +219,9 @@ This does not measure physical latency or cover stack-internal sends.
 scenarios. First, the public host handles admission and restart. Second,
 a separate pilot process handles admission, two exchanges and shutdown.
 An early attempt to join before the old TC had heard both APs timed out
-on key transport. This source now runs for one link-status period
-*before* opening for joins. Neither case waits a period after joining.
+on key transport. The original workaround waited one link-status
+period before opening. Both fixtures now check the links directly.
+Neither case waits a period after joining.
 
 The new host waits for the old process to exit. It converts the v2
 snapshot, reuses both ZLS2 sessions and checks addresses, both replay
@@ -229,8 +230,8 @@ counter 1234. The upstream duplicate cache delay replaces the old
 eight-bit sequence margin. Both children exchanged tags 12–13 over the
 same APs without rejoining. Two runs delivered 32/32 payloads in total across both scenarios.
 See `build/pilot-final-one.log` and `build/pilot-final-two.log`.
-This test uses a quiesced source and a
-synthetic PAN. Neither the ESP runtime nor Zigbee2MQTT participates.
+Those earlier runs used a quiesced synthetic PAN without the ESP runtime
+or a Zigbee2MQTT client.
 
 Regression checks passed 383 pilot and 47 public workspace tests.
 The [conversion test](../../coordinator/src/store/tests.rs) rejected
@@ -261,14 +262,61 @@ cargo-zigbuild build --manifest-path coordinator/Cargo.toml --offline --locked -
 python3 -IB tools/ap-registry.py --fabric "$dir" check --importer "$binary"
 ```
 
-**Cutover remains blocked.** The installed pilot's `0990070`
-`satellite.rs::spawn_persistence` checkpoints periodically without a
-synchronous final flush. Quiesce ingress and client writes, establish a
-current final checkpoint and fence the old owner before activation.
-The experimental host still binds only to loopback and lacks the managed
-client and observer API. Verify both consumers, LAN peer authentication,
-closed admission and recovery before replacing the pilot. A live
-conversion cannot establish a recoverable final checkpoint.
+## Managed clients
+
+**Simulated runtime behavior, 2026-12-15.** Fabric `dd145a09b651` plus
+this change. Use the [pilot AP setup](#pilot-ap-compatibility) above
+with Node 24.13.0 and zigbee-herdsman 11.2.0. Run `sh tools/test-client.sh`
+then `sh tools/test-compat.sh`. The [fixture](../../integrations/zigbee2mqtt/tests/fabric-client.cjs)
+attaches the staged adapter and an independent observer to the public
+host over loopback. The full MQTT service, browser and ESP runtime
+are outside this test.
+
+A repeat with immediate opening timed out waiting for the first sleepy
+child's tunneled key (`build/release-compat.log`). Upstream
+[route.rs](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/route.rs#L140)
+drops route requests with zero outgoing cost. This is consistent with
+the failure. The trace does not identify which packet was lost.
+The [managed bridge](../../coordinator/src/client/bridge.rs) rejects
+opening with NoRoute (0x24) until at least one registered AP has
+matching identity and nonzero costs both ways. It broadcasts to routers
+and keeps direct association closed. A single ready AP cannot guarantee
+another AP is ready. Both fixtures require both links before commissioning.
+Neither adds a wait after joining. The synthetic child receives the
+parent route it learned during association for stack-generated APS ACKs.
+The TC gets no seeded route to the child.
+
+The first run detected both links in 14.90 s. It delivered 16/16 tagged
+payloads across restart and transfer. All six commands from the public
+host received APS ACKs. Both clients saw the reports and the same child
+addresses after restart. Each observer survey completed four tables.
+[Local ZDO reads](../../coordinator/src/client/local.rs) page the actual
+coordinator neighbor and route tables for the requesting client only.
+The C codec verified 125 and 116 packets. The repeat saw both links
+at 14.93 s, delivered another 16/16 and verified 111 and 120 packets.
+See `build/link-compat.log` and `build/link-compat-repeat.log`.
+The regression commands below passed 384 pilot and 55 public workspace
+tests. All six registry tests passed with the importer enabled. See
+`build/host-fenced.log`, `build/public-link.log` and `build/registry-link.log`.
+The [Linux rehearsal](lan.md#linux-rehearsal) tests the final stop
+and ownership transition separately.
+
+**Read-only on the pilot, 2026-12-15.** The isolated guest procedure
+above ran `fabric-coordinator check-lan DIR EUI IP` as the service user.
+The output was `Read-only LAN check passed: APs=2 replay=2`.
+Four service PIDs stayed unchanged. Binary SHA-256
+`c4cf7fb27151ae30bace7d2e6cc0b4950308f7771963216c6da30970838c679a`.
+See `build/ct-lan-link.log`. The deployed adapter matched the checkout.
+The deployed observer pins its local port. No live client was redirected.
+
+**Cutover remains blocked.** The installed pilot at `0990070` writes
+periodically in `satellite.rs::spawn_persistence`. It cannot certify
+a [final checkpoint](final-sync.md). With separate downtime approval,
+quiesce pairing, client writes and AP ingress, verify the last durable
+state and test forward recovery before upgrading to the sealing pilot.
+Keep automatic restarts fenced. Never manufacture a seal from a running
+checkpoint. Backup, issuance and counter tools still need transferred
+state support before routine use.
 
 ## Reproduce
 

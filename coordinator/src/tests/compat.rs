@@ -4,10 +4,6 @@ use std::process::{Child, Command, Stdio};
 use tokio::time::sleep;
 use ziggurat_ieee_802154::types::{Key, PanId};
 
-type Stack = ziggurat_driver::zigbee_stack::ZigbeeStack<Host, TokioRuntime>;
-#[path = "../../../crates/ziggurat-server/src/join_routes.rs"]
-mod join_routes;
-
 struct Peer(Child);
 
 impl Peer {
@@ -32,8 +28,8 @@ impl Drop for Peer {
 #[test]
 #[ignore = "run with tools/test-compat.sh"]
 fn pilot_ap_compatibility() {
-    run_trial(60, async |f| mixed_trial(f, false).await);
-    run_trial(60, async |f| mixed_trial(f, true).await);
+    run_trial(90, async |f| mixed_trial(f, false).await);
+    run_trial(90, async |f| mixed_trial(f, true).await);
 }
 
 async fn mixed_trial(fixture: &Fixture, migrate: bool) {
@@ -56,10 +52,6 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
     let forward = tokio::spawn(capture(proxy, host, esp, stop));
     let spawn = |test: &str| {
         let mut child = Command::new(std::env::var_os("FABRIC_PILOT_PEER").unwrap());
-        child.env_remove("PILOT_MIGRATION");
-        if migrate {
-            child.env("PILOT_MIGRATION", "1");
-        }
         Peer(
             child
                 .args(["--exact", test, "--ignored", "--nocapture"])
@@ -75,7 +67,6 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
                 .unwrap(),
         )
     };
-    let mut addresses = [None; 2];
     let mut peer = spawn("pilot_ap_peer");
     let mut floors_after_transfer = None;
     if migrate {
@@ -95,6 +86,7 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
         let floors = (nwk.parse().unwrap(), aps.parse().unwrap());
         floors_after_transfer = Some(floors);
         let (rows, replay) = crate::store::pilot::convert(&bytes, TC, floors, &registry).unwrap();
+        let mut addresses = [None; 2];
         for row in &rows {
             if let Persisted::Address { ieee, nwk } = row {
                 for i in 0..2 {
@@ -104,7 +96,13 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
                 }
             }
         }
-        assert!(addresses.iter().all(Option::is_some));
+        let [left, right] = addresses.map(Option::unwrap);
+        assert_ne!(left, right);
+        fs::write(
+            fixture.0.join("children.json"),
+            format!("[{},{}]", left.0, right.0),
+        )
+        .unwrap();
         assert_eq!(replay.len(), 2);
         Store::create_with_replay(&dir, rows, replay).unwrap();
         eprintln!("pilot owner exited, imported both children and replay floors");
@@ -113,7 +111,7 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
             eui: TC,
             id: PanId(0x1234),
             extended: Eui64([0xaa; 8]),
-            channel: 15,
+            channel: 25,
         }
         .create(&dir, Key([0x55; 16]), 255)
         .unwrap();
@@ -142,79 +140,68 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
         );
     }
     for round in u8::from(migrate)..=1 {
-        let mut joins = join_routes::JoinRoutes::default();
-        let mut events = coordinator.driver.notifications();
-        let stack = coordinator.driver.stack().unwrap();
         if round == 0 {
             peer.wait_for(fixture.0.join("listening")).await;
-            stack.open_network(60).unwrap().handed_off().await.unwrap();
-        } else {
-            peer.0.stdin.take().unwrap().write_all(b"resume\n").unwrap();
-        }
-        for i in 0..2 {
-            let tag = 10 + 2 * round + i as u8;
-            let uplink = format!("satellite-uplink-{tag}");
-            loop {
-                let Ok(event) = timeout(Duration::from_millis(100), events.recv()).await else {
-                    assert!(
-                        peer.0.try_wait().unwrap().is_none(),
-                        "AP process exited early"
-                    );
-                    continue;
-                };
-                joins.observe(&stack, &event);
-                match event {
-                    ZigbeeNotification::DeviceJoined {
-                        ieee, nwk, parent, ..
-                    } => {
-                        let index = [Eui64([0xa0; 8]), Eui64([0xa1; 8])]
-                            .iter()
-                            .position(|&e| e == ieee)
-                            .expect("unexpected child");
-                        assert_eq!(round, 0);
-                        assert_eq!(parent, peers[index].nwk);
-                        addresses[index] = Some(nwk);
-                        eprintln!("joined {nwk:?} via {parent:?}");
-                    }
-                    ZigbeeNotification::ReceivedApsCommand { source, data, .. }
-                        if data == uplink.as_bytes() =>
-                    {
-                        assert_eq!(Some(source), addresses[i]);
-                        eprintln!("coordinator received {uplink} from {source:?}");
+            let stack = coordinator.driver.stack().unwrap();
+            let start = std::time::Instant::now();
+            timeout(2 * crate::Tunables::default().link_status_period(), async {
+                loop {
+                    let ready = {
+                        let core = stack.state.core.lock();
+                        peers.iter().all(|ap| {
+                            core.nib.neighbors.link(ap.nwk).is_some_and(|link| {
+                                link.eui64 == ap.eui64
+                                    && link.incoming_cost > 0
+                                    && link.outgoing_cost > 0
+                            })
+                        })
+                    };
+                    if ready {
                         break;
                     }
-                    _ => {}
+                    sleep(Duration::from_millis(20)).await;
                 }
-            }
-            let hint = joins.hint(&stack, addresses[i].unwrap());
-            assert_eq!(hint, (round == 0).then_some(peers[i].nwk));
-            let (sent, _) = stack
-                .send_aps_unicast(
-                    addresses[i].unwrap(),
-                    0x0104,
-                    6,
-                    1,
-                    1,
-                    ApsAck::None,
-                    None,
-                    30,
-                    format!("downlink-{tag}").into_bytes(),
-                    None,
-                    i == 0,
-                    TxPriority::UserNormal,
-                    hint.map_or(RouteDirective::StackDecides, |hop| {
-                        RouteDirective::Hint(ziggurat_driver::zigbee_stack::HostRoute::NextHop(hop))
-                    }),
-                )
-                .unwrap();
-            sent.delivered().await.unwrap();
+            })
+            .await
+            .expect("missing AP link status at coordinator");
+            eprintln!("Both AP links ready after {:?}", start.elapsed());
+            fs::write(fixture.0.join("opening"), []).unwrap();
         }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(crate::client::serve(
+            listener,
+            coordinator.driver.stack().unwrap(),
+            coordinator.driver.notifications(),
+        ));
+        let mut clients = Peer(
+            Command::new("node")
+                .arg(std::env::var_os("FABRIC_CLIENT").unwrap())
+                .args([port.to_string(), round.to_string()])
+                .current_dir(&fixture.0)
+                .env_remove("ZIGGURAT_PILOT")
+                .env_remove("ZIGGURAT_TEST_WRITES")
+                .env_remove("ZIGGURAT_BENCH_TARGETS")
+                .spawn()
+                .unwrap(),
+        );
+        clients
+            .wait_for(fixture.0.join(format!("clients-{round}")))
+            .await;
+        if round == 1 {
+            peer.0.stdin.take().unwrap().write_all(b"resume\n").unwrap();
+        }
+        while clients.0.try_wait().unwrap().is_none() {
+            if let Some(status) = peer.0.try_wait().unwrap() {
+                assert!(status.success());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(clients.0.wait().unwrap().success());
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
         if round == 0 {
-            assert_ne!(addresses[0], addresses[1]);
             peer.wait_for(fixture.0.join("ready")).await;
-            stack.open_network(0).unwrap().delivered().await.unwrap();
-            drop(stack);
-            drop(events);
             coordinator.stop().await.unwrap();
             coordinator = Coordinator::start(&dir, host, peers.clone()).await.unwrap();
         }

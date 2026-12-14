@@ -621,6 +621,32 @@ pub struct SendGroupcastPayload {
     pub asdu: Vec<u8>,
 }
 
+/// No per-device ACK for managed groups. Permit only absolute lighting targets.
+#[cfg(feature = "managed-info")]
+pub fn lighting_group(p: &SendGroupcastPayload) -> bool {
+    if !(1..=0xfff7).contains(&p.group_id)
+        || p.profile_id != 0x0104
+        || p.src_ep != 1
+        || p._aps_seq != 0
+        || p.radius != 30
+        || p.priority != 0
+    {
+        return false;
+    }
+    let [0x11, _, command, body @ ..] = p.asdu.as_slice() else {
+        return false;
+    };
+    let len = match (p.cluster_id, *command) {
+        (6, 0 | 1) => return body.is_empty(),
+        (8, 0 | 4) => 3,
+        (0x0300, 6 | 10) => 4,
+        (0x0300, 7) => 6,
+        _ => return false,
+    };
+    // Optional OptionsMask and OptionsOverride must both be zero.
+    body.len() == len || body.get(len..) == Some(&[0, 0])
+}
+
 /// Who a GPDF is for. A Maintenance frame carries no GPD ID, so it reaches whichever
 /// GPD listens.
 #[abstract_bits(bits = 2)]

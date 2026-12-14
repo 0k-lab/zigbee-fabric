@@ -3,6 +3,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+client="$PWD/build/zigbee2mqtt"
+cmp integrations/zigbee2mqtt/ziggurat.cjs "$client/node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs"
+cmp integrations/zigbee2mqtt/observer/observe.cjs "$client/observe.cjs"
+export FABRIC_CLIENT="$client/fabric-client.cjs"
+cp integrations/zigbee2mqtt/tests/fabric-client.cjs "$FABRIC_CLIENT"
 mkdir -p build
 out=$(mktemp -d "$PWD/build/compat.XXXXXX")
 trap 'rm -rf "$out"' EXIT

@@ -1,0 +1,336 @@
+// Adapted from zigpy/ziggurat's protocol bridge (Apache-2.0).
+// Modified for Zigbee Fabric by kricha in 2026.
+//! Managed pilot protocol on the public driver. The client attaches to a
+//! running network and never loads, exports or persists coordinator secrets.
+
+use super::{Stack, delivery::enqueue_error};
+use fabric_wire::*;
+use ziggurat_driver::zigbee_stack::{
+    ApsAck, HostRoute, NwkDeviceType, RouteDirective, SendHandle, TxPriority,
+};
+use ziggurat_driver::ziggurat_zigbee::{
+    nwk::{frame::BROADCAST_ALL_ROUTERS_AND_COORDINATOR, routing},
+    zdp::{ZDP_PROFILE_ID, ZdpClusterId},
+};
+use ziggurat_ieee_802154::types::Nwk;
+
+// The generic decoder accepts trailing fields. Require a canonical managed
+// request, including the optional route fields and the exact ASDU length.
+pub(super) fn parse(opcode: u8, body: &[u8]) -> Result<Request, Error> {
+    use RequestCommand as C;
+    let command = C::try_from(opcode).map_err(|_| Status::UnknownCommand)?;
+    let request = match command {
+        C::GetFirmwareInfo
+        | C::GetHwAddress
+        | C::GetManagedInfo
+        | C::GetManagedAps
+        | C::ScanChildren
+        | C::ScanAddressCache
+        | C::ScanRouteTable
+        | C::SendUnicast
+        | C::SendGroupcast
+        | C::PermitJoins => Request::parse(command, body)?,
+        _ => return Err(Status::InvalidRequest.into()),
+    };
+    let mut encoded = Vec::new();
+    let valid = match &request {
+        Request::SendUnicast(p) => append(&mut encoded, p),
+        Request::SendGroupcast(p) => append(&mut encoded, p),
+        Request::PermitJoins(p) => append(&mut encoded, p),
+        _ => true,
+    };
+    if !valid || encoded != body {
+        return Err(Status::MalformedPayload.into());
+    }
+    Ok(request)
+}
+
+type Reply = (Response, Vec<Event>, Option<SendHandle>);
+
+fn scan(rows: impl Iterator<Item = Event>) -> Result<Reply, Error> {
+    let events: Vec<_> = rows.collect();
+    let count = events
+        .len()
+        .try_into()
+        .map_err(|_| Status::ResponseTooLarge)?;
+    Ok((
+        Response::ScanCount(ScanCountPayload { count }),
+        events,
+        None,
+    ))
+}
+
+pub(super) fn dispatch(stack: &Stack, request: Request, hint: Option<Nwk>) -> Result<Reply, Error> {
+    use Request as R;
+    let state = &stack.state;
+    let mut send = None;
+    let response = match request {
+        R::GetFirmwareInfo => Response::FirmwareInfo(FirmwareInfoPayload {
+            protocol_version: PROTOCOL_VERSION,
+            version: concat!(
+                "ziggurat/",
+                env!("CARGO_PKG_VERSION"),
+                "; POSIX-fabric; 86662bd97e0c"
+            )
+            .as_bytes()
+            .to_vec(),
+        }),
+        R::GetHwAddress => Response::HwAddress(HwAddressPayload {
+            ieee: state.ieee_address,
+        }),
+        R::GetManagedInfo => {
+            let core = state.core.lock();
+            let nib = &core.nib;
+            if nib.device_type != NwkDeviceType::Coordinator || nib.network_address != Nwk(0) {
+                return Err(Status::InvalidRequest.into());
+            }
+            Response::ManagedInfo(ManagedInfoPayload {
+                version: 1,
+                channel: nib.channel,
+                pan_id: nib.pan_id,
+                extended_pan_id: nib.extended_pan_id,
+                nwk_update_id: nib.update_id,
+                ieee_address: state.ieee_address,
+            })
+        }
+        R::GetManagedAps => {
+            Response::ManagedAps(stack.radio.managed_ap_ids().ok_or(Status::InvalidRequest)?)
+        }
+        R::ScanChildren => {
+            let core = state.core.lock();
+            return scan(
+                core.nib
+                    .neighbors
+                    .entries()
+                    .filter(|entry| {
+                        entry.is_child() && entry.device_type == NwkDeviceType::EndDevice
+                    })
+                    .map(|entry| {
+                        Event::Child(ChildEntry {
+                            ieee: entry.extended_address,
+                            nwk: entry.network_address,
+                            flags: ChildFlags {
+                                rx_on_when_idle: entry.rx_on_when_idle,
+                                device_type: ChildDeviceType::EndDevice,
+                            },
+                        })
+                    }),
+            );
+        }
+        R::ScanAddressCache => {
+            let core = state.core.lock();
+            return scan(
+                core.nib
+                    .address_map
+                    .entries(core.nib.network_address)
+                    .map(|(ieee, nwk)| Event::Address(AddressEntry { ieee, nwk })),
+            );
+        }
+        R::ScanRouteTable => {
+            let core = state.core.lock();
+            return scan(
+                core.nib
+                    .routing
+                    .entries()
+                    .filter(|entry| entry.status == routing::Status::Active)
+                    .map(|entry| {
+                        Event::Route(RouteEntry {
+                            destination: entry.destination,
+                            next_hop: entry.next_hop_address,
+                            path_cost: entry.path_cost,
+                        })
+                    }),
+            );
+        }
+        R::SendUnicast(p) => {
+            let (handle, aps_seq) = unicast(stack, p, hint)?;
+            send = Some(handle);
+            Response::SendUnicastResult(SendUnicastResultPayload { aps_seq })
+        }
+        R::SendGroupcast(p) if lighting_group(&p) => {
+            send = Some(
+                stack
+                    .send_aps_groupcast(
+                        p.group_id,
+                        p.profile_id,
+                        p.cluster_id,
+                        p.src_ep,
+                        p.radius,
+                        p.asdu,
+                        TxPriority::from_host(p.priority),
+                    )
+                    .map_err(enqueue_error)?,
+            );
+            Response::Empty
+        }
+        R::PermitJoins(p) if !p.accept_direct_joins && p.duration <= 254 => {
+            // At cold start the TC cannot reliably tunnel a key before
+            // link status establishes a return path. One offline AP must
+            // not block pairing elsewhere. Closing is always allowed.
+            if p.duration != 0 {
+                let aps = stack.radio.managed_ap_ids().ok_or(Status::InvalidRequest)?;
+                let core = state.core.lock();
+                if !aps.iter().any(|&(nwk, ieee)| {
+                    core.nib.neighbors.link(nwk).is_some_and(|link| {
+                        link.eui64 == ieee && link.outgoing_cost > 0 && link.incoming_cost > 0
+                    })
+                }) {
+                    return Err(Status::NoRoute.into());
+                }
+            }
+            // open_network also opens direct association. Broadcast the same
+            // ZDP request to routers and only change the Trust Center window.
+            let sent = stack.send_aps_broadcast(
+                BROADCAST_ALL_ROUTERS_AND_COORDINATOR,
+                ZDP_PROFILE_ID,
+                ZdpClusterId::MgmtPermitJoiningReq as u16,
+                0,
+                0,
+                0,
+                vec![stack.next_aps_counter(), p.duration as u8, 1],
+                TxPriority::UserNormal,
+            );
+            // Close locally even if the broadcast budget is exhausted.
+            stack.permit_joins(if sent.is_ok() { p.duration.into() } else { 0 }, false);
+            sent.map_err(enqueue_error)?;
+            Response::Empty
+        }
+        _ => return Err(Status::InvalidRequest.into()),
+    };
+    Ok((response, Vec::new(), send))
+}
+
+fn unicast(
+    stack: &Stack,
+    p: SendUnicastPayload,
+    hint: Option<Nwk>,
+) -> Result<(SendHandle, u8), Error> {
+    if !(1..0xfff8).contains(&p.destination.0)
+        || p.flags.aps_encryption && !p.flags.has_eui64
+        || p.profile_id == ZDP_PROFILE_ID
+            && matches!(
+                ZdpClusterId::try_from(p.cluster_id),
+                Ok(ZdpClusterId::MgmtPermitJoiningReq | ZdpClusterId::MgmtNwkUpdateReq)
+            )
+    {
+        return Err(Status::InvalidRequest.into());
+    }
+    use RouteControl::*;
+    let route = match p.route {
+        StackDecides => hint.map_or(RouteDirective::StackDecides, |n| {
+            RouteDirective::Hint(HostRoute::NextHop(n))
+        }),
+        control => {
+            let host = match control {
+                HintNextHop | ForceNextHop => {
+                    HostRoute::NextHop(p.next_hop.ok_or(Status::InvalidRequest)?)
+                }
+                _ => HostRoute::SourceRoute(
+                    p.relays
+                        .filter(|r| !r.relays.is_empty())
+                        .ok_or(Status::InvalidRequest)?
+                        .relays,
+                ),
+            };
+            match control {
+                HintNextHop | HintSourceRoute => RouteDirective::Hint(host),
+                _ => RouteDirective::Force(host),
+            }
+        }
+    };
+    stack
+        .send_aps_unicast(
+            p.destination,
+            p.profile_id,
+            p.cluster_id,
+            p.src_ep,
+            p.dst_ep,
+            if p.flags.aps_ack {
+                ApsAck::Request
+            } else {
+                ApsAck::None
+            },
+            p.flags.force_aps_seq.then_some(p.aps_seq),
+            p.radius,
+            p.asdu,
+            p.flags.aps_encryption.then_some(p.destination_eui64),
+            p.flags.sleepy_destination,
+            TxPriority::from_host(p.priority),
+            route,
+        )
+        .map_err(enqueue_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::delivery::notification_frame;
+    use super::*;
+    use ziggurat_driver::zigbee_stack::ZigbeeNotification;
+    use ziggurat_ieee_802154::types::{Eui64, Key};
+
+    #[test]
+    fn accepts_only_canonical_managed_requests() {
+        for cmd in [0x01, 0x02, 0x22, 0x23, 0x24, 0x7d, 0x7e] {
+            assert!(parse(cmd, &[]).is_ok());
+            assert!(parse(cmd, &[0]).is_err());
+        }
+        for cmd in [0x00, 0x03, 0x10, 0x20, 0x21, 0x31, 0x35] {
+            assert!(matches!(
+                parse(cmd, &[]),
+                Err(Error::Status(Status::InvalidRequest))
+            ));
+        }
+        // Herdsman's HA unicast, lighting groupcast and bounded permit.
+        let mut unicast = vec![10, 2, 0];
+        unicast.extend([0; 8]);
+        unicast.extend([4, 1, 6, 0, 1, 1, 0, 30, 0, 0, 3, 0, 17, 42, 1]);
+        let group = vec![0, 1, 0, 4, 1, 6, 0, 1, 0, 30, 0, 3, 0, 17, 42, 1];
+        let Ok(Request::SendGroupcast(mut p)) = parse(0x32, &group) else {
+            panic!()
+        };
+        assert!(lighting_group(&p));
+        p.asdu[2] = 2; // A toggle is unsafe on retries.
+        assert!(!lighting_group(&p));
+        for (cmd, mut body) in [(0x30, unicast), (0x32, group), (0x34, vec![60, 0, 0])] {
+            assert!(parse(cmd, &body).is_ok());
+            for len in 0..body.len() {
+                assert!(parse(cmd, &body[..len]).is_err());
+            }
+            body.push(0);
+            assert!(parse(cmd, &body).is_err());
+        }
+        assert!(parse(0x34, &[60, 0, 2]).is_err()); // reserved bit
+    }
+
+    #[test]
+    fn private_events_never_reach_clients() {
+        let ieee = Eui64([0x22; 8]);
+        for event in [
+            ZigbeeNotification::LinkKeyUpdate {
+                ieee,
+                key: Key([0x33; 16]),
+            },
+            ZigbeeNotification::NetworkKeyChanged {
+                key: Key([0x44; 16]),
+                seq: 1,
+            },
+        ] {
+            assert!(notification_frame(&event).is_none());
+        }
+        let frame = notification_frame(&ZigbeeNotification::DeviceJoined {
+            nwk: Nwk(0x1234),
+            ieee,
+            parent: Nwk(2),
+            device_type: None,
+            rx_on_when_idle: false,
+        })
+        .unwrap();
+        let (header, offset) = Header::parse(&frame).unwrap();
+        assert_eq!(header.command, NotificationCommand::DeviceJoined as u8);
+        assert_eq!(header.request_id, 0);
+        let child: DeviceJoinedPayload = fabric_wire::parse(&frame[offset..]).unwrap();
+        assert_eq!(child.ieee, ieee);
+        assert_eq!(child.parent, Nwk(2));
+        assert_eq!(child.flags.device_type, ChildDeviceType::Unknown);
+    }
+}

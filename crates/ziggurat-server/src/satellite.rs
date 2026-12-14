@@ -205,7 +205,8 @@ async fn restore_router(
         return Err("saved satellite identity does not match this radio".into());
     }
 
-    resume(server, path, snapshot, "Satellite router", None).await?;
+    resume(server, path, snapshot, "Satellite router").await?;
+    spawn_persistence(server.clone(), path.to_path_buf(), None);
     Ok(true)
 }
 
@@ -232,7 +233,6 @@ async fn resume(
     path: &Path,
     snapshot: proto::RouterSnapshot,
     model: &str,
-    lock: Option<File>,
 ) -> Result<(), BenchError> {
     let mut next_reservation = snapshot.clone();
     let amount = match snapshot.config.role {
@@ -264,7 +264,6 @@ async fn resume(
         .handle_start_network()
         .await
         .map_err(|_| "start_network failed")?;
-    spawn_persistence(server.clone(), path.to_path_buf(), lock);
     tracing::info!("{model}: restored state from {}", path.display());
     Ok(())
 }
@@ -283,39 +282,96 @@ fn persist_router(
     stack: &std::sync::Arc<crate::Stack>,
     path: &Path,
     fabric: Option<&crate::fabric::Fabric>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Option<Vec<u8>>, BenchError> {
     let mut snapshot =
         proto::router_snapshot(&**stack).ok_or("frame counter reservation exhausted")?;
-    if snapshot.config.role == proto::NodeRole::Coordinator {
+    let bytes = if snapshot.config.role == proto::NodeRole::Coordinator {
         advance_reservation(
             &mut snapshot,
             COORDINATOR_LEASE - proto::ROUTER_COUNTER_RESERVATION,
         )?;
-        refresh_coordinator(path, &snapshot)?;
+        let bytes = refresh_coordinator(path, &snapshot)?;
         if let Some(fabric) = fabric {
             fabric.checkpoint(&snapshot.config.state)?;
         }
+        Some(bytes)
     } else {
         write_snapshot(path, &snapshot)?;
-    }
-    enforce_reservation(stack, &snapshot.config.state)
+        None
+    };
+    enforce_reservation(stack, &snapshot.config.state)?;
+    Ok(bytes)
 }
 
 // Only the live coordinator uses this path. The pre-transmit lease in
 // resume() is always written and synced. Never mask a changing field.
-fn refresh_coordinator(path: &Path, snapshot: &proto::RouterSnapshot) -> Result<(), BenchError> {
+fn refresh_coordinator(
+    path: &Path,
+    snapshot: &proto::RouterSnapshot,
+) -> Result<Vec<u8>, BenchError> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err("coordinator snapshot must remain a private regular file".into());
     }
     let bytes = proto::encode_router_snapshot(snapshot).ok_or("network state too large")?;
-    if metadata.len() == bytes.len() as u64 && std::fs::read(path)? == bytes {
-        return Ok(());
+    if metadata.len() != bytes.len() as u64 || std::fs::read(path)? != bytes {
+        replace_snapshot(path, &bytes)?;
     }
-    replace_snapshot(path, &bytes)
+    Ok(bytes)
+}
+
+/// Serialize the timer and final writer in the task that owns the PAN lock.
+/// Installing both handlers before resume also covers a stop during startup.
+pub async fn serve_fabric(
+    server: std::sync::Arc<ZigguratServer>,
+    config: &str,
+    path: PathBuf,
+    listen: &str,
+) -> Result<(), BenchError> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let _owner = test_coordinator(&server, config, 25, None, Some(path.clone()))
+        .await?
+        .ok_or("missing Fabric owner")?;
+    let stack = server.current_stack().ok_or("missing Fabric stack")?;
+    let fabric = server.fabric.as_ref().ok_or("missing Fabric")?;
+    let checkpoint = || -> Result<Vec<u8>, BenchError> {
+        if !server
+            .current_stack()
+            .is_some_and(|s| std::sync::Arc::ptr_eq(&s, &stack))
+        {
+            return Err("managed stack replaced".into());
+        }
+        persist_router(&stack, &path, Some(fabric))?.ok_or("missing coordinator snapshot".into())
+    };
+    tracing::info!("Test network: coordinator is up");
+    let result: Result<(), BenchError> = {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        let listener = server.clone().run(listen);
+        tokio::pin!(listener);
+        loop {
+            tokio::select! {
+                Some(()) = terminate.recv() => break Ok(()),
+                Some(()) = interrupt.recv() => break Ok(()),
+                api = &mut listener => break api.map_err(Into::into),
+                _ = tick.tick() => if let Err(err) = checkpoint() { break Err(err); },
+            }
+        }
+    };
+    // The listener is gone. Drain commands and inventory reloads from
+    // detached tasks before stopping tracked Zigbee and ZLS2 writers.
+    fabric.close_admission();
+    stack.shutdown().await;
+    stack.radio.replace_peers(Vec::new())?;
+    result?;
+    fabric.publish_final(&checkpoint()?)?;
+    tracing::info!("Fabric final checkpoint durable");
+    Ok(())
 }
 
 fn spawn_persistence(server: std::sync::Arc<ZigguratServer>, path: PathBuf, lock: Option<File>) {
+    assert!(server.fabric.is_none());
     let expected = server.current_stack().expect("started stack");
     tokio::spawn(async move {
         let _lock = lock;
@@ -517,7 +573,7 @@ pub async fn test_coordinator(
     channel: u8,
     permit_joins: Option<u8>,
     state_path: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Option<File>, BenchError> {
     if state_path.is_none() && !Path::new(path).try_exists()? {
         let mut random = [0u8; 26];
         File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -541,6 +597,9 @@ pub async fn test_coordinator(
     let mut config_file = File::open(path)?;
     let saved = if let Some(snapshot_path) = state_path.as_deref() {
         config_file.try_lock()?;
+        if let Some(fabric) = &server.fabric {
+            fabric.invalidate_final()?;
+        }
         for file in [Path::new(path), snapshot_path] {
             let metadata = std::fs::symlink_metadata(file)?;
             if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
@@ -581,14 +640,11 @@ pub async fn test_coordinator(
         if server.fabric.is_some() {
             server.phy().await?;
         }
-        resume(
-            server,
-            state,
-            snapshot,
-            "Test coordinator",
-            Some(config_file),
-        )
-        .await?;
+        resume(server, state, snapshot, "Test coordinator").await?;
+        if server.fabric.is_some() {
+            return Ok(Some(config_file));
+        }
+        spawn_persistence(server.clone(), state.to_path_buf(), Some(config_file));
     } else {
         server
             .handle_configure_with(payload, application("Test coordinator"))
@@ -608,7 +664,7 @@ pub async fn test_coordinator(
             .permit_joins(u64::from(duration), direct);
         tracing::info!("Test network: permitting joins for {duration} seconds, direct={direct}");
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The endpoint a node without a client serves itself: Basic, for zigpy's interview

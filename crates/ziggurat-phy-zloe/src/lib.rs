@@ -455,7 +455,17 @@ enum Sessions {
 
 enum Enrollment {
     AccessPoints(Vec<Zls2Peer>),
+    #[cfg(public_phy)]
+    Lan(Vec<Zls2Peer>, Ipv4Addr, Eui64),
     Coordinator(Zls2Peer, Eui64, Nwk),
+}
+
+#[cfg(public_phy)]
+fn public_bind(enrollment: Option<&Enrollment>) -> Ipv4Addr {
+    match enrollment {
+        Some(Enrollment::Lan(_, local, _)) => *local,
+        _ => Ipv4Addr::LOCALHOST,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -684,6 +694,26 @@ impl<P: RadioPhy> ZloePhy<P> {
         Self::build(inner, config, Some(Enrollment::AccessPoints(peers))).await
     }
 
+    /// Explicit LAN opt-in. Bind only this private IPv4 address on UDP 19790.
+    /// The managed registry enforces the same policy on every replacement.
+    #[cfg(public_phy)]
+    pub async fn new_managed_lan(
+        inner: P,
+        local: Ipv4Addr,
+        peers: Vec<Zls2Peer>,
+    ) -> std::io::Result<Self> {
+        let eui = inner
+            .hw_eui64()
+            .await
+            .map_err(|_| std::io::Error::other("missing LAN coordinator identity"))?;
+        Self::build(
+            inner,
+            Self::router_config(19790),
+            Some(Enrollment::Lan(peers, local, eui)),
+        )
+        .await
+    }
+
     /// Local Zigbee router with one pinned, radio-free coordinator. The
     /// private router.state and its managed floor stay on the AP. The
     /// owner must verify the PAN and reserve Zigbee counters separately.
@@ -801,20 +831,30 @@ impl<P: RadioPhy> ZloePhy<P> {
             ..Shared::default()
         }));
 
-        let loopback = cfg!(public_phy)
-            || matches!(&managed, Some(Enrollment::Coordinator(p, ..)) if p.addr.ip().is_loopback())
+        #[cfg(not(public_phy))]
+        let loopback = matches!(&managed, Some(Enrollment::Coordinator(p, ..)) if p.addr.ip().is_loopback())
             || matches!(config.static_peers.as_slice(), [p] if config.psk_state.is_some() && p.ip().is_loopback());
         #[cfg(not(public_phy))]
         #[cfg(feature = "loopback-test")]
         let loopback = loopback
             || matches!(&managed, Some(Enrollment::AccessPoints(peers))
             if !peers.is_empty() && peers.iter().all(|p| p.addr.ip().is_loopback()));
-        let ethernet_only = matches!(managed, Some(Enrollment::AccessPoints(_)));
+        #[cfg(not(public_phy))]
+        let bind = loopback.then_some(Ipv4Addr::LOCALHOST);
+        #[cfg(public_phy)]
+        let bind = Some(public_bind(managed.as_ref()));
+        let ethernet_only =
+            managed.is_some() && !matches!(managed, Some(Enrollment::Coordinator(..)));
         let mut router = None;
         let session = if let Some(enrollment) = managed {
             let mut registry = psk::Registry::default();
             match enrollment {
                 Enrollment::AccessPoints(peers) => registry.replace(peers, &shared)?,
+                #[cfg(public_phy)]
+                Enrollment::Lan(peers, local, eui) => {
+                    registry = psk::Registry::lan(local, eui)?;
+                    registry.replace(peers, &shared)?;
+                }
                 Enrollment::Coordinator(peer, eui, nwk) => {
                     #[cfg(not(public_phy))]
                     let valid_radio = inner.has_local_radio();
@@ -863,20 +903,20 @@ impl<P: RadioPhy> ZloePhy<P> {
         } else {
             let local_net = config.interface.as_deref().map(local_net).transpose()?;
             let (udp, dual_stack) =
-                bind_socket(config.port, config.ipv4_only || session.is_some(), loopback)?;
+                bind_socket(config.port, config.ipv4_only || session.is_some(), bind)?;
             let socket = Arc::new(LinkSocket {
                 endpoint: Arc::new(udp),
                 session,
             });
             tracing::info!(
                 "ZLOE backbone listening on UDP {} ({}, {}, prefer {})",
-                config.port,
+                socket.endpoint.local_addr()?,
                 if dual_stack {
                     "IPv6 dual-stack"
                 } else {
                     "IPv4 only"
                 },
-                config.interface.as_deref().unwrap_or("all interfaces"),
+                config.interface.as_deref().unwrap_or("system routing"),
                 if config.prefer_ipv4 {
                     "IPv4"
                 } else {
@@ -1453,9 +1493,13 @@ fn update_identity(shared: &mut Shared) -> Option<Identity> {
 
 /// One dual-stack IPv6 socket (IPv4 arrives v4-mapped); IPv4-only when the host has no
 /// IPv6.
-fn bind_socket(port: u16, ipv4_only: bool, loopback: bool) -> std::io::Result<(UdpSocket, bool)> {
+fn bind_socket(
+    port: u16,
+    ipv4_only: bool,
+    bind: Option<Ipv4Addr>,
+) -> std::io::Result<(UdpSocket, bool)> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let v6 = if ipv4_only || loopback {
+    let v6 = if ipv4_only || bind.is_some() {
         Err(std::io::Error::other("IPv4 only requested"))
     } else {
         Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
@@ -1467,13 +1511,11 @@ fn bind_socket(port: u16, ipv4_only: bool, loopback: bool) -> std::io::Result<(U
     let (socket, dual_stack) = match v6 {
         Ok(s) => (s, true),
         Err(e) => {
-            tracing::warn!("ZLOE: no IPv6 socket ({e}), using IPv4 only");
+            if !ipv4_only && bind.is_none() {
+                tracing::warn!("ZLOE: no IPv6 socket ({e}), using IPv4 only");
+            }
             let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-            let bind = if loopback {
-                Ipv4Addr::LOCALHOST
-            } else {
-                Ipv4Addr::UNSPECIFIED
-            };
+            let bind = bind.unwrap_or(Ipv4Addr::UNSPECIFIED);
             s.bind(&SocketAddr::from((bind, port)).into())?;
             (s, false)
         }

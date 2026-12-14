@@ -23,6 +23,9 @@ ziggurat-phy.workspace = true
 ziggurat-ieee-802154.workspace = true
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
 ring = "0.17"
+libc = "0.2"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 ziggurat-sim.workspace = true
