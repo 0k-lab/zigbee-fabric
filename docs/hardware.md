@@ -21,7 +21,8 @@ remote AP and the sleepy switch remained paired.
 | Ethernet available | 20 of 20 reads per device succeeded. |
 | Zigbee traffic blocked on Ethernet | No matching replies in 19 attempts across two interruptions. Both devices recovered after the link returned without re-pairing. |
 | Zigbee2MQTT | 25 of 25 MQTT reads across two launches. One initial switch configuration read timed out. Both channels responded after restart. Separate tests verified plug control and four unsolicited button events. |
-| First 12 hours of observation | 696 complete snapshots, one observed parent change and no reported leave. Periodic samples can miss short outages. |
+| First 15 h 13 min | 886 complete device snapshots, one observed parent change and no reported leave. Five-minute samples can miss short outages. |
+| [In-place software update](evidence/delivery.md#mixed-hardware-update) | All five devices sent frames after restart. The PAN, coordinator and remote AP retained their identities. No device needed re-pairing. |
 
 ## Next hardware test
 

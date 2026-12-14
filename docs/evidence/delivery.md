@@ -115,3 +115,38 @@ was operated. See `build/ethernet-{probe,backoff,repeat-*}.log`,
 The final `sh tools/test-host.sh` run passed 364 Rust tests including
 the C and Node peers. LAN discovery was excluded. The local log is
 `build/reliability-host.log`.
+
+## Mixed hardware update
+
+On 2026-12-14 the SMHUB Slot 2 pilot resumed on `1a2a4c5` with the
+same PAN and a v2 checkpoint. The coordinator ran on Linux 6.18.17
+riscv64 with the MG21 in diagnostics mode. Zigbee2MQTT 2.14.3 and
+zigbee-herdsman 11.2.0 ran on Linux x86_64 with the updated adapter.
+The adapter identified one authenticated SLZB. No firmware changed.
+
+The first post-update heartbeat was at 13:23:09 UTC. Five MQTT reads
+produced fresh events in 98–728 ms across the plug, two switch channels,
+single rocker and LED controller. The passive sensor reported at 13:26:32.
+These times measure MQTT visibility. No relay timing was measured.
+The preceding 15 h 13 min and the new observation are separate intervals.
+
+The physical ZB-DL01 had an OnOff binding but all three
+`genOnOff.configReport` attempts ended in `Ziggurat reply timeout`.
+The simulated fixture passes this step. The physical journal lacks ZCL
+response headers, so the cause and reporting state remain unknown.
+The SLZB transmit drop counter stayed at four over two checks, with no
+authentication, replay or malformed packet errors.
+
+Build from the repository root on Darwin arm64 with Rust 1.100.1 and
+the RISC-V target installed. The hardware run required the existing
+sealed pilot state. Never clone it to reproduce this check.
+
+```sh
+sh tools/test-host.sh
+export ZIGGURAT_GIT_VERSION="$(git rev-parse --short HEAD)" SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+cargo-zigbuild build --offline --locked --release --target riscv64gc-unknown-linux-musl -p ziggurat-server --bin ziggurat
+```
+
+All 364 host tests passed (`build/rolling-host.log`). The deployed binary
+SHA-256 was `b81165a96c926740d517303fd38c1e88993c8563bf09ef04ae11734b829c4925`.
+The observer journal and deployment logs remain private.

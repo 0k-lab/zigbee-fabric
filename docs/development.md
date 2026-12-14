@@ -38,9 +38,15 @@ Keep failed traces and report the exact revision and workload.
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
+| ZB-DL01 | [OnOff reporting setup timed out](evidence/delivery.md#mixed-hardware-update). Compare ZCL command, direction and sequence on a future authorized retry. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 
 ## Pilot safety
+
+The [mixed pilot](evidence/delivery.md#mixed-hardware-update) resumed on
+`1a2a4c5` with a v2 checkpoint. Continue the 24-hour observation from
+2026-12-14 13:23 UTC. Check for gaps, parent changes and missing devices.
+Migration to a radio-free Linux coordinator remains untested.
 
 Keep SMHUB Slot 1 untouched. Do not restart the shared hub, reflash the
 pilot or reuse an old snapshot. Only the hub has current pilot state.
