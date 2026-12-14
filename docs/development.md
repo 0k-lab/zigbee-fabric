@@ -41,6 +41,9 @@ Keep failed traces and report the exact revision and workload.
 | ZB-DL01 | [OnOff reporting setup timed out](evidence/delivery.md#mixed-hardware-update). Compare ZCL command, direction and sequence on a future authorized retry. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
+| Guest handover | [Synthetic transfer](evidence/handover.md) succeeded. Fence the old owner, authenticate the final state and verify endpoint recovery before a live move. |
+| AP maintenance | [Signed updates](evidence/update.md) need an initial USB installation. Confirm PSRAM headroom, NVS retention and selector recovery after power loss. No automatic boot rollback. |
+| Hub reuse | [Slot 2 rehearsal](evidence/hub-ap.md) needs physical proof of a distinct radio address before a second AP can start. |
 
 ## Pilot safety
 

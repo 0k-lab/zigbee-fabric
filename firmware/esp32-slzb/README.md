@@ -97,6 +97,53 @@ flash encryption, eFuse state, TLS termination and protected first-token
 capture are hardware/provisioning acceptance items; bearer authentication does
 not provide confidentiality on an untrusted management LAN.
 
+## Optional signed maintenance on U boards
+
+The installed pilot has no application upload route. The first compatible
+image requires a separately approved USB installation. Keep its private
+backup, recovery access and original app file. The existing bootloader
+does not automatically revert an app that fails to start.
+
+For an offline build, keep a dedicated P-256 private PEM outside the
+checkout, mode 0600. From the repository root with Node 24 and the build
+environment above, export only its **public** pin.
+
+```sh
+ap=firmware/esp32-slzb
+export FABRIC_OWNER_KEY="$(node "$ap/sign.cjs" pin "$key")"
+sh "$ap/build.sh" u
+```
+
+Omitting the pin excludes all three maintenance routes. Use a trusted
+isolated Ethernet segment. The bearer token travels in clear text.
+The [offline signer](sign.cjs) makes no network requests.
+
+1. Before stopping a router, verify the Ethernet MAC, the running ELF
+   digest in `owner_update` and enough contiguous PSRAM for the app plus
+   64 bytes. Verify a recovery path. Keep admission closed.
+2. Successful router Shutdown starts a 60-second window. An additional
+   control command cancels it. Authenticated `GET /v1/challenge` returns
+   70 binary bytes. Save them privately. Use the known 12 lowercase hex
+   digits of the MAC and the original running app file for verification.
+3. Sign **one** operation. Supply a new output path. For an update, use
+   only the U application built with the same owner key. For a peer
+   change, use the exact old 43-byte record and a new private IPv4.
+
+```sh
+node "$ap/sign.cjs" update "$key" "$challenge" "$mac" "$current" "$candidate" "$out"
+node "$ap/sign.cjs" rebind "$key" "$challenge" "$mac" "$current" "$peer" "$out" "$ip"
+```
+
+4. In an approved hardware trial the signed binary is the body of
+   authenticated `PUT /v1/update` or `PUT /v1/rebind`. Never retry a
+   timed-out write blindly. Check the active slot, firmware, fresh
+   authenticated traffic and device readback after restart. An aborted
+   request can leave the router stopped. Keep the current NVS and
+   network counters through recovery.
+
+See [update evidence](../../docs/evidence/update.md) and
+[peer change limits](../../docs/evidence/rebind.md).
+
 ## Build evidence
 
 The [verified U build](../../docs/evidence/monorepo.md) records the

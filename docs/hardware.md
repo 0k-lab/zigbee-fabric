@@ -27,11 +27,12 @@ remote AP and the sleepy switch remained paired.
 ## Using the available hardware
 
 One SLZB is sufficient for the first [Linux guest](../integrations/systemd/README.md)
-test. The current SLZB [pins its first peer in NVS](../firmware/esp32-slzb/main/management.c)
-in `configure_peer`. It rejects a different coordinator IP. Moving the
-server requires a tested endpoint and state handover. Slot 2 cannot
-serve as another authenticated AP today. The [mixed PSK startup checks](../crates/ziggurat-server/src/main.rs)
-require coordinator mode and reject satellite mode.
+test. The installed SLZB pins its first peer in NVS. The [new U build](evidence/update.md)
+adds optional signed maintenance. Its first installation needs USB.
+Moving the server requires an [endpoint change](evidence/rebind.md) and
+[state handover](evidence/handover.md). The old coordinator keeps its
+IEEE address on Linux. [Slot 2 as a second AP](evidence/hub-ap.md)
+needs a distinct MAC identity and a physical check on the MG21.
 
 An optional [CC2531](https://www.ti.com/product/CC2531) USB dongle can
 help diagnose radio traffic with compatible firmware. TI lists it under

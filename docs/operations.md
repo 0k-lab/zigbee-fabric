@@ -62,6 +62,8 @@ floor matches the forward update. On a mismatch stop and retain all files.
 New binaries read v1 snapshots. Live coordinators now write **v2**, which
 older binaries reject. Do not downgrade, restore old files, delete counter
 floors or start a second host from the same state. If current state is
-untrustworthy, use a new isolated PAN. Migration from the mixed pilot
-remains on hold. See [restart tests](evidence/recovery.md) and
+untrustworthy, use a new isolated PAN. The [handover test](evidence/handover.md)
+accepts synthetic inputs only. Keep live migration on hold until the
+previous owner can be fenced and the AP can switch endpoints safely.
+See [restart tests](evidence/recovery.md) and
 [sequence limits](evidence/delivery.md).
