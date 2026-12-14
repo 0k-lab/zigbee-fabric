@@ -514,14 +514,14 @@ fn persist_durable_state<P: ziggurat_phy::RadioPhy>(app: &App<P>) {
         return;
     }
     if let Some(stack) = app.stack.as_ref() {
-        if let Some(snapshot) = protocol::router_snapshot(stack) {
-            if !write_durable_state(&snapshot) {
-                // The committed snapshot is a counter lease. Continuing after a
-                // storage failure could eventually cross it and reuse CCM nonces
-                // after a crash, so stop immediately and let boot recovery fail
-                // closed if NVS remains unavailable.
-                PLATFORM.hard_reset();
-            }
+        // Exhaustion and a failed write both leave the previous lease in
+        // effect. Stop before transmitting beyond it. Boot requires a new
+        // durable reservation before the Zigbee stack can start again.
+        if !protocol::router_snapshot(stack)
+            .as_ref()
+            .is_some_and(write_durable_state)
+        {
+            PLATFORM.hard_reset();
         }
     }
 }

@@ -406,6 +406,26 @@ mod tests {
         drop(log);
         durable(&a.dir, "router.snapshot", &raw).unwrap();
         assert!(Ledger::open(&a).is_err());
+
+        // A valid seal cannot make an exhausted counter safe. Neither failure
+        // may publish a replacement snapshot or consume the other counter.
+        let exhausted = u32::MAX - proto::ROUTER_COUNTER_RESERVATION + 1;
+        for (nwk, aps) in [(exhausted, 100), (100, exhausted)] {
+            let mut near_end = resumed.clone();
+            near_end.config.state.network_key_tx_counter = nwk;
+            near_end.config.state.aps_frame_counter = aps;
+            let bytes = proto::encode_router_snapshot(&near_end).unwrap();
+            durable(&a.dir, "router.snapshot", &bytes).unwrap();
+            durable(&a.dir, "router.seal", digest(&SHA256, &bytes).as_ref()).unwrap();
+            let (mut log, saved) = Ledger::open(&a).unwrap();
+            let err = resume(Arc::new(medium.radio()), &mut log, &saved)
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), "initial reservation exhausted");
+            assert_eq!(log.limits, (nwk, aps));
+            drop(log);
+            assert_eq!(limits(&Ledger::open(&a).unwrap().1), (nwk, aps));
+        }
         fs::remove_dir_all(a.dir).unwrap();
     }
 }

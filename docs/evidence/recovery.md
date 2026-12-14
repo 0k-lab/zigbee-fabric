@@ -104,3 +104,46 @@ This does not establish freshness of a historical backup.
 Logs under `build/` are `recovery-{bounds,alloc,amd64,pressure}.log` and
 `cold-{stage,smoke}.log`. See also [ESP storage](esp-recovery.md) and
 [hub shutdown](hub-restart.md#interrupted-cleanup).
+
+## AP restart limits
+
+2026-12-14, base `f727fa7` with the extended test, Darwin 27.2 arm64,
+Rust 1.100.1, locked dependencies, temporary synthetic state. Run from
+the repository root.
+
+```sh
+cargo test --locked --offline -p ziggurat-server --bin ziggurat-ap -- --test-threads=1
+```
+
+The [Linux AP test](../../crates/ziggurat-server/src/bin/ziggurat-ap.rs)
+passed normal restart and separate NWK and APS exhaustion cases. At
+`2^32 - 1024` either counter blocked the next reservation before startup.
+Both sealed limits survived unchanged. Log in `build/consumer-review/ap.log`.
+The [shared router snapshot](../../crates/ziggurat-protocol/src/bridge.rs)
+reserves 1,024 on each router, independent of the coordinator. That permits
+4,194,303 full reservations from zero with no traffic. This is arithmetic,
+not a measured lifetime.
+
+The [embedded startup](../../crates/ziggurat-ncp-api/src/protocol.rs)
+also requires a durable reservation. The [ESP periodic writer](../../crates/ziggurat-ot/src/lib.rs)
+previously skipped a failed snapshot calculation. It now takes the same
+reset path as a failed write. A reboot with exhausted counters cannot
+resume Zigbee. The ESP still lacks the [Tokio allocator limits](hub-counters.md).
+Test delayed writes, notify the operator early and retain a separate
+recovery channel when Zigbee transmission is blocked.
+
+Compile check on the same host with [ESP prerequisites](../../firmware/esp32-slzb/README.md#reproducible-build),
+Xtensa Rust 1.100.0.0 (`860c29730`) and Apple Clang 21.0.0.
+
+```sh
+export RUSTC="$ESP_RUST/bin/rustc" RUSTDOC="$ESP_RUST/bin/rustdoc"
+export IDF_TARGET=esp32s3 SLZB_BOARD_U=1 ZIGGURAT_RUST_TARGET=xtensa-esp32s3-none-elf
+"$ESP_RUST/bin/cargo" build -Zbuild-std=core,alloc --offline --locked --release \
+  --manifest-path crates/ziggurat-ot/Cargo.toml --target xtensa-esp32s3-none-elf --features esp-idf,zloe
+sh firmware/esp32-slzb/test-host.sh
+```
+
+The static library built with SHA-256
+`c1f0489f70831f1c8a95b00750d36ed709fa3a12ad6886a0ccd2e5bdc1c61ef9`.
+The C storage fixture passed. Logs in `build/consumer-review/esp{,-state}.log`.
+Neither check exercised a physical reset or installed firmware.
