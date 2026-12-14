@@ -12,6 +12,8 @@ const AP: [u8; 8] = [2, 0x7e, 0x7d, 4, 5, 6, 7, 8];
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Fault {
     None,
+    Power(i8),
+    InconsistentPower,
     ChangedRadio,
     WrongMac,
     WrongReadback(SpinelPropertyId),
@@ -124,7 +126,14 @@ async fn exercise(fault: Fault) {
                                 (Hwaddr, FACTORY.as_slice()),
                                 (PhyEnabled, &[1]),
                                 (PhyChan, &[25]),
-                                (PhyTxPower, &[246]),
+                                (
+                                    PhyTxPower,
+                                    if fault == Fault::Power(-11) {
+                                        &[245]
+                                    } else {
+                                        &[246]
+                                    },
+                                ),
                                 (MacPromiscuousMode, &[0]),
                                 (Mac154Laddr, &AP),
                                 (Mac154Saddr, &[0x34, 0x12]),
@@ -166,6 +175,25 @@ async fn exercise(fault: Fault) {
                         ) {
                             verified.insert(id, item.to_vec());
                             f.payload = vec![0, 0];
+                        } else if prop == PhyTxPower
+                            && matches!(fault, Fault::Power(_) | Fault::InconsistentPower)
+                        {
+                            assert_eq!(item, [246]);
+                            let power = if let Fault::Power(dbm) = fault {
+                                dbm as u8
+                            } else {
+                                245
+                            };
+                            state.insert(
+                                id,
+                                vec![if fault == Fault::InconsistentPower {
+                                    246
+                                } else {
+                                    power
+                                }],
+                            );
+                            *f.payload.last_mut().unwrap() = power;
+                            pending = Some(prop);
                         } else {
                             state.insert(id, item.to_vec());
                             pending = Some(prop);
@@ -182,7 +210,11 @@ async fn exercise(fault: Fault) {
     };
     let success = matches!(
         fault,
-        Fault::None | Fault::FailedReset | Fault::FailedUpdate | Fault::FailedClear
+        Fault::None
+            | Fault::FailedReset
+            | Fault::FailedUpdate
+            | Fault::FailedClear
+            | Fault::Power(-11)
     );
     let driver = async {
         let mut resets = phy.subscribe_reset();
@@ -268,6 +300,10 @@ async fn exercise(fault: Fault) {
 async fn gate_raw_until_verified_and_preserve_driver_reset_subscription() {
     for fault in [
         Fault::None,
+        Fault::Power(-11),
+        Fault::Power(-9),
+        Fault::Power(-12),
+        Fault::InconsistentPower,
         Fault::ChangedRadio,
         Fault::WrongMac,
         Fault::FailedUpdate,

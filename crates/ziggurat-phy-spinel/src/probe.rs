@@ -78,8 +78,15 @@ pub(super) async fn set_verified<R: Runtime>(
             "unexpected {id:?} SET response"
         )));
     }
-    check_value(id, "SET", value, &echoed)?;
-    verify(client, id, value).await
+    // The Slot 2 MG21 reports -11 dBm for the pilot's -10 dBm request.
+    // Only accept this downward step and require an exact independent GET.
+    if !(id == SpinelPropertyId::PhyTxPower
+        && value == [(-10i8) as u8]
+        && echoed == [(-11i8) as u8])
+    {
+        check_value(id, "SET", value, &echoed)?;
+    }
+    verify(client, id, &echoed).await
 }
 
 impl<R: Runtime> SpinelPhy<R> {
