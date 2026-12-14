@@ -43,7 +43,7 @@ Keep failed traces and report the exact revision and workload.
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
 | AP maintenance | [Signed OTA](evidence/update.md#physical-ethernet-update) booted OTA1. Lost HTTP replies require independent verification. No automatic rollback. |
-| Hub reuse | [Slot 2](evidence/hub-ap.md#live-ap) answered over Ethernet. Startup is supervised and manual. Verify local ACKs, addressing and recovery on air. |
+| Hub reuse | [Slot 2](evidence/hub-ap.md#first-device-seen-through-slot-2) served a router join or rejoin and appeared as the next hop. Startup is supervised and manual. Verify local ACKs, addressing and recovery on air. |
 
 ## Pilot safety
 

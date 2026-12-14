@@ -148,7 +148,24 @@ ziggurat-ap --dir "$LIVE" --factory-eui "$FACTORY" --ap-eui "$AP" \
   completed all five snapshots. The hub replied in 125 ms and the SLZB
   in 84 ms. The plug was parent to both switches and the sensor.
 
-Isolated zones, end device delivery through the hub, on-air ACK timing
+### First device seen through Slot 2
+
+At 15:16 UTC the same observer reported one join or rejoin through the
+hub and 40 incoming ZCL frames for a sixth device. The latest frame was
+at 15:14:56 UTC. The [Trust Center](../../crates/ziggurat-driver/src/zigbee_stack/joining.rs)
+records the router sending Update Device as the joining parent.
+The [observer](../../integrations/zigbee2mqtt/observer/observe.cjs)
+maps that address to the AP inventory. Its `join_or_rejoin` event does
+not distinguish first admission from a rejoin or pin the path of later
+frames. Compare `via` with the next complete snapshot's `hop` for routers.
+
+The 15:17:13 UTC snapshot classified the new device as a router and
+reported the hub as its active next hop. Both APs reported LQI 255
+for that device. The plug and dimmer still routed through the SLZB.
+This establishes simultaneous routes, without attributing every frame
+to one radio.
+
+Isolated zones, sleepy device delivery through the hub, on-air ACK timing
 and automatic hub restart remain unverified. For a supervised stop,
 create `stop` in the AP state directory and verify `AP_IDLE`. Never
 relaunch the retired coordinator or replay a kit.

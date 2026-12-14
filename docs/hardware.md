@@ -27,6 +27,7 @@ remote AP and the sleepy switch remained paired.
 | [In-place software update](evidence/delivery.md#mixed-hardware-update) | All five devices sent frames after restart. The PAN, coordinator and remote AP retained their identities. No device needed re-pairing. |
 | [AP USB update](evidence/update.md#usb-installation) | The owner-key build booted from OTA0 and committed a snapshot. The signed [Ethernet update](evidence/update.md#physical-ethernet-update) booted from OTA1. |
 | [Guest cutover](evidence/handover.md#physical-handover) | Five state reads succeeded through the same AP with the hub tunnel stopped. |
+| [Second AP](evidence/hub-ap.md#first-device-seen-through-slot-2) | A sixth device joined or rejoined through the hub. The next survey showed an active route via the hub while the plug and dimmer still routed through the SLZB. |
 
 ## Using the available hardware
 
@@ -43,7 +44,7 @@ The specific board and installed firmware have not been tested.
 
 ## Next hardware test
 
-Verify device traffic through Slot 2. The alternative with two
+Verify isolated device traffic through Slot 2. The alternative with two
 identical SLZB units remains untested. No purchase is required for the
 mixed-hardware trial. Keep the production radio excluded.
 
