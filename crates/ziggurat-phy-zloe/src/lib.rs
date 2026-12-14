@@ -804,6 +804,11 @@ impl<P: RadioPhy> ZloePhy<P> {
         let loopback = cfg!(public_phy)
             || matches!(&managed, Some(Enrollment::Coordinator(p, ..)) if p.addr.ip().is_loopback())
             || matches!(config.static_peers.as_slice(), [p] if config.psk_state.is_some() && p.ip().is_loopback());
+        #[cfg(not(public_phy))]
+        #[cfg(feature = "loopback-test")]
+        let loopback = loopback
+            || matches!(&managed, Some(Enrollment::AccessPoints(peers))
+            if !peers.is_empty() && peers.iter().all(|p| p.addr.ip().is_loopback()));
         let ethernet_only = matches!(managed, Some(Enrollment::AccessPoints(_)));
         let mut router = None;
         let session = if let Some(enrollment) = managed {

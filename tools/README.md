@@ -42,6 +42,11 @@ Linux builds use Cargo's offline mode. Populate the lockfile cache with
 as the directory containing `mbedtls/` and `MBEDCRYPTO_LIB` as the full
 path to the matching static `libmbedcrypto.a`.
 
+To include the encrypted conversion test, build the native
+`coordinator/Cargo.toml` binary and run
+`FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" python3 -B tools/test_ap_registry.py`
+with OpenSSL 3 or later.
+
 Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
 The containers use loopback only. The number selects the simulated AP
 workload. One selects the handover rehearsal. Three or more cover

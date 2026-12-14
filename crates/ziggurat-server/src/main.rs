@@ -1,5 +1,6 @@
 // Modified for Zigbee Fabric by kricha in 2026.
 mod fabric;
+mod join_routes;
 mod reconnect;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -123,6 +124,7 @@ pub struct ZigguratServer {
     stack: Mutex<Option<Arc<Stack>>>,
     trel: ZloeConfig,
     started: AtomicBool,
+    joins: Arc<Mutex<join_routes::JoinRoutes>>,
     notification_tx: broadcast::Sender<ZigbeeNotification>,
     notification_forwarder: Mutex<Option<JoinHandle<()>>>,
 }
@@ -141,6 +143,7 @@ impl ZigguratServer {
             stack: Mutex::new(None),
             started: AtomicBool::new(false),
             notification_tx,
+            joins: Arc::default(),
             notification_forwarder: Mutex::new(None),
         }
     }
@@ -707,8 +710,16 @@ impl ZigguratServer {
                     .collect();
                 self.stream_scan(request_id, outbound, events).await
             }
-            R::SendUnicast(payload) => {
-                let (tracked, result) = proto::send_unicast(&*self.running()?, payload)?;
+            R::SendUnicast(mut payload) => {
+                let stack = self.running()?;
+                if self.fabric.is_some()
+                    && payload.route == proto::RouteControl::StackDecides
+                    && let Some(hop) = self.joins.lock().unwrap().hint(&stack, payload.destination)
+                {
+                    payload.route = proto::RouteControl::HintNextHop;
+                    payload.next_hop = Some(hop);
+                }
+                let (tracked, result) = proto::send_unicast(&*stack, payload)?;
                 self.register_send(request_id, sends, tracked);
                 Ok(proto::Response::SendUnicastResult(result))
             }
@@ -991,9 +1002,13 @@ impl ZigguratServer {
         // aborted when the stack is replaced, so it doesn't need to observe a closed
         // channel to stop.
         let hub_tx = self.notification_tx.clone();
+        let joins = self.fabric.as_ref().map(|_| self.joins.clone());
         let forwarder = tokio::spawn(async move {
             loop {
                 for event in stack.next_notifications().await {
+                    if let Some(joins) = &joins {
+                        joins.lock().unwrap().observe(&stack, &event);
+                    }
                     // Send errors just mean no client is connected right now
                     let _ = hub_tx.send(event);
                 }

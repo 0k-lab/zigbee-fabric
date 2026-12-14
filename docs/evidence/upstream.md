@@ -53,8 +53,7 @@ The [store](../../coordinator/src/store.rs) encodes 23 kinds of public
 `Persisted` rows. It locks the directory, syncs a new file, renames it and
 syncs the directory. Failed writes terminate the process. Keys are
 cleartext in a private directory. SHA-256 detects accidental damage.
-An attacker could still replace or roll back the file. There is no
-import path for pilot snapshots.
+An attacker could still replace or roll back the file. The [v2 converter](#pilot-state-transfer) checks pilot snapshots offline.
 
 ## Failures and limits
 
@@ -193,19 +192,83 @@ addresses, keys and counters are synthetic. Traffic stays on loopback.
   and re-sealed captured datagrams byte for byte with the firmware C codec.
   The test rejects repeated sender/counter pairs and a modified tag.
 
-Two fresh runs each delivered 8/8 payloads. The C codec verified 81 and
+Before the migration test, two fresh runs each delivered 8/8 payloads. The C codec verified 81 and
 75 packets. Local logs are `build/mixed-final-{1,2}.log`. The commands below
 also passed 46 coordinator and 383 root tests (`build/mixed-coordinator.log`,
 `build/mixed-root.log`). The mixed test runs separately. mDNS was excluded.
 
-**Timing limits.** A single poll missed the key. The sleepy actor now
-polls again while data is pending within the original two-second deadline.
-An accelerated AP run lost the router exchange after restart. An early
-downlink with default AP timing hit `RouteDiscoveryTimeout`. The final
-test uses normal timers on all nodes and waits one link-status period
-plus one second before the first exchange. Immediate delivery after
-joining remains open. This test excludes real RF, the ESP runtime,
-unique link key negotiation, pilot state import and Zigbee2MQTT.
+**First command, 2026-12-15.** A single poll missed the key. The sleepy
+actor now polls while data is pending within the original two seconds.
+An accelerated run lost a router exchange after restart. An early
+downlink with normal timers hit `RouteDiscoveryTimeout`. The initial
+workaround waited 16 seconds after joining.
+
+The [shared host code](../../crates/ziggurat-server/src/join_routes.rs)
+now uses the TC's join event for one default link-status period. It
+rechecks both identities. A leave or another join invalidates the hint.
+Upstream [next_hop.rs](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/nwk/next_hop.rs#L315)
+tries a host hint after usable routes, before discovery. The pilot server
+applies it to stack-selected client unicasts. The public-driver test
+exercises the same policy. Both exchanged tags 10–11 without the added
+wait. The actors still initialize for 500 ms and send an uplink first.
+This does not measure physical latency or cover stack-internal sends.
+
+## Pilot state transfer
+
+**Simulated handover, 2026-12-15.** `sh tools/test-compat.sh` runs two
+scenarios. First, the public host handles admission and restart. Second,
+a separate pilot process handles admission, two exchanges and shutdown.
+An early attempt to join before the old TC had heard both APs timed out
+on key transport. This source now runs for one link-status period
+*before* opening for joins. Neither case waits a period after joining.
+
+The new host waits for the old process to exit. It converts the v2
+snapshot, reuses both ZLS2 sessions and checks addresses, both replay
+floors, outgoing leases and a separately seeded device key with APS RX
+counter 1234. The upstream duplicate cache delay replaces the old
+eight-bit sequence margin. Both children exchanged tags 12–13 over the
+same APs without rejoining. Two runs delivered 32/32 payloads in total across both scenarios.
+See `build/pilot-final-one.log` and `build/pilot-final-two.log`.
+This test uses a quiesced source and a
+synthetic PAN. Neither the ESP runtime nor Zigbee2MQTT participates.
+
+Regression checks passed 383 pilot and 47 public workspace tests.
+The [conversion test](../../coordinator/src/store/tests.rs) rejected
+truncation, wrong identity, bad floors and replay counter 87, then
+accepted counter 88. The six registry tests used OpenSSL 4.1.1 and
+Python 3.15 on the Mac. The encrypted export refused an active owner
+and preserved the original snapshot and both sessions. Logs are
+`build/pilot-final-{host,coordinator}.log` and `build/pilot-archive.log`.
+
+```sh
+cargo build --offline --locked --manifest-path coordinator/Cargo.toml
+FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" python3 -B tools/test_ap_registry.py
+```
+
+**Read-only on the pilot, 2026-12-15.** On the native Linux guest above,
+the [converter](../../coordinator/src/store/pilot.rs) decoded and
+re-encoded the current checkpoint in RAM. Two independent ZLS2 session
+floors verified. Output reported `APs=2 keys=5 addresses=8 routes=8 replay=2`.
+The coordinator, client, observer and broker kept their PIDs. No live
+keys left the guest. The temporary process used a private network,
+read-only pilot files, no core dumps and the service UID. See
+`build/ct-pilot-final.log`. The amd64 binary SHA-256 was
+`1499e5ea3695fc63608c014ed60d202d418b313601821d5a2f27af75c8c3b2ca`.
+
+```sh
+cargo-zigbuild build --manifest-path coordinator/Cargo.toml --offline --locked --release --target x86_64-unknown-linux-musl -p fabric-coordinator
+# On the guest as the state owner, using the trusted staged executable
+python3 -IB tools/ap-registry.py --fabric "$dir" check --importer "$binary"
+```
+
+**Cutover remains blocked.** The installed pilot's `0990070`
+`satellite.rs::spawn_persistence` checkpoints periodically without a
+synchronous final flush. Quiesce ingress and client writes, establish a
+current final checkpoint and fence the old owner before activation.
+The experimental host still binds only to loopback and lacks the managed
+client and observer API. Verify both consumers, LAN peer authentication,
+closed admission and recovery before replacing the pilot. A live
+conversion cannot establish a recoverable final checkpoint.
 
 ## Reproduce
 

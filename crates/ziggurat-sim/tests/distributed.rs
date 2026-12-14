@@ -1564,6 +1564,11 @@ async fn pilot_ap_peer() {
         aps.push((ap, child_radio, kind));
     }
     fs::write("listening", []).unwrap();
+    if std::env::var_os("PILOT_MIGRATION").is_some() {
+        while !Path::new("opening").exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
     let mut zones = Vec::new();
     for (index, (ap, radio, kind)) in aps.into_iter().enumerate() {
         timeout(Duration::from_secs(4), async {
@@ -1583,8 +1588,6 @@ async fn pilot_ap_peer() {
         .await;
         zones.push((ap, child));
     }
-    // Let the default router link status period elapse before routing.
-    sleep(Tunables::default().link_status_period() + Duration::from_secs(1)).await;
     for round in [0, 1] {
         if round == 1 {
             fs::write("ready", []).unwrap();
@@ -1613,4 +1616,131 @@ async fn pilot_ap_peer() {
             );
         }
     }
+}
+
+#[cfg(feature = "loopback-test")]
+#[path = "../../ziggurat-server/src/join_routes.rs"]
+mod join_routes;
+
+// Separate process so the old coordinator has released its UDP socket,
+// crypto backend and both ZLS2 directory locks before the new owner starts.
+#[cfg(feature = "loopback-test")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launched by tools/test-compat.sh"]
+async fn pilot_previous_owner() {
+    let port = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
+    let peers = [(2u8, "HUB", "HUB_STATE"), (3, "PROXY", "ESP_STATE")].map(|(id, addr, state)| {
+        ziggurat_phy_zloe::Zls2Peer {
+            addr: ([127, 0, 0, 1], port(addr)).into(),
+            eui64: Eui64([id; 8]),
+            nwk: Nwk(id.into()),
+            state: std::env::var_os(state).unwrap().into(),
+        }
+    });
+    let phy = ZloePhy::new_managed(
+        SimMedium::default().radio(),
+        zloe_config(port("HOST"), &[]),
+        peers.to_vec(),
+    )
+    .await
+    .unwrap();
+    let tc = start_with_tunables(
+        Arc::new(phy),
+        network_config(NwkDeviceType::Coordinator, Nwk(0), Eui64([1; 8])),
+        Tunables::default(),
+    )
+    .await;
+    while !Path::new("listening").exists() {
+        sleep(Duration::from_millis(20)).await;
+    }
+    // The migration source models an already running pilot. Let both APs
+    // announce their links before the old TC opens the network.
+    sleep(Tunables::default().link_status_period()).await;
+    fs::write("opening", []).unwrap();
+    tc.permit_joins(60, false);
+    let mut joins = join_routes::JoinRoutes::default();
+    let mut children = [None; 2];
+    let mut received = 0;
+    while received < 2 {
+        for event in tc.next_notifications().await {
+            joins.observe(&tc, &event);
+            match event {
+                ZigbeeNotification::DeviceJoined {
+                    nwk, ieee, parent, ..
+                } => {
+                    let index = [Eui64([0xa0; 8]), Eui64([0xa1; 8])]
+                        .iter()
+                        .position(|&id| id == ieee)
+                        .unwrap();
+                    assert_eq!(parent, peers[index].nwk);
+                    children[index] = Some(nwk);
+                }
+                ZigbeeNotification::ReceivedApsCommand { source, data, .. }
+                    if data.starts_with(b"satellite-uplink-") =>
+                {
+                    let tag = 10 + received;
+                    assert_eq!(Some(source), children[received]);
+                    assert_eq!(data, format!("satellite-uplink-{tag}").as_bytes());
+                    let hop = joins.hint(&tc, source).expect("no pilot join hint");
+                    assert_eq!(hop, peers[received].nwk);
+                    let (sent, _) = tc
+                        .send_aps_unicast(
+                            source,
+                            0x0104,
+                            6,
+                            1,
+                            1,
+                            ApsAck::None,
+                            None,
+                            30,
+                            format!("downlink-{tag}").into_bytes(),
+                            None,
+                            received == 0,
+                            TxPriority::UserNormal,
+                            RouteDirective::Hint(HostRoute::NextHop(hop)),
+                        )
+                        .unwrap();
+                    sent.delivered().await.unwrap();
+                    received += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    while !Path::new("ready").exists() {
+        sleep(Duration::from_millis(20)).await;
+    }
+    tc.permit_joins(0, false);
+    sleep(Duration::from_millis(400)).await;
+    // The simulated joiners don't negotiate individual TCLKs. Seed an
+    // independent device key to verify both the key and its RX counter.
+    protocol::apply_key_table(
+        &tc,
+        protocol::LoadKeyTablePayload {
+            entries: vec![protocol::KeyEntry {
+                key: Key([0x29; 16]),
+                tx_counter: 0,
+                rx_counter: 1234,
+                seq: 0,
+                partner_ieee: Eui64([0x59; 8]),
+            }],
+        },
+    );
+    tc.shutdown().await;
+    tc.radio.replace_peers(Vec::new()).unwrap();
+    let snapshot = protocol::router_snapshot(&tc).unwrap();
+    let state = &snapshot.config.state;
+    fs::write(
+        "pilot.floor",
+        format!(
+            "{} {}",
+            state.network_key_tx_counter, state.aps_frame_counter
+        ),
+    )
+    .unwrap();
+    fs::write(
+        "pilot.snapshot",
+        protocol::encode_router_snapshot(&snapshot).unwrap(),
+    )
+    .unwrap();
 }

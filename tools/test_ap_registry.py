@@ -1,5 +1,10 @@
 """Offline Path 1 inventory checks with synthetic private state."""
+import fcntl
 import hashlib
+import hmac
+import io
+import os
+import tarfile
 from pathlib import Path
 import subprocess
 import sys
@@ -76,6 +81,56 @@ class Registry(unittest.TestCase):
         for value in (f"{eui} 65537 4294967295\n", f"{eui} 65536 1\n", f"{A} 65536 4294967295\n"):
             self.write(floor, value.encode())
             self.assertEqual(self.cli("counters", fail=True), "")
+
+    @unittest.skipUnless(os.environ.get("FABRIC_IMPORTER"), "requires the built coordinator and OpenSSL 3+")
+    def test_encrypted_pilot_candidate(self):
+        importer = os.environ["FABRIC_IMPORTER"]
+        tc, epid = "0200000000000abc", "1234567890abcdef"
+        config = self.root / "coordinator.conf"
+        self.write(config, f"coordinator_eui={tc}\nchannel=25\npan=4321\nepid={epid}\nkey={'ab'*16}\n".encode())
+        data = bytearray(96)
+        data[:5] = bytes([2, 0, 1, 25, 0])
+        data[5:15] = bytes.fromhex(epid+"4321")[::-1]
+        data[17:25] = bytes.fromhex(tc)[::-1]
+        data[25:41] = bytes.fromhex("ab"*16)
+        data[42:46] = (65536).to_bytes(4, "little")
+        data[46:62] = b"ZigBeeAlliance09"
+        data[81:85] = (131072).to_bytes(4, "little")
+        self.write(self.root / "coordinator.floor", f"{tc} 65536 131072\n".encode())
+        self.write(self.aps, f"v1\n{A} {ADDR}\n{B} 127.0.0.1:20002\n".encode())
+        data[93:95] = (2).to_bytes(2, "little")
+        for n, eui in enumerate([A,B], 1):
+            raw = bytes.fromhex(eui)[::-1]
+            data[-1:-1] = raw + n.to_bytes(4, "little")
+            bundle = self.root / eui
+            state = (bundle / "linux.state").read_bytes()[:40] + (4096).to_bytes(8, "big") + \
+                    ((1 << 63) | n).to_bytes(8, "big") + n.to_bytes(8, "big")
+            self.write(bundle / "linux.state", state)
+            self.write(bundle / "linux.state.floor",
+                       hmac.digest(state[:32], b"ZLS2 floor v1"+raw+state[32:], "sha256"))
+        self.write(self.root / "coordinator.snapshot", data)
+        self.assertIn("replay=2", self.cli("check", "--importer", importer))
+        with tempfile.TemporaryDirectory() as temp:
+            key, cert, archive = (Path(temp) / n for n in ("key", "cert", "archive"))
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                            "-subj", "/CN=fixture", "-keyout", key, "-out", cert],
+                           check=True, capture_output=True)
+            args = ("backup", "--importer", importer, "--recipient", cert, "--output", archive)
+            with config.open("rb") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                self.cli(*args, fail=True)
+            self.assertFalse(archive.exists())
+            self.cli(*args)
+            self.cli(*args, fail=True)
+            clear = subprocess.check_output(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                             "-recip", cert, "-inkey", key, "-in", archive])
+            with tarfile.open(fileobj=io.BytesIO(clear)) as tar:
+                self.assertEqual(tar.extractfile("coordinator.snapshot").read(), data)
+                self.assertTrue(tar.extractfile("pan.candidate").read().startswith(b"FABN\x02"))
+                for eui in (A,B):
+                    for name in ("linux.state", "linux.state.floor"):
+                        self.assertEqual(tar.extractfile(eui+"/"+name).read(), (self.root/eui/name).read_bytes())
+            self.assertFalse((self.root / "pan.candidate").exists())
 
     def test_linux_ap_reservations(self):
         args = ("counters", "--linux-ap", A)

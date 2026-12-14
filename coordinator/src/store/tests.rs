@@ -485,3 +485,101 @@ async fn stalled_aps_commit_stops_before_ccm_and_replay_survives_exit() {
         "APS 4095 encrypted, 4096 refused, 4097 after restart. NWK 17 refused after restart, 18 accepted."
     );
 }
+
+#[test]
+fn pilot_conversion_preserves_leases_and_rejects_ambiguous_state() {
+    use fabric_wire as w;
+    let tc = Eui64([1; 8]);
+    let ap = Eui64([2; 8]);
+    let child = Eui64([3; 8]);
+    let registry = [(Nwk(2), ap)];
+    let floor = (5000, 7000);
+    let snapshot = w::RouterSnapshot {
+        version: 2,
+        config: w::ConfigurePayload {
+            role: w::NodeRole::Coordinator,
+            source_routing: true,
+            depth: 0,
+            state: w::NetworkState {
+                channel: 25,
+                nwk_update_id: 8,
+                pan_id: PanId(0x1a2b),
+                extended_pan_id: Eui64([9; 8]),
+                nwk_address: Nwk(0),
+                ieee_address: tc,
+                network_key: Key([7; 16]),
+                network_key_seq: 255,
+                network_key_tx_counter: floor.0,
+                tc_link_key: Key(*b"ZigBeeAlliance09"),
+                has_tclk_seed: true,
+                tclk_seed: Key([8; 16]),
+                tclk_flavor: w::TclkFlavorId::Ezsp,
+                tx_power: -10,
+                aps_frame_counter: floor.1,
+            },
+        },
+        keys: vec![w::KeyEntry {
+            key: Key([6; 16]),
+            tx_counter: 123,
+            rx_counter: 456,
+            seq: 0,
+            partner_ieee: child,
+        }],
+        children: vec![],
+        addresses: vec![w::AddressEntry {
+            ieee: child,
+            nwk: Nwk(3),
+        }],
+        routes: vec![w::RouteEntry {
+            destination: Nwk(3),
+            next_hop: Nwk(2),
+            path_cost: 2,
+        }],
+        replay: vec![w::NwkReplayEntry {
+            sender: ap,
+            frame_counter: 87,
+        }],
+        aps_seq: Some(254),
+    };
+    let encode = |s: &w::RouterSnapshot| w::encode_router_snapshot(s).unwrap();
+    let raw = encode(&snapshot);
+    let try_import = |bytes: &[u8]| pilot::convert(bytes, tc, floor, &registry);
+    let (rows, replay) = try_import(&raw).unwrap();
+    let f = Fixture::new();
+    Store::create_with_replay(&f.path(), rows, replay).unwrap();
+    let mut db = Store::open(&f.path()).unwrap();
+    let rows = db.entries();
+    assert!(rows.iter().any(|r| matches!(r, P::NwkFrameCounter(5000))));
+    assert!(rows.iter().any(|r| matches!(r, P::ApsFrameCounter(7000))));
+    assert!(rows.iter().any(
+        |r| matches!(r, P::LinkKey { ieee, key, rx_counter: 456 } if *ieee == child && key.0 == [6; 16])
+    ));
+    assert!(rows.iter().any(|r| matches!(r, P::TclkSeed(seed) if seed.seed.0 == [8; 16] && seed.flavor == TclkFlavor::Ezsp)));
+    assert!(!db.receive(&secured(2, 87, &Key([7; 16]), 255)).unwrap());
+    assert!(db.receive(&secured(2, 88, &Key([7; 16]), 255)).unwrap());
+    assert!(pilot::convert(&raw, ap, floor, &registry).is_err());
+    assert!(pilot::convert(&raw, tc, (5001, 7000), &registry).is_err());
+    assert!(pilot::convert(&raw, tc, floor, &[]).is_err());
+    for n in 0..raw.len() {
+        assert!(try_import(&raw[..n]).is_err());
+    }
+    assert!(try_import(&[raw, vec![1]].concat()).is_err());
+    let invalid_cases: &[fn(&mut w::RouterSnapshot)] = &[
+        |s| {
+            s.version = 1;
+            s.aps_seq = None;
+        },
+        |s| s.keys[0].tx_counter = 7001,
+        |s| s.keys.push(s.keys[0].clone()),
+        |s| s.addresses[0].nwk = Nwk(2),
+        |s| s.routes[0].next_hop = Nwk(4),
+        |s| s.replay.clear(),
+        |s| s.replay.push(s.replay[0].clone()),
+        |s| s.replay[0].frame_counter = u32::MAX,
+    ];
+    for change in invalid_cases {
+        let mut bad = snapshot.clone();
+        change(&mut bad);
+        assert!(try_import(&encode(&bad)).is_err());
+    }
+}

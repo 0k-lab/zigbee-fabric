@@ -37,20 +37,8 @@ pub const ROUTER_COUNTER_RESERVATION: u32 = 1024;
 /// Durable host coordinators enforce this limit at both counter allocators.
 /// At 1,000 secured frames/s this leaves over a minute for a one-second sync.
 pub const COORDINATOR_COUNTER_RESERVATION: u32 = 1 << 16;
-pub const ROUTER_SNAPSHOT_VERSION: u8 = 1;
-const COORDINATOR_SNAPSHOT_VERSION: u8 = 2;
 
 impl RouterSnapshot {
-    pub fn supported(&self) -> bool {
-        match self.version {
-            ROUTER_SNAPSHOT_VERSION => self.aps_seq.is_none(),
-            COORDINATOR_SNAPSHOT_VERSION => {
-                self.config.role == NodeRole::Coordinator && self.aps_seq.is_some()
-            }
-            _ => false,
-        }
-    }
-
     /// Leave room for traffic between the last checkpoint and a crash. A peer
     /// rejects repeated (source, sequence) pairs for 9 s. With only 8 bits this
     /// is a bounded margin, independent of the cryptographic counter leases.

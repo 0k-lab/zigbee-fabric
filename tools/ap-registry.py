@@ -152,9 +152,10 @@ def snapshot_limits(snapshot):
     return tuple(int.from_bytes(snapshot[i:i+4], "little") for i in (42, 81))
 
 
-def counter_limits(root, conf):
+def counter_limits(root, conf, snapshot=None):
     coordinator = conf["coordinator_eui"]
-    snapshot = private(root / "coordinator.snapshot").read_bytes()
+    if snapshot is None:
+        snapshot = private(root / "coordinator.snapshot").read_bytes()
     # RouterSnapshot v1/v2 share the fixed NetworkState prefix. This checks
     # identity and floors only. The server owns full table decoding.
     require(snapshot and snapshot[0] in (1, 2) and len(snapshot) >= 94 + snapshot[0] and
@@ -209,7 +210,22 @@ def counters(root, args):
               f"full_reservations={full} status={status}")
 
 
-def backup(root, records, conf, recipient, output):
+def convert(root, records, rows, conf, importer, *, archive=False):
+    snapshot = private(root / "coordinator.snapshot").read_bytes()
+    nwk, aps = counter_limits(root, conf, snapshot)
+    pins = [v for eui in rows for v in (eui, f"{records[eui][0]:04x}")]
+    mode = "archive-pilot" if archive else "check-pilot"
+    result = subprocess.run([importer.resolve(strict=True), mode, conf["coordinator_eui"],
+                             str(nwk), str(aps), *pins], input=snapshot, check=True,
+                            stdout=subprocess.PIPE if archive else None, timeout=10)
+    if archive:
+        require(result.stdout.startswith(b"FABN\x02") and len(result.stdout) > 41 and
+                hmac.compare_digest(hashlib.sha256(result.stdout[:-32]).digest(), result.stdout[-32:]),
+                "invalid converted coordinator state")
+        return result.stdout
+
+
+def backup(root, records, conf, recipient, output, candidate=None):
     """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
     require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
     require(not os.path.lexists(output), "destination exists")
@@ -235,8 +251,10 @@ def backup(root, records, conf, recipient, output):
     # existing archive, even if another writer races the destination check.
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as archive:
+        if candidate is not None:
+            files.append("pan.candidate")
         for name in files:
-            data = private(root / name).read_bytes()
+            data = candidate if name == "pan.candidate" else private(root / name).read_bytes()
             entry = tarfile.TarInfo(name)
             entry.size, entry.mode = len(data), 0o600
             archive.addfile(entry, io.BytesIO(data))
@@ -269,7 +287,9 @@ def main():
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
     export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
     export.add_argument("--output", type=Path, required=True)
+    export.add_argument("--importer", type=Path, help="include a converted PAN in the encrypted archive")
     check = actions.add_parser("check")
+    check.add_argument("--importer", type=Path, help="trusted fabric-coordinator binary for a RAM-only v2 conversion")
     check.add_argument("--client", type=Path, help="also compare with staged loopback adapter")
     check.add_argument("--port", type=int, default=9999)
     for name in ("enroll", "revoke"):
@@ -313,12 +333,23 @@ def main():
             require(key not in keys, "duplicate session key")
             keys.add(key)
         if args.action == "backup":
-            backup(root, records, conf, args.recipient, args.output)
+            candidate = None
+            if args.importer:
+                for eui in records:
+                    bundle = root / eui
+                    if os.path.lexists(bundle):
+                        directory = os.open(private(bundle, True), os.O_DIRECTORY | os.O_RDONLY)
+                        locks.callback(os.close, directory)
+                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                candidate = convert(root, records, rows, conf, args.importer, archive=True)
+            backup(root, records, conf, args.recipient, args.output, candidate)
         elif args.action == "list":
             print("revision", revision)
             for eui, (nwk, _) in records.items():
                 print(eui, f"{nwk:04x}", rows.get(eui, "reserved"))
         elif args.action == "check":
+            if args.importer:
+                convert(root, records, rows, conf, args.importer)
             if args.client:
                 live(args.client, args.port, conf, {records[e][0]: "0x"+e for e in rows})
             print(len(rows), "APs verified", "(live)" if args.client else "(disk)")

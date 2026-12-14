@@ -9,7 +9,7 @@ trap 'rm -rf "$out"' EXIT
 export ZLS2_PEER="$out/zls2-peer"
 sh firmware/esp32-slzb/tests/build-peer.sh "$ZLS2_PEER"
 metadata="$out/artifacts.json"
-cargo test --offline --locked -p ziggurat-sim --features loopback-test --test distributed --no-run --message-format=json > "$metadata"
+cargo test --offline --locked -p ziggurat-sim --features loopback-test --test distributed --no-run --message-format=json-render-diagnostics > "$metadata"
 FABRIC_PILOT_PEER=$(python3 -c 'import json, sys
 print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "distributed"))' < "$metadata")
 export FABRIC_PILOT_PEER

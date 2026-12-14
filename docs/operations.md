@@ -71,6 +71,12 @@ the existing adapter to compare AP EUIs and NWKs over loopback (0x7d).
 It cannot establish endpoint reachability, radio coverage or full disk
 freshness. Run offline tests with `python3 -B tools/test_ap_registry.py`.
 
+For a [pilot migration check](evidence/upstream.md#pilot-state-transfer),
+add `--importer /trusted/path/to/fabric-coordinator` to `check`. The
+executable receives the private v2 snapshot over stdin. Verify the
+binary first. Only aggregate counts are printed. The active owner keeps
+its leases.
+
 ## Coordinator counters
 
 As the state owner, read the matched checkpoint without stopping the service.
@@ -124,6 +130,12 @@ with AES-256-GCM and RSA-OAEP. It includes coordinator state, reservations,
 registry and Linux sessions. Back up the client database and settings
 separately. AP first-boot kits, radio storage and the broker are outside
 this archive.
+
+With the optional `backup --importer /trusted/path/to/fabric-coordinator`,
+the command also locks the session directories and adds a converted
+`pan.candidate` inside the encrypted archive. The candidate contains
+keys. It does not activate another coordinator. The source must remain
+fenced for a final handover. See the [cutover limits](evidence/upstream.md#pilot-state-transfer).
 
 Keep the printed SHA-256 in an independent, trusted record. On an isolated
 recovery machine verify that digest first. Use a private temporary directory

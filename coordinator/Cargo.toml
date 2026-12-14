@@ -1,5 +1,5 @@
 [workspace]
-members = ["transport"]
+members = ["transport", "wire"]
 
 [workspace.dependencies]
 ziggurat-driver = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
@@ -16,6 +16,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+fabric-wire = { path = "wire" }
 fabric-transport = { path = "transport" }
 ziggurat-driver.workspace = true
 ziggurat-phy.workspace = true

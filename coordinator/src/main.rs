@@ -219,6 +219,8 @@ impl Drop for Coordinator {
 async fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd, rest @ ..] if cmd == "check-pilot" => store::pilot::run(rest, false)?,
+        [cmd, rest @ ..] if cmd == "archive-pilot" => store::pilot::run(rest, true)?,
         [cmd, dir, channel] if cmd == "init" => {
             let mut eui = random_array::<TokioRuntime, 8>();
             eui[7] = eui[7] & 0xfc | 2; // locally administered unicast
@@ -271,7 +273,7 @@ async fn main() -> Result<(), Error> {
             host.stop().await?;
         }
         _ => return Err(
-            "usage: fabric-coordinator init DIR CHANNEL | run DIR PORT [EUI64 NWK PORT STATE]..."
+            "usage: fabric-coordinator init DIR CHANNEL | run DIR PORT [EUI64 NWK PORT STATE]... | check-pilot EUI NWK_FLOOR APS_FLOOR [AP_EUI AP_NWK]..."
                 .into(),
         ),
     }

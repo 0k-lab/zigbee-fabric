@@ -2,12 +2,12 @@
 
 Experimental Unix binary for synthetic networks on IPv4 loopback.
 The [pilot](../tools/README.md#build-the-coordinator) still uses the root
-workspace. Never use pilot keys, AP files or snapshots here.
+workspace. Never start this binary with live pilot state. The [v2 check](../docs/evidence/upstream.md#pilot-state-transfer) converts in memory without starting the stack.
 
 The [manifest](Cargo.toml) pins the public driver and its Zigbee stack.
 Fabric supplies the [host](src/main.rs), [virtual radio](src/radio.rs),
 [disk state](src/store.rs) and [Ethernet transport](transport/Cargo.toml).
-The two workspaces compile the same Fabric transport and test radio
+The two workspaces compile the same Fabric transport, wire codec and test radio
 against their respective PHY interfaces. Only this workspace sets
 `public_phy`. The separate lockfile keeps upgrades out of pilot builds.
 

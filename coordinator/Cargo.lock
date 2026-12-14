@@ -274,6 +274,7 @@ name = "fabric-coordinator"
 version = "0.1.0"
 dependencies = [
  "fabric-transport",
+ "fabric-wire",
  "parking_lot",
  "ring",
  "tokio",
@@ -300,6 +301,16 @@ dependencies = [
  "tracing",
  "ziggurat-ieee-802154",
  "ziggurat-phy",
+]
+
+[[package]]
+name = "fabric-wire"
+version = "0.1.0"
+dependencies = [
+ "abstract-bits",
+ "arbitrary-int",
+ "num_enum",
+ "ziggurat-ieee-802154",
 ]
 
 [[package]]

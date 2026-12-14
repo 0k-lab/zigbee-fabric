@@ -2,6 +2,7 @@
 //! keys in cleartext. SHA-256 detects corruption. Replacement and rollback
 //! require a trust anchor outside this directory.
 mod codec;
+pub(crate) mod pilot;
 mod replay;
 
 use crate::guard::Limits;
@@ -73,6 +74,14 @@ impl Store {
     }
 
     pub(crate) fn create(dir: &Path, initial: Vec<Persisted>) -> io::Result<Self> {
+        Self::create_with_replay(dir, initial, Replay::new())
+    }
+
+    pub(crate) fn create_with_replay(
+        dir: &Path,
+        initial: Vec<Persisted>,
+        replay: Replay,
+    ) -> io::Result<Self> {
         for (index, entry) in initial.iter().enumerate() {
             if initial[..index].iter().any(|old| old.key() == entry.key()) {
                 return Err(invalid());
@@ -81,6 +90,7 @@ impl Store {
         DirBuilder::new().mode(0o700).create(dir)?;
         let mut store = Self::lock(dir)?;
         store.entries = initial;
+        store.replay = replay;
         store.save()?;
         File::open(store.path.parent().ok_or_else(invalid)?)?.sync_all()?;
         Ok(store)

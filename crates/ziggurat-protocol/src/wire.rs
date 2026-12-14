@@ -33,6 +33,7 @@
 //!
 //! Request ids are host-chosen: 14 bits wide, with 0 left for notifications.
 
+extern crate alloc;
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -393,6 +394,21 @@ pub struct LoadAddressCachePayload {
 pub struct NwkReplayEntry {
     pub sender: Eui64,
     pub frame_counter: u32,
+}
+
+pub const ROUTER_SNAPSHOT_VERSION: u8 = 1;
+pub const COORDINATOR_SNAPSHOT_VERSION: u8 = 2;
+
+impl RouterSnapshot {
+    pub fn supported(&self) -> bool {
+        match self.version {
+            ROUTER_SNAPSHOT_VERSION => self.aps_seq.is_none(),
+            COORDINATOR_SNAPSHOT_VERSION => {
+                self.config.role == NodeRole::Coordinator && self.aps_seq.is_some()
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Complete durable state for an autonomous router. Counter values are reservations:
@@ -1284,6 +1300,8 @@ pub fn parse<T: AbstractBits>(payload: &[u8]) -> Option<T> {
     T::read_abstract_bits(&mut reader).ok()
 }
 
+pub const MAX_SNAPSHOT: usize = 16 * 1024;
+
 /// Encode autonomous-router state into a bounded durable blob. This is separate
 /// from [`append`]: control frames are deliberately limited to 512 bytes, while a
 /// snapshot contains complete child, key, address, route and replay tables.
@@ -1291,7 +1309,6 @@ pub fn encode_router_snapshot(snapshot: &RouterSnapshot) -> Option<Vec<u8>> {
     if !snapshot.supported() {
         return None;
     }
-    const MAX_SNAPSHOT: usize = 16 * 1024;
     let mut storage = alloc::vec![0u8; MAX_SNAPSHOT];
     let mut writer = abstract_bits::BitWriter::from(&mut storage[..]);
     snapshot.write_abstract_bits(&mut writer).ok()?;
