@@ -1,0 +1,56 @@
+# Managing a test PAN
+
+For a new private lab only. Build both binaries with the [host instructions](../README.md#start-here). The following CLI examples show the format
+used by the harness inside an isolated environment. The identities are
+synthetic. Use an empty directory tree and one unique coordinator EUI.
+Never start another coordinator with the identity or state of the live PAN.
+
+```sh
+umask 077
+dir="$(mktemp -d)/fabric"
+id=0200000000010001
+target/debug/zloe-provision --fabric "$dir" --output "$dir/$id" \
+  --coordinator-eui 0200000000000abc --coordinator-ip 127.0.0.1 \
+  --channel 25 --router-eui "$id" --router-nwk 3141
+target/debug/ziggurat --fabric "$dir" --coordinator-eui 0200000000000abc \
+  --zloe-security psk --zloe-port 19790 --listen 127.0.0.1:9999
+```
+
+1. The first provisioning call creates the PAN, private network settings,
+   coordinator snapshot and counter floor. Provision each subsequent AP
+   with the same directory, IP and coordinator EUI. Supply a **new** router
+   EUI in lowercase display order and an unused Zigbee unicast address.
+   Confirm the address is free across the PAN, including ordinary devices.
+   The registry checks conflicts among infrastructure peers. It cannot
+   discover every sleeping or offline device.
+2. Every AP directory contains its own transport secret, Linux session
+   state and one-time router inputs. Preserve the permanent issuance
+   marker even after removal. Never reuse first-boot configuration under
+   the same key. No transfer to physical equipment is part of this kit.
+3. Publish the full desired AP set by writing a new mode 0600 file beside
+   `aps.txt`, syncing it, renaming it over `aps.txt` and syncing the parent
+   directory. Use one local writer. Each line is a lowercase EUI, a space
+   and a private IPv4 endpoint or loopback endpoint. End with a newline.
+
+```text
+v1
+0200000000010001 127.0.0.1:20001
+0200000000010002 127.0.0.1:20002
+```
+
+4. The server polls for atomic replacement every second. Omit a row to
+   revoke that transport session. A header alone clears all APs. An invalid
+   replacement preserves the active set and logs an error. Correct the
+   on-disk file before restarting. In-place edits are unsupported. Check
+   both the server log and the public inventory via opcode `0x7d`.
+5. Enroll a replacement radio with fresh credentials. Removing an AP
+   blocks its Ethernet access. It does not rotate the shared Zigbee PAN
+   key or erase the removed device. Treat a lost AP as a separate Zigbee
+   security incident.
+
+The WebSocket is privileged and loopback-only. Keep the host trusted.
+Do not restore old state, delete counter floors or copy the private
+directory to a second running host. On a state mismatch stop and retain
+all files for diagnosis. With no trustworthy current state, use a fresh
+isolated network. The current profile has no safe automatic migration
+from the mixed pilot.

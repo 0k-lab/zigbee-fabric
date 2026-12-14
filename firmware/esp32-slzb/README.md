@@ -1,0 +1,104 @@
+# Autonomous SLZB-06Mg24U ESP32-S3 firmware
+
+This ESP-IDF 5.5.6 image runs the Phase 1 Ziggurat stack, ZLOE policy,
+W5500 Ethernet, durable state and management service on the ESP32-S3. The
+EFR32MG24 remains a role-neutral OpenThread RCP over the U board's four-wire
+UART. Coordinator and router are runtime roles in one image.
+
+The default `u` profile uses 460800 8N1 with RTS/CTS. The preserved `non-u`
+profile still uses the classic ESP32, LAN8720 and 115200 8N1 without hardware
+flow control. A successful build does not validate either profile on a retail
+board.
+
+## Reproducible build
+
+Set `IDF_PATH` to ESP-IDF 5.5.6, `IDF_TOOLS_PATH` to its installed tools
+and `ESP_RUST` to the Xtensa toolchain root. Use absolute paths.
+Use the Python version used to install the IDF tools. The build uses the
+offline Cargo cache in `CARGO_HOME` or `~/.cargo`.
+
+```sh
+sh firmware/esp32-slzb/test-host.sh
+sh firmware/esp32-slzb/build.sh u
+sh firmware/esp32-slzb/build.sh non-u
+```
+
+`build.sh` builds the Rust `no_std + alloc` static library for the selected
+Xtensa target, stages the pinned ESP-IDF OpenThread component, links the
+application, prints the IDF size report and hashes the flash inputs.
+
+## U board and flash layout
+
+- ESP32-S3R2: 16 MiB flash and 2 MiB quad PSRAM at 80 MHz.
+- W5500: SPI2 MISO GPIO41, MOSI GPIO39, SCLK GPIO42, CS GPIO2, interrupt GPIO38
+  and reset GPIO40.
+- RCP: UART1 TX GPIO18, RX GPIO17, RTS GPIO14 and CTS GPIO15 at 460800 8N1. Measured on the delivered 06Mg24U r1.73. The published ESPHome TX and RX labels are reversed for this unit.
+- Radio loader controls reserved by the board profile: active-low BSL GPIO16
+  and reset GPIO21; normal firmware does not pulse them.
+- 16 MiB candidate host layout: NVS at `0x9000`, OpenThread storage at
+  `0x19000`, PHY init at `0x1f000`, app A at `0x20000`, app B at `0x420000`,
+  OTA data at `0x820000`, and coredump at `0x822000`. Confirm fitted flash
+  before writing.
+
+The stock U firmware uses a different partition table, with no
+`ot_storage`. Do not submit this image to the stock core OTA handler.
+Retain a verified private whole-chip backup and a working USB recovery path.
+The new data partitions must be initialized as part of an approved clean
+installation. Writing only the split offsets can leave stock bytes in NVS.
+Never restore old counter state under the same keys.
+
+## Runtime invariants
+
+- Rust owns Zigbee lifecycle, coordinator/router role, Trust Center behavior,
+  sleepy children, indirect delivery, routing, RF fallback and deduplication.
+- `StartNetwork` first writes a complete snapshot with NWK and APS counters
+  reserved 1,024 ahead. Runtime security/table changes trigger another two-slot
+  NVS generation. A commit failure resets immediately; restore never starts the
+  radio until the next reservation is durable.
+- Snapshot records carry magic, generation, length and CRC32. Use the newest
+  generation. An unreadable committed slot stops restore to avoid rollback.
+- One static IPv4 peer on UDP 19790 uses the ZLS2 envelope with AES-256-GCM
+  and the header as AAD. Each sender gets a separate derived key. The nonce
+  is four zero bytes and a big-endian leased 64-bit counter. The receiver
+  commits the high-water mark before delivery and treats every counter up
+  to that mark as spent on reboot.
+- There are at most 16 pending ACKs, 16 inbound backbone frames and 16
+  outbound UDP or control frames per queue. Queue-full sends fail without
+  blocking the radio owner.
+
+## Management API
+
+The HTTP service listens on port 80 after Ethernet start. Every endpoint needs
+`Authorization: Bearer <64 lowercase hex characters>`. A random token is stored
+in NVS and emitted once to the physical serial log as
+`event=initial_management_token`; store it off-device. There is no default or
+unauthenticated credential.
+
+- `GET /v1/status`: role, start state, Spinel profile, heap metrics,
+  authenticated-transport counters and peer health.
+- `POST /v1/control`: one existing Ziggurat binary request (maximum 512 bytes).
+  The response is a stream of little-endian `u16 length` plus frame records,
+  ending with the matching terminal response. This surface configures the
+  network/role, commissioning, routes, endpoints and diagnostics without a
+  second management protocol.
+- `PUT /v1/backbone-key`: a one-time 32-byte raw key. The key is committed to NVS
+  before it becomes active.
+- `PUT /v1/peer`: a 43-byte packed record: EUI-64[8], extended PAN[8], little
+  endian NWK[2], coordinator byte, then the 24-byte C address record
+  (IPv4-mapped IPv6[16], port 19790 u16 LE, two zero bytes, scope zero u32).
+  Use `zloe-provision` to create fresh bench credentials. Configure the key
+  before the peer and the peer before Configure and StartNetwork. On reboot
+  allow durable restore to run without replaying these requests.
+
+The API intentionally exposes no polished UI. NVS encryption, secure boot,
+flash encryption, eFuse state, TLS termination and protected first-token
+capture are hardware/provisioning acceptance items; bearer authentication does
+not provide confidentiality on an untrusted management LAN.
+
+## Build evidence
+
+The [verified U build](../../docs/evidence/monorepo.md) records the
+toolchain and image hash. Check free heap, internal allocation limits
+and task stack high-water marks under load before expanding a trial.
+The status API exposes current and minimum free heap and the largest
+internal block. The image size alone cannot establish runtime capacity.

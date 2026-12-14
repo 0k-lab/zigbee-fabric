@@ -1,0 +1,395 @@
+//! Provision an isolated mixed bench or a new AP on a software coordinator.
+//! Never replay configure.bin after first start. Restart from each node's
+//! durable state or create a fresh PAN.
+
+use clap::Parser;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::Ipv4Addr;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
+use ziggurat_protocol as proto;
+
+type Error = Box<dyn std::error::Error>;
+
+#[derive(Parser)]
+#[command(about = "Provision one private lab AP offline")]
+struct Args {
+    /// Create a software coordinator here or add a fresh AP to that PAN.
+    /// This writes no live AP registry entries. Preserve issued-* permanently.
+    #[arg(long)]
+    fabric: Option<PathBuf>,
+    /// New private directory. With --fabric use FABRIC/<lowercase router EUI>.
+    #[arg(long)]
+    output: PathBuf,
+    /// Coordinator EUI in display order, 16 hex digits.
+    #[arg(long, value_parser = Eui64::try_from_hex)]
+    coordinator_eui: Eui64,
+    /// Router EUI in display order, 16 hex digits.
+    #[arg(long, value_parser = Eui64::try_from_hex)]
+    router_eui: Eui64,
+    #[arg(long)]
+    coordinator_ip: Ipv4Addr,
+    #[arg(long, value_parser = Nwk::try_from_hex)]
+    router_nwk: Nwk,
+    #[arg(long, value_parser = clap::value_parser!(u8).range(25..=25))]
+    channel: u8,
+}
+
+// Packed peer_record_t in management.c. Its nested ziggurat_zloe_addr_t
+// retains two alignment bytes before scope on the ESP32-S3.
+fn peer_record(state: &proto::NetworkState, ip: Ipv4Addr) -> [u8; 43] {
+    let mut record = [0; 43];
+    record[..8].copy_from_slice(&state.ieee_address.to_bytes());
+    record[8..16].copy_from_slice(&state.extended_pan_id.to_bytes());
+    record[16..18].copy_from_slice(&state.nwk_address.to_bytes());
+    record[18] = 1;
+    record[19..35].copy_from_slice(&ip.to_ipv6_mapped().octets());
+    record[35..37].copy_from_slice(&19790u16.to_le_bytes());
+    record
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn write_new(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(name))?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+fn config(args: &Args, state: &proto::NetworkState) -> String {
+    let mut text = format!(
+        "durable=1\nchannel={}\npan={:04x}\nepid={}\nkey={}\n",
+        state.channel,
+        state.pan_id.0,
+        hex(&state.extended_pan_id.to_be_bytes()),
+        hex(&state.network_key.0),
+    );
+    if args.fabric.is_some() {
+        text.push_str(&format!(
+            "coordinator_eui={}\ncoordinator_ip={}\n",
+            hex(&args.coordinator_eui.to_be_bytes()),
+            args.coordinator_ip,
+        ));
+    }
+    text
+}
+
+fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Error> {
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        return Err("need a private fabric directory".into());
+    }
+    for name in [
+        "coordinator.conf",
+        "coordinator.snapshot",
+        "coordinator.floor",
+        "aps.txt",
+    ] {
+        let meta = fs::symlink_metadata(dir.join(name))?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+            return Err("fabric requires private regular files".into());
+        }
+    }
+    // The coordinator atomically replaces its snapshot. Read one complete
+    // version and cross-check against the immutable, pinned configuration.
+    let bytes = fs::read(dir.join("coordinator.snapshot"))?;
+    let snapshot: proto::RouterSnapshot = proto::parse(&bytes).ok_or("invalid snapshot")?;
+    if snapshot.version != proto::ROUTER_SNAPSHOT_VERSION
+        || proto::encode_router_snapshot(&snapshot).as_deref() != Some(&bytes[..])
+        || snapshot.config.role != proto::NodeRole::Coordinator
+        || snapshot.config.depth != 0
+        || !snapshot.config.source_routing
+    {
+        return Err("invalid fabric coordinator snapshot".into());
+    }
+    let state = snapshot.config.state;
+    if state.ieee_address != args.coordinator_eui
+        || state.nwk_address != Nwk(0)
+        || state.channel != args.channel
+        || state.has_tclk_seed
+        || state.network_key_seq != 0
+        || state.tc_link_key != Key(*b"ZigBeeAlliance09")
+        || fs::read_to_string(dir.join("coordinator.conf"))? != config(args, &state)
+    {
+        return Err("coordinator identity, IP or network mismatch".into());
+    }
+    Ok(state)
+}
+
+fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::NetworkState, Error> {
+    let mut network = [0u8; 26];
+    rng.read_exact(&mut network)?;
+    let pan = u16::from_le_bytes([network[0], network[1]]) % 0xfff0 + 1;
+    let epid = Eui64(network[2..10].try_into()?);
+    let key = Key::from_bytes(&network[10..])?;
+    if epid.0 == [0; 8] || epid.0 == [0xff; 8] || key.0 == [0; 16] {
+        return Err("invalid random material".into());
+    }
+    let state = proto::NetworkState {
+        channel: args.channel,
+        nwk_update_id: 0,
+        pan_id: PanId(pan),
+        extended_pan_id: epid,
+        nwk_address: Nwk(0),
+        ieee_address: args.coordinator_eui,
+        network_key: key,
+        network_key_seq: 0,
+        network_key_tx_counter: 0,
+        tc_link_key: Key(*b"ZigBeeAlliance09"),
+        has_tclk_seed: false,
+        tclk_seed: Key([0; 16]),
+        tclk_flavor: proto::TclkFlavorId::ZStack,
+        tx_power: -10,
+        aps_frame_counter: 0,
+    };
+    let snapshot = proto::RouterSnapshot {
+        version: proto::ROUTER_SNAPSHOT_VERSION,
+        config: proto::ConfigurePayload {
+            role: proto::NodeRole::Coordinator,
+            source_routing: true,
+            depth: 0,
+            state: state.clone(),
+        },
+        keys: vec![],
+        children: vec![],
+        addresses: vec![],
+        routes: vec![],
+        replay: vec![],
+    };
+    let encoded = proto::encode_router_snapshot(&snapshot).ok_or("cannot encode snapshot")?;
+    DirBuilder::new().mode(0o700).create(dir)?;
+    write_new(dir, "coordinator.conf", config(args, &state).as_bytes())?;
+    write_new(dir, "coordinator.snapshot", &encoded)?;
+    if args.fabric.is_some() {
+        let floor = format!("{} 0 0\n", hex(&args.coordinator_eui.to_be_bytes()));
+        write_new(dir, "coordinator.floor", floor.as_bytes())?;
+        write_new(dir, "aps.txt", b"v1\n")?;
+    }
+    File::open(dir)?.sync_all()?;
+    Ok(state)
+}
+
+fn provision(args: Args) -> Result<(), Error> {
+    let local_test = args.fabric.is_some() && args.coordinator_ip == Ipv4Addr::LOCALHOST;
+    if args.coordinator_eui == args.router_eui
+        || [args.coordinator_eui, args.router_eui]
+            .iter()
+            .any(|e| e.0 == [0; 8] || e.0 == [0xff; 8])
+        || !(1..=0xfff7).contains(&args.router_nwk.0)
+        || !(args.coordinator_ip.is_private() || local_test)
+    {
+        return Err(
+            "need distinct valid EUIs, unicast router NWK and private coordinator IPv4".into(),
+        );
+    }
+    let mut rng = File::open("/dev/urandom")?;
+    let mut linux = [0u8; 64];
+    rng.read_exact(&mut linux[..40])?;
+    linux[32] &= 0x7f;
+    if linux[32..40] == [0; 8] || linux[..32] == [0; 32] {
+        return Err("invalid random material".into());
+    }
+    let state = if let Some(dir) = &args.fabric {
+        let eui = hex(&args.router_eui.to_be_bytes());
+        if args.output != dir.join(&eui) || args.output.try_exists()? {
+            return Err("need a new --output FABRIC/<lowercase router EUI>".into());
+        }
+        let state = if dir.try_exists()? {
+            existing_network(&args, dir)?
+        } else {
+            create_network(&args, dir, &mut rng)?
+        };
+        // This EUI starts at counter zero exactly once under this PAN key.
+        // Permanently reserve it before publishing any first-boot material.
+        let issued = format!("{:04x} {}\n", args.router_nwk.0, hex(&linux[32..40]));
+        write_new(dir, &format!("issued-{eui}"), issued.as_bytes())?;
+        File::open(dir)?.sync_all()?;
+        DirBuilder::new().mode(0o700).create(&args.output)?;
+        state
+    } else {
+        create_network(&args, &args.output, &mut rng)?
+    };
+    let peer = peer_record(&state, args.coordinator_ip);
+    let router = proto::ConfigurePayload {
+        role: proto::NodeRole::Router,
+        source_routing: false,
+        depth: 1,
+        state: proto::NetworkState {
+            ieee_address: args.router_eui,
+            nwk_address: args.router_nwk,
+            network_key_tx_counter: 0,
+            aps_frame_counter: 0,
+            ..state
+        },
+    };
+    let mut configure = proto::envelope(
+        proto::FrameType::Request,
+        proto::RequestCommand::Configure as u8,
+        1,
+    );
+    if !proto::append(&mut configure, &router) {
+        return Err("cannot encode router configuration".into());
+    }
+    let start = proto::envelope(
+        proto::FrameType::Request,
+        proto::RequestCommand::StartNetwork as u8,
+        2,
+    );
+
+    write_new(&args.output, "linux.state", &linux)?;
+    write_new(&args.output, "backbone.key", &linux[..32])?;
+    write_new(&args.output, "peer.bin", &peer)?;
+    write_new(&args.output, "start.bin", &start)?;
+    write_new(&args.output, "configure.bin", &configure)?;
+    File::open(&args.output)?.sync_all()?;
+    if let Some(dir) = &args.fabric {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Error> {
+    provision(Args::parse())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn incremental_provisioning_preserves_network_and_reserves_each_eui_once() {
+        let dir = std::env::temp_dir().join(format!("zloe-fabric-{}", std::process::id()));
+        let args = |eui: &str, nwk: u16| Args {
+            fabric: Some(dir.clone()),
+            output: dir.join(eui),
+            coordinator_eui: Eui64::from_hex("0011223344556677"),
+            router_eui: Eui64::from_hex(eui),
+            coordinator_ip: Ipv4Addr::LOCALHOST,
+            router_nwk: Nwk(nwk),
+            channel: 25,
+        };
+        let first = "0011223344556688";
+        let next = "00112233445566aa";
+        let mut bad = args(first, 0x1234);
+        bad.output = dir.join("ap");
+        assert!(provision(bad).is_err());
+        assert!(!dir.exists());
+        provision(args(first, 0x1234)).unwrap();
+        let read = |name: &str| fs::read(dir.join(name)).unwrap();
+        assert!(read("coordinator.floor") == b"0011223344556677 0 0\n");
+        assert!(read("aps.txt") == b"v1\n");
+        let mut snapshot: proto::RouterSnapshot =
+            proto::parse(&read("coordinator.snapshot")).unwrap();
+        let state = &mut snapshot.config.state;
+        state.network_key_tx_counter = 50_000;
+        state.aps_frame_counter = 40_000;
+        let encoded = proto::encode_router_snapshot(&snapshot).unwrap();
+        fs::write(dir.join("coordinator.snapshot"), &encoded).unwrap();
+        let conf = read("coordinator.conf");
+        let mut bad = args(next, 0x4321);
+        bad.coordinator_ip = Ipv4Addr::new(10, 0, 0, 1);
+        assert!(provision(bad).is_err());
+        let mut bad = args(next, 0x4321);
+        bad.coordinator_eui = Eui64::from_hex("001122334455aaaa");
+        assert!(provision(bad).is_err());
+        provision(args(next, 0x4321)).unwrap();
+        assert!(read("coordinator.snapshot") == encoded);
+        assert!(read("coordinator.conf") == conf);
+        assert!(read("aps.txt") == b"v1\n");
+        let ap = |eui: &str, name: &str| fs::read(dir.join(eui).join(name)).unwrap();
+        assert!(ap(first, "backbone.key") != ap(next, "backbone.key"));
+        assert!(ap(first, "peer.bin") == ap(next, "peer.bin"));
+        for (eui, nwk) in [(first, 0x1234), (next, 0x4321)] {
+            let linux = ap(eui, "linux.state");
+            assert!(ap(eui, "backbone.key") == linux[..32]);
+            let marker = format!("{nwk:04x} {}\n", hex(&linux[32..40]));
+            assert!(read(&format!("issued-{eui}")) == marker.as_bytes());
+            let cfg: proto::ConfigurePayload =
+                proto::parse(&ap(eui, "configure.bin")[3..]).unwrap();
+            assert_eq!(cfg.state.ieee_address, Eui64::from_hex(eui));
+            assert_eq!(cfg.state.nwk_address, Nwk(nwk));
+            assert_eq!(cfg.state.network_key_tx_counter, 0);
+            assert_eq!(cfg.state.aps_frame_counter, 0);
+            assert!(cfg.state.network_key == snapshot.config.state.network_key);
+            assert!(!dir.join(eui).join("coordinator.snapshot").exists());
+        }
+        fs::remove_dir_all(dir.join(first)).unwrap();
+        assert!(provision(args(first, 0x5678)).is_err());
+        assert!(!dir.join(first).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_single_use_bundle_matches_esp_and_linux() {
+        let dir = std::env::temp_dir().join(format!("zloe-bundle-{}", std::process::id()));
+        let args = || Args {
+            fabric: None,
+            output: dir.clone(),
+            coordinator_eui: Eui64::from_hex("0011223344556677"),
+            router_eui: Eui64::from_hex("0011223344556688"),
+            coordinator_ip: Ipv4Addr::new(10, 10, 50, 133),
+            router_nwk: Nwk(0x1234),
+            channel: 25,
+        };
+        let mut bad = args();
+        bad.router_eui = bad.coordinator_eui;
+        assert!(provision(bad).is_err());
+        assert!(!dir.exists());
+        provision(args()).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for entry in fs::read_dir(&dir).unwrap() {
+            assert_eq!(
+                entry.unwrap().metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let read = |name: &str| fs::read(dir.join(name)).unwrap();
+        let linux = read("linux.state");
+        assert_eq!(linux.len(), 64);
+        assert!(read("backbone.key") == linux[..32]);
+        assert_ne!(&linux[32..40], &[0; 8]);
+        assert_eq!(linux[32] & 0x80, 0);
+        assert_eq!(&linux[40..], &[0; 24]);
+        let snapshot: proto::RouterSnapshot = proto::parse(&read("coordinator.snapshot")).unwrap();
+        let state = snapshot.config.state;
+        assert_eq!(snapshot.config.role, proto::NodeRole::Coordinator);
+        assert_eq!(state.ieee_address, args().coordinator_eui);
+        let peer = read("peer.bin");
+        assert_eq!(peer.len(), 43);
+        assert_eq!(
+            &peer[..8],
+            &[0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00]
+        );
+        assert_eq!(&peer[8..16], &state.extended_pan_id.0);
+        assert_eq!(&peer[16..19], &[0, 0, 1]);
+        assert_eq!(&peer[19..29], &[0; 10]);
+        assert_eq!(&peer[29..37], &[0xff, 0xff, 10, 10, 50, 133, 0x4e, 0x4d]);
+        assert_eq!(&peer[37..], &[0; 6]);
+        let configure = read("configure.bin");
+        assert_eq!(&configure[..3], &[0x10, 4, 0]);
+        let router: proto::ConfigurePayload = proto::parse(&configure[3..]).unwrap();
+        assert_eq!(router.role, proto::NodeRole::Router);
+        assert_eq!(router.state.ieee_address, args().router_eui);
+        assert_eq!(router.state.nwk_address, args().router_nwk);
+        assert_eq!(router.state.tx_power, -10);
+        assert_eq!(router.state.extended_pan_id, state.extended_pan_id);
+        assert!(router.state.network_key == state.network_key);
+        assert_eq!(read("start.bin"), [0x16, 8, 0]);
+        assert!(provision(args()).is_err());
+        assert!(read("linux.state") == linux);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

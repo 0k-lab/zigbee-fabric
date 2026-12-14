@@ -1,0 +1,26 @@
+# Build and test
+
+Run from the repository root. These checks use simulated endpoints.
+For a Rust-only build, see [quick start](../README.md#start-here).
+
+| Command | What it runs | Prerequisites |
+| --- | --- | --- |
+| `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
+| `sh tools/test-host.sh` | C codec, native coordinator, provisioning CLI, Rust suite and client interoperability | Client check first, C17 compiler, Rust 1.98+, cached Cargo dependencies and mbedTLS |
+| `sh tools/build-linux.sh` | Cross-build the server, CLI and distributed test binary for Linux arm64 | cargo-zigbuild, Zig, aarch64-unknown-linux-musl target, cached Cargo dependencies, Python 3 |
+| `sh tools/test-linux.sh 64` | Three distributed simulations and [authenticated APs](multi-ap.cjs) in disposable containers | Client check, Linux build and Docker with arm64 support |
+
+The client runner replaces dependencies only under `build/zigbee2mqtt/`.
+Use `npm_config_offline=true` with a prepared npm cache. The host and
+Linux builds use Cargo's offline mode. Populate the lockfile cache with
+`cargo fetch --locked` first. For the C peer, export `MBEDTLS_INCLUDE`
+as the directory containing `mbedtls/` and `MBEDCRYPTO_LIB` as the full
+path to the matching static `libmbedcrypto.a`.
+
+Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
+The containers use loopback only. The number selects the simulated AP
+workload. The minimum of three covers growth and rejection scenarios.
+
+See [tested versions and results](../docs/evidence/monorepo.md) and
+[test network operations](../docs/operations.md). Keep machine paths
+and site automation in ignored `.local/`.

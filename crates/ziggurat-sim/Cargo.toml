@@ -1,0 +1,22 @@
+[package]
+name = "ziggurat-sim"
+version.workspace = true
+description = "Deterministic software radio and Phase 1 distributed ZLOE integration harness"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+parking_lot = "0.12.5"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+ziggurat-ieee-802154.workspace = true
+ziggurat-phy.workspace = true
+
+[dev-dependencies]
+ziggurat-driver.workspace = true
+ziggurat-phy-zloe = { path = "../ziggurat-phy-zloe" }
+ziggurat-protocol.workspace = true
+ziggurat-runtime = { workspace = true, features = ["tokio"] }
+ziggurat-zigbee.workspace = true

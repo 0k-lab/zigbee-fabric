@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ZIGGURAT="$(cd "$HERE/../.." && pwd)"
+: "${IDF_PATH:?Set IDF_PATH to ESP-IDF 5.5.6}"
+: "${IDF_TOOLS_PATH:?Set IDF_TOOLS_PATH to the installed ESP-IDF tools}"
+: "${ESP_RUST:?Set ESP_RUST to the Xtensa Rust toolchain}"
+CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+profile="${1:-u}"
+case "$profile" in
+    u)
+        rust_target=xtensa-esp32s3-none-elf
+        idf_target=esp32s3
+        sdkconfig_defaults=sdkconfig.u.defaults
+        sdkconfig="$HERE/sdkconfig.u"
+        build_dir="$HERE/build-u"
+        board_define=1
+        ;;
+    non-u)
+        rust_target=xtensa-esp32-none-elf
+        idf_target=esp32
+        sdkconfig_defaults=sdkconfig.defaults
+        sdkconfig="$HERE/sdkconfig.non-u"
+        build_dir="$HERE/build-non-u"
+        board_define=0
+        ;;
+    *)
+        echo "usage: $0 [u|non-u]" >&2
+        exit 2
+        ;;
+esac
+
+export IDF_PATH IDF_TOOLS_PATH CARGO_HOME
+export RUSTC="$ESP_RUST/bin/rustc"
+export RUSTDOC="$ESP_RUST/bin/rustdoc"
+export IDF_TARGET="$idf_target"
+export SLZB_BOARD_U="$board_define"
+export ZIGGURAT_RUST_TARGET="$rust_target"
+
+"$ESP_RUST/bin/cargo" build -Zbuild-std=core,alloc --offline --locked --release \
+    --manifest-path "$ZIGGURAT/crates/ziggurat-ot/Cargo.toml" \
+    --target "$rust_target" --features esp-idf,zloe
+
+OT_SRC="$IDF_PATH/components/openthread"
+OT_DST="$HERE/components/openthread"
+rm -rf "$OT_DST"
+mkdir -p "$OT_DST"
+for entry in "$OT_SRC"/*; do
+    name="$(basename "$entry")"
+    case "$name" in
+        openthread|lib) ln -s "$entry" "$OT_DST/$name" ;;
+        *) cp -R "$entry" "$OT_DST/$name" ;;
+    esac
+done
+cp "$ZIGGURAT/firmware/glue/ziggurat_glue.cpp" "$OT_DST/src/ziggurat_glue.cpp"
+
+. "$IDF_PATH/export.sh" >/dev/null
+cd "$HERE"
+idf.py -B "$build_dir" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
+    -D SDKCONFIG="$sdkconfig" build
+idf.py -B "$build_dir" size
+shasum -a 256 "$build_dir"/*.bin "$build_dir"/bootloader/bootloader.bin \
+    "$build_dir"/partition_table/partition-table.bin

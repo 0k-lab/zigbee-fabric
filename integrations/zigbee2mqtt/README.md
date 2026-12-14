@@ -1,0 +1,41 @@
+# Zigbee2MQTT managed adapter
+
+Ziggurat owns the PAN, Trust Center and network security state. Herdsman
+attaches over a trusted loopback WebSocket and keeps its own interview
+database. See the [controller contract](../../docs/adr/0007-managed-zigbee2mqtt.md).
+
+## Local replay
+
+Run `sh tools/test-client.sh` from the repository root. It stages the
+[adapter](ziggurat.cjs) and [pinned dependency patches](stage.cjs)
+in `build/zigbee2mqtt/`. The [tests](tests/) use synthetic configuration,
+a loopback coordinator and a temporary MQTT broker. See the
+[prerequisites](../../tools/README.md).
+
+## Managed AP inventory
+
+The [Linux coordinator](../../docs/adr/0009-coordinator-placement.md)
+owns the AP registry. Request `0x7d` has an empty body. Success carries
+version 1 and zero or more little-endian pairs of a 16-bit unicast
+address and a 64-bit EUI. Malformed or duplicate entries invalidate
+the entire response. The original mixed pilot has a separate compatibility
+check for its single router.
+
+Pilot mode refreshes the inventory at startup, every 30 seconds and
+around map scans. The [observer](observer/observe.cjs) tracks each
+reporting AP separately and discards a sweep if membership changes
+between its two checks. Changes within a polling interval can escape
+detection. A registered AP is not evidence of RF connectivity. The map
+shows a router's LQI only when one AP reports it unambiguously.
+
+## Access and state
+
+Use the `ziggurat` adapter and a trusted loopback WebSocket. Check the
+expected coordinator EUI, PAN, extended PAN and channel before attaching.
+The zero key placeholder satisfies the configuration schema. Never put
+the real network key in this client. It cannot restore coordinator state.
+
+The adapter defaults to read-only. The restricted pilot policy supports
+bounded admission, scoped reporting and verified commands. Confine test
+write policies to simulations and protect the raw socket.
+Private deployments, the hub launcher and viewer live with site operations.

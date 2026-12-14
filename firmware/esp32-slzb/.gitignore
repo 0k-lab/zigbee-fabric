@@ -1,0 +1,8 @@
+build/
+build-*/
+components/
+managed_components/
+sdkconfig
+sdkconfig.u
+sdkconfig.non-u
+dependencies.lock

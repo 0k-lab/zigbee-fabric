@@ -1,0 +1,613 @@
+// Installed alongside zigbee-herdsman/dist/adapter/adapter.js in the lab only.
+"use strict";
+const {Adapter} = require("./adapter");
+const Zdo = require("../zspec/zdo");
+const Zcl = require("../zspec/zcl");
+const {Queue} = require("../utils/queue");
+const {AsyncLocalStorage} = require("node:async_hooks");
+const {setTimeout: delay} = require("node:timers/promises");
+const WebSocket = require("ws");
+
+const ieee = bytes => "0x" + Buffer.from(bytes).reverse().toString("hex");
+// One inventory row per possible non-coordinator unicast address. All
+// other replies retain the smaller managed frame bound.
+const AP_LIST = 0x7d;
+const AP_FRAME_BYTES = 5 + 10 * 0xfff7;
+const PILOT_REVISION = "ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00";
+// Pinned modernExtend setupAttributes, direction 0, attribute 0 only.
+// Boolean OnOff (0..65000 s) and uint8 CurrentLevel (5..65000 s, delta 1).
+const onOffReporting = Buffer.from([0,0,0,16,0,0,232,253]);
+const levelReporting = Buffer.from([0,0,0,32,5,0,232,253,1]);
+function check(condition, message = "Invalid managed coordinator frame") {
+    if (!condition) throw Error(message);
+}
+
+class Ziggurat extends Adapter {
+    pending = new Map();
+    waiters = new Set();
+    queue = new Queue(4);
+    relayContext = new AsyncLocalStorage();
+    controls = new Map();
+    timeQueries = new Map();
+    neighborTables = new Map();
+    accessPoints = new Map();
+    nextId = 1;
+    retired = new Set();
+    zdoSeq = 0;
+    ready = false;
+    joining = false;
+
+    constructor(network, transport, backupPath, options) {
+        super(network, transport, backupPath, options);
+        check(/^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(transport.path) && new URL(transport.path).port,
+            "Ziggurat requires a loopback WebSocket");
+        check(network.networkKey?.length === 16 && network.networkKey.every(byte => byte === 0),
+            "Use only the zero placeholder for the server-owned key");
+        this.url = transport.path;
+        this.readOnly = process.env.ZIGGURAT_TEST_WRITES !== "1";
+        this.pilot = process.env.ZIGGURAT_PILOT === "1";
+        if (this.pilot) check(this.readOnly && !process.env.ZIGGURAT_BENCH_TARGETS, "Conflicting pilot policies");
+        if (process.env.ZIGGURAT_BENCH_TARGETS) {
+            check(this.readOnly, "Conflicting bench policies");
+            this.targets = JSON.parse(process.env.ZIGGURAT_BENCH_TARGETS);
+            const {plug, rocker} = this.targets;
+            check([plug,rocker].every(v => typeof v === "string" && /^0x[0-9a-f]{16}$/.test(v)) && plug !== rocker);
+        }
+        this.expected = process.env.ZIGGURAT_EXPECTED_IEEE;
+        check(/^0x[0-9a-f]{16}$/.test(this.expected), "Pin the expected coordinator IEEE");
+    }
+
+    async start() {
+        check(!this.ws, "Create a fresh adapter after disconnect");
+        const ws = this.ws = new WebSocket(this.url, {maxPayload: AP_FRAME_BYTES, handshakeTimeout: 4000,
+            perMessageDeflate: false, followRedirects: false});
+        const hello = this.watch(msg => msg.hello, 5000);
+        ws.on("message", (buf, binary) => {
+            try {
+                check(binary && buf.length >= 3 && (buf.length <= 4096 || buf[0] === AP_LIST));
+                this.receive(buf);
+            } catch {
+                this.fail();
+            }
+        });
+        ws.on("error", () => this.fail());
+        ws.on("close", () => this.fail());
+        try {
+            await hello.promise;
+            const info = await this.request(0x7e);
+            check(info.length === 21 && info[0] === 1, "Managed-info v1 required");
+            const n = this.networkOptions;
+            const panID = info.readUInt16LE(2);
+            const ext = info.subarray(4, 12);
+            this.identity = ieee(info.subarray(13));
+            check(n.channelList.length === 1 && n.channelList[0] === info[1] && info[1] === 25 &&
+                panID === n.panID && ext.equals(Buffer.from(n.extendedPanID)) && this.expected === this.identity,
+                "Managed PAN, channel or coordinator mismatch");
+            const hw = await this.request(2);
+            check(hw.length === 8 && ieee(hw) === this.identity, "Radio identity mismatch");
+            const fw = await this.request(1);
+            check(fw.length > 3 && fw[0] === 2 && fw.readUInt16LE(1) === fw.length - 3);
+            this.version = {type: "Ziggurat", meta: {revision: fw.toString("utf8", 3), protocol: 2}};
+            this.legacyPilot = this.version.meta.revision === PILOT_REVISION;
+            // The original Slot 2 build predates the AP inventory command.
+            // Never fall back to the historical address on a registry error.
+            if (this.legacyPilot) this.accessPoints.set(0x1111,null);
+            else if (this.pilot) {
+                await this.refreshAccessPoints();
+                this.inventoryTimer = setInterval(() => {
+                    this.refreshAccessPoints().catch(() => this.fail());
+                },30000);
+                this.inventoryTimer.unref();
+            }
+            this.params = {panID, extendedPanID: ieee(ext), channel: info[1], nwkUpdateID: info[12]};
+            this.ready = true;
+            return "resumed";
+        } catch (err) {
+            this.fail();
+            throw err;
+        }
+    }
+
+    fail() {
+        clearInterval(this.inventoryTimer);
+        const notify = this.ready;
+        this.ready = false;
+        this.ws?.terminate();
+        const error = Error("Ziggurat disconnected");
+        for (const job of this.pending.values()) job.finish(error);
+        for (const w of this.waiters) w.finish(error);
+        if (notify) this.emit("disconnected");
+    }
+
+    async stop() {
+        try {
+            if (this.ready && this.joining) await this.permitJoin(0);
+        } finally {
+            this.ready = false;
+            this.fail();
+        }
+    }
+
+    async getCoordinatorIEEE() { return this.identity; }
+    async getCoordinatorVersion() { return this.version; }
+    async getNetworkParameters() { return {...this.params}; }
+    async supportsBackup() { return false; }
+
+    // Do not recycle a timed-out request ID on this connection.
+    async request(cmd, body = Buffer.alloc(0), timeout = 5000) {
+        check(this.ws?.readyState === WebSocket.OPEN, "Ziggurat disconnected");
+        check(this.pending.size + this.retired.size < 0x3fff, "No free request IDs");
+        let id;
+        do {
+            id = this.nextId;
+            this.nextId = (id % 0x3fff) + 1;
+        } while (this.pending.has(id) || this.retired.has(id));
+        const frame = Buffer.alloc(3 + body.length);
+        frame[0] = cmd;
+        frame.writeUInt16LE(id << 2, 1);
+        body.copy(frame, 3);
+        const required = new Set([cmd]);
+        if (cmd === 0x30) {
+            required.add(0x11);
+            if (body[0] & 2) required.add(0x12);
+        }
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.retired.add(id);
+                finish(Error("Ziggurat request timed out"));
+            }, timeout);
+            const finish = (err, value) => {
+                clearTimeout(timer);
+                this.pending.delete(id);
+                if (err) reject(err);
+                else resolve(value);
+            };
+            this.pending.set(id, {cmd, required, finish});
+            try {
+                this.ws.send(frame, err => { if (err) finish(err); });
+            } catch (err) {
+                finish(err);
+            }
+        });
+    }
+
+    receive(frame) {
+        const cmd = frame[0], tag = frame.readUInt16LE(1), id = tag >> 2;
+        const b = frame.subarray(3);
+        if (!this.hello) {
+            check(frame.equals(Buffer.from([0, 3, 0, 2, 1])));
+            this.hello = true;
+            this.dispatch({hello: true});
+            return;
+        }
+        if (id) {
+            const job = this.pending.get(id);
+            if (!job) return;
+            check(job.required.has(cmd) && (tag & 3) === (cmd === job.cmd ? 1 : 3) && b.length);
+            if (b[0]) return job.finish(Error("Ziggurat command " + cmd + " status " + b[0]));
+            if (cmd === job.cmd) {
+                if (cmd === 0x30) check(b.length === 2);
+                job.result = b.subarray(1);
+            } else check(b.length === 1);
+            job.required.delete(cmd);
+            if (!job.required.size) job.finish(null, job.result);
+            return;
+        }
+        check(tag === 3 && cmd !== 0 && cmd !== 0x32);
+        if (!this.ready) return;
+        if (cmd === 0x10) this.receivedAps(b);
+        if (cmd === 0x20) {
+            check(b.length === 13 && b.readUInt16LE() > 0 && b.readUInt16LE() < 0xfff8);
+            const device = {networkAddress: b.readUInt16LE(), ieeeAddr: ieee(b.subarray(2, 10))};
+            this.forgetNeighbor(device);
+            this.emit("labJoin", {...device, parent:b.readUInt16LE(10), type:(b[12]>>1)&3});
+            this.emit("deviceJoined", device);
+        }
+        if (cmd === 0x21) {
+            check(b.length === 22);
+            const device = {networkAddress: b.readUInt16LE(),
+                ...((b[2] & 1) ? {ieeeAddr: ieee(b.subarray(3, 11))} : {})};
+            this.forgetNeighbor(device);
+            this.emit("labLeave", {...device, reason:b[11], rejoin:!!(b[2]&2)});
+            if (!(b[2] & 2)) this.emit("deviceLeave", device);
+        }
+    }
+
+    watch(match, timeout) {
+        const {promise, resolve, reject} = Promise.withResolvers();
+        const finish = (err, value) => {
+            clearTimeout(timer);
+            this.waiters.delete(waiter);
+            if (err) reject(err);
+            else resolve(value);
+        };
+        const waiter = {match, finish};
+        const timer = setTimeout(() => finish(Error("Ziggurat reply timeout")), timeout);
+        this.waiters.add(waiter);
+        return {promise, cancel: () => finish(null)};
+    }
+
+    dispatch(msg) {
+        for (const waiter of this.waiters) if (waiter.match(msg)) waiter.finish(null, msg);
+    }
+
+    forgetNeighbor(device) {
+        this.neighborTables.delete(device.networkAddress);
+        for (const {rows} of this.neighborTables.values()) {
+            for (const [id,row] of rows)
+                if (id === device.ieeeAddr || row.nwkAddress === device.networkAddress) rows.delete(id);
+        }
+    }
+
+    // Passively reuse Mgmt_Lqi responses broadcast to all managed clients.
+    // The coordinator's Ethernet hop is never a radio measurement.
+    recordNeighbors(address, page) {
+        const now = performance.now();
+        for (const [source,table] of this.neighborTables)
+            if (now-table.at > 330000) this.neighborTables.delete(source);
+        if (!address || address >= 0xfff8) return;
+        if (page.startIndex === 0)
+            this.neighborTables.set(address,{at:now, rows:new Map(), count:0, total:page.neighborTableEntries});
+        const table = this.neighborTables.get(address);
+        if (!table || table.count !== page.startIndex || table.total !== page.neighborTableEntries) return;
+        for (const row of page.entryList) {
+            table.count++;
+            if (row.relationship === 4 || row.extendedPanId?.length !== 8 ||
+                !this.networkOptions.extendedPanID.every((v,i)=>v===row.extendedPanId[i])) continue;
+            table.rows.set(row.eui64,row);
+        }
+    }
+
+    async refreshAccessPoints() {
+        if (this.legacyPilot) return this.accessPoints;
+        if (this.inventoryRequest) return this.inventoryRequest;
+        this.inventoryRequest = this.request(AP_LIST).then(data => {
+            check(data[0] === 1 && (data.length - 1) % 10 === 0, "Invalid AP inventory");
+            const next = new Map();
+            const seen = new Set([this.identity,"0x0000000000000000","0xffffffffffffffff"]);
+            for (let i=1; i<data.length; i+=10) {
+                const address = data.readUInt16LE(i);
+                const id = ieee(data.subarray(i+2,i+10));
+                check(address > 0 && address < 0xfff8 && !next.has(address) && !seen.has(id),
+                    "Invalid AP identity or address");
+                next.set(address,id);
+                seen.add(id);
+            }
+            if (next.size !== this.accessPoints.size ||
+                [...next].some(([nwk,id]) => this.accessPoints.get(nwk) !== id)) {
+                // Table keys are short addresses and can be reused.
+                this.neighborTables.clear();
+                this.accessPoints = next;
+            }
+            return this.accessPoints;
+        }).finally(() => { this.inventoryRequest = undefined; });
+        return this.inventoryRequest;
+    }
+
+    async pilotRouters(neighbors,existing) {
+        const inventory = await this.refreshAccessPoints();
+        const routers = [];
+        const usedAddresses = new Set(existing.map(n=>n.networkAddress));
+        const usedIds = new Set(existing.map(n=>n.ieeeAddr));
+        for (let [address,id] of inventory) {
+            if (this.legacyPilot) {
+                const matches = neighbors.filter(r=>r.nwkAddress === address && r.deviceType === 1 &&
+                    r.relationship <= 2 && /^0x[0-9a-f]{16}$/.test(r.eui64) &&
+                    ![this.identity,"0x0000000000000000","0xffffffffffffffff"].includes(r.eui64) &&
+                    this.networkOptions.extendedPanID.every((v,i)=>v===r.extendedPanId?.[i]));
+                if (matches.length !== 1) continue;
+                id = matches[0].eui64;
+            }
+            if (usedAddresses.has(address) || usedIds.has(id)) continue;
+            routers.push(await this.pilotRouter(address,id));
+        }
+        check(inventory === await this.refreshAccessPoints(), "AP inventory changed during network scan");
+        return routers;
+    }
+
+    async pilotRouter(address,id) {
+        const node = {ieeeAddr:id, networkAddress:address, type:"Router",failed:[],
+            friendlyName:this.legacyPilot ? "SLZB · Ethernet" : "AP " + id + " · Ethernet",
+            definition:this.legacyPilot ? {vendor:"SMLIGHT",model:"SLZB-06Mg24U",
+                description:"MG24 router · Ethernet to coordinator",supports:""} :
+                {vendor:"Zigbee Fabric",model:"AP",description:"Ethernet router",supports:""}};
+        let index=0, total;
+        const rows=[];
+        try {
+            do {
+                const [status,page]=await this.sendZdo(node.ieeeAddr,address,0x31,Buffer.from([0,index]),false);
+                check(status===0 && page.startIndex===index && (page.entryList.length || !page.neighborTableEntries));
+                total ??= page.neighborTableEntries;
+                index+=page.entryList.length;
+                check(index<=total && total===page.neighborTableEntries);
+                rows.push(...page.entryList.filter(r=>this.networkOptions.extendedPanID.every((v,i)=>v===r.extendedPanId?.[i])));
+            } while(index<total);
+        } catch {
+            node.failed.push("lqi");
+            rows.length=0;
+        }
+        return {node,rows};
+    }
+
+    pilotLqi(device) {
+        let value = null;
+        for (const [source,table] of this.neighborTables) {
+            if (table.count !== table.total || performance.now()-table.at > 330000) continue;
+            const row = table.rows.get(device.ieeeAddr);
+            if (!row || row.nwkAddress !== device.networkAddress) continue;
+            if ((device.type === "Router" && row.deviceType === 1 && this.accessPoints.has(source)) ||
+                (device.type === "EndDevice" && row.deviceType === 2 && row.relationship === 1)) {
+                if (value !== null) return null; // no unique reporter
+                value = row.lqi;
+            }
+        }
+        return value;
+    }
+
+    receivedAps(b) {
+        check(b.length >= 17 && b.readUInt16LE(15) === b.length - 17);
+        const address = b.readUInt16LE(), dst = b.readUInt16LE(2), profile = b.readUInt16LE(7);
+        const clusterID = b.readUInt16LE(9), endpoint = b[11], destinationEndpoint = b[12];
+        const data = b.subarray(17);
+        if (profile === 0 && !endpoint && !destinationEndpoint) {
+            if (!(clusterID & 0x8000) && clusterID !== 0x13) return;
+            let response;
+            try { response = Zdo.Buffalo.readResponse(true, clusterID, data); } catch { return; }
+            if (dst === 0 && !(b[4] & 1)) {
+                if (this.pilot && clusterID === 0x8031 && response[0] === 0)
+                    this.recordNeighbors(address,response[1]);
+                this.dispatch({address, zdo: clusterID, tsn: data[0], response});
+            }
+            this.emit("zdoResponse", clusterID, response);
+        } else if (profile === 0x104 && endpoint && destinationEndpoint) {
+            let header;
+            try { header = Zcl.Header.fromBuffer(data); } catch { return; }
+            if (!header) return;
+            if (this.targets && address === 0xf0c1 && header.isGlobal && header.commandIdentifier === 10) {
+                process.send?.({kind:"report", endpoint, clusterID, tsn:header.transactionSequenceNumber});
+            }
+            const msg = {address, clusterID, endpoint, destinationEndpoint, header, data,
+                linkquality: b[13], groupID: b[4] & 1 ? b.readUInt16LE(5) : 0, wasBroadcast: dst >= 0xfff8};
+            if (dst === 0 && !(b[4] & 1)) {
+                const control = clusterID === 6 && destinationEndpoint === 1 &&
+                    this.controls.get(address + ":" + endpoint);
+                // Only the two Time reads observed in the lab. Match the requesting
+                // address, endpoint, sequence and attribute list on the way out.
+                if (this.pilot && clusterID === 10 && address > 0 && address < 0xfff8 &&
+                    destinationEndpoint === 1 && [0,16].includes(data[0]) && data[2] === 0) {
+                    const attrs = data.subarray(3).toString("hex");
+                    if (attrs === "00000200" || attrs === "0700") {
+                        if (this.timeQueries.size >= 32) this.timeQueries.delete(this.timeQueries.keys().next().value);
+                        this.timeQueries.set(address + ":" + endpoint, {seq:data[1], attrs, until:performance.now()+5000});
+                    }
+                }
+                // Accept only standard unicast reports of the Boolean OnOff attribute.
+                if (clusterID === 6 && destinationEndpoint === 1 && data.length === 7 &&
+                    [8,24].includes(data[0]) && data[2] === 10 && data.readUInt16LE(3) === 0 &&
+                    data[5] === 16 && data[6] <= 1) {
+                    if (control?.sent) {
+                        control.observed = {state:data[6] ? "ON":"OFF", at:performance.now()};
+                        if (control.observed.state === control.command) control.report.resolve();
+                    }
+                }
+                this.dispatch(msg);
+                // The requester must receive its response. Do not republish old
+                // cached state for a success ACK or a provisional contradictory
+                // read. Reports and the final independent read always pass through.
+                if (control?.sent && [8,24].includes(data[0])) {
+                    if (data[1] === control.commandSeq && data[2] === 11 && data.length === 5 &&
+                        data[3] === control.commandID && data[4] === 0) return;
+                    if (data[1] === control.firstReadSeq && data[2] === 1 && data.length === 8 &&
+                        data.readUInt32LE(3) === 0x10000000 && data[7] <= 1 &&
+                        control.command !== "TOGGLE" && (data[7] ? "ON":"OFF") !== control.command) return;
+                }
+            }
+            this.emit("zclPayload", msg);
+        }
+    }
+
+    async permitJoin(seconds, target) {
+        check(!this.readOnly || seconds === 0 || this.pilot, "Read-only session");
+        check(!this.pilot || seconds <= 60, "Router join limited to 60 seconds");
+        check(this.ready && target === undefined && Number.isInteger(seconds) && seconds >= 0 && seconds <= 254,
+            "Only bounded router-only join windows supported");
+        if (seconds) this.joining = true;
+        const result = await this.request(0x34, Buffer.from([seconds, 0, 0]));
+        check(!result.length);
+        this.joining = seconds > 0;
+    }
+
+    benchAction(ieeeAddr, nwk, cluster, dst, data) {
+        if (!this.targets || dst !== 1) return;
+        // Ignore only the transaction byte and the disable-default-response bit.
+        if (nwk === 0x32e1 && ieeeAddr === this.targets.plug && cluster === 6 &&
+            data.length === 3 && [1,17].includes(data[0]) && data[2] <= 1) {
+            return data[2] ? "plug-on" : "plug-off";
+        }
+        if (nwk === 0xf0c1 && ieeeAddr === this.targets.rocker && cluster === 0xfcc0 &&
+            data.length === 9 && [4,20].includes(data[0]) && data.readUInt16LE(1) === 0x115f &&
+            data.subarray(4).equals(Buffer.from([2,9,0,0x20,1]))) return "event-mode";
+    }
+
+    // Do not occupy Herdsman's per-device queue while waiting for a report.
+    // A newer click supersedes only the verification of this same relay.
+    async pilotControl(endpoint, command, send) {
+        check(this.pilot && this.ready, "Pilot unavailable");
+        const key = endpoint.deviceNetworkAddress + ":" + endpoint.ID;
+        const control = {command, report:Promise.withResolvers()};
+        const current = () => this.controls.get(key) === control;
+        this.controls.set(key, control);
+        const start = performance.now();
+        try {
+            await this.relayContext.run(control, send);
+            const elapsed = () => Math.round(performance.now() - start);
+            const timing = {command_ms:elapsed(), queue_ms:control.queueMs ?? "unknown"};
+            if (current() && control.sent && command !== "TOGGLE" && !control.observed)
+                await Promise.race([control.report.promise, delay(200)]);
+            if (!current()) return {...timing, superseded:true};
+            const report = control.observed;
+            if (report?.state === command && endpoint.deviceNetworkAddress === control.nwk)
+                return {...timing, report_ms:Math.round(report.at - start), state:report.state};
+            // Toggle has no predicted state. Missing or conflicting reports also need a read.
+            const read = async () => {
+                const {onOff} = await endpoint.read("genOnOff", ["onOff"]);
+                check([0,1,false,true].includes(onOff), "No relay state in readback");
+                return onOff ? "ON" : "OFF";
+            };
+            let state = await this.relayContext.run(control, read);
+            if (current() && command !== "TOGGLE" && state !== command) {
+                // A light can still be fading. Never resend an actuation.
+                timing.first_state = state;
+                timing.first_read_ms = elapsed();
+                await delay(1000);
+                if (current()) state = await read();
+            }
+            if (!current()) return {...timing, superseded:true};
+            return {...timing, readback_ms:elapsed(), state};
+        } finally {
+            if (current()) this.controls.delete(key);
+        }
+    }
+
+    consumeTimeReply(nwk, endpoint, data) {
+        const key = nwk + ":" + endpoint;
+        const q = this.timeQueries.get(key);
+        if (!q || q.until < performance.now() || data[0] !== 24 || data[1] !== q.seq || data[2] !== 1)
+            return false;
+        const valid = q.attrs === "0700"
+            ? data.length === 11 && data.readUInt32LE(3) === 0x23000007
+            : data.length === 19 && data.readUInt32LE(3) === 0xe2000000 &&
+                data.readUInt32LE(11) === 0x2b000002 && Math.abs(data.readInt32LE(15)) <= 86400;
+        if (valid) this.timeQueries.delete(key);
+        return valid;
+    }
+
+    async unicast(nwk, cluster, src, dst, data, timeout, waiter, ieeeAddr) {
+        try {
+            check(this.ready && Number.isInteger(nwk) && nwk >= 0 && nwk < 0xfff8, "Unicast unavailable");
+            const action = src === 1 && this.benchAction(ieeeAddr,nwk,cluster,dst,data);
+            // Standard HA On/Off commands have no payload or manufacturer code.
+            const pilotDevice = this.pilot && nwk > 0 && !this.accessPoints.has(nwk) && /^0x[0-9a-f]{16}$/.test(ieeeAddr) &&
+                ![this.identity,"0x0000000000000000","0xffffffffffffffff"].includes(ieeeAddr);
+            const pilotEndpoint = pilotDevice && src === 1 && Number.isInteger(dst) && dst >= 1 && dst <= 240;
+            const relay = pilotEndpoint &&
+                cluster === 6 && data.length === 3 && [1,17].includes(data[0]) && data[2] <= 2;
+            // ZDO Bind_req: same source device, unicast to this Trust Center EP1 only.
+            const bind = pilotDevice && waiter && src === 0 && dst === 0 && cluster === 0x21 &&
+                data.length === 22 && ieee(data.subarray(1,9)) === ieeeAddr && data[9] >= 1 && data[9] <= 240 &&
+                [6,8].includes(data.readUInt16LE(10)) && data[12] === 3 &&
+                ieee(data.subarray(13,21)) === this.identity && data[21] === 1;
+            const reporting = pilotEndpoint && waiter && [0,16].includes(data[0]) && data[2] === 6 &&
+                ((cluster === 6 && data.subarray(3).equals(onOffReporting)) ||
+                 (cluster === 8 && data.subarray(3).equals(levelReporting)));
+            const readLevel = pilotEndpoint && cluster === 8 && [0,16].includes(data[0]) &&
+                data.length === 5 && data[2] === 0 && data.readUInt16LE(3) === 0;
+            const timeReply = this.pilot && cluster === 10 && src === 1 && this.consumeTimeReply(nwk,dst,data);
+            if (this.readOnly && !action && !relay && !timeReply && !bind && !reporting && !readLevel) {
+                if (src === 0) {
+                    check([2,4,5,0x31].includes(cluster) || (cluster===0x32 && data.length===2), "Read-only session");
+                } else {
+                    const h = Zcl.Header.fromBuffer(data);
+                    check([0,6].includes(cluster) && h?.isGlobal && !h.frameControl.direction &&
+                        h.commandIdentifier === 0 && !h.frameControl.manufacturerSpecific &&
+                        data.length >= 5 && data.length % 2 === 1, "Read-only session");
+                }
+            }
+            const body = Buffer.alloc(23 + data.length);
+            // Stack-selected routing, fresh APS sequence. Use extended ACK timeout
+            // for HA devices, including sleepy devices after a client restart.
+            body[0] = src ? 10 : 0;
+            body.writeUInt16LE(nwk, 1);
+            body.writeUInt16LE(src ? 0x104 : 0, 11);
+            body.writeUInt16LE(cluster, 13);
+            body[15] = src;
+            body[16] = dst;
+            body[18] = 30;
+            body.writeUInt16LE(data.length, 21);
+            data.copy(body, 23);
+            const control = this.relayContext.getStore();
+            if (control && this.controls.get(nwk + ":" + dst) === control) {
+                if (relay) {
+                    control.nwk = nwk;
+                    control.sent = true;
+                    control.commandSeq = data[1];
+                    control.commandID = data[2];
+                    control.observed = undefined;
+                } else if (cluster === 6 && src === 1 && data[2] === 0) {
+                    control.firstReadSeq = data[1];
+                }
+            }
+            const [, reply] = await Promise.all([this.request(0x30, body, timeout), waiter?.promise]);
+            if (reply?.header?.isGlobal && reply.header.commandIdentifier === 11 && reply.data.at(-1)) {
+                throw Error("ZCL Default Response status " + reply.data.at(-1));
+            }
+            if (action) process.send?.({kind:"confirmed",action,response:reply?.header.commandIdentifier});
+            if (this.targets && src && cluster === 6 && data[2] === 0 && reply?.header.isGlobal &&
+                reply.header.commandIdentifier === 1 && reply.data.length === 8 &&
+                reply.data.subarray(3,7).equals(Buffer.from([0,0,0,16])) && reply.data[7] <= 1) {
+                process.send?.({kind:"read",nwk,endpoint:dst,value:reply.data[7]});
+            }
+            return reply;
+        } finally {
+            waiter?.cancel();
+        }
+    }
+
+    sendZdo(ieeeAddr, nwk, cluster, payload, disableResponse) {
+        return this.queue.execute(async () => {
+            // Permit and channel changes belong to the managed coordinator.
+            check([0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x21,0x22,0x31,0x32,0x33].includes(cluster),
+                "Unsupported managed ZDO command");
+            const response = Zdo.Utils.getResponseClusterId(cluster);
+            check(payload.length && (disableResponse || response !== undefined), "Invalid ZDO request");
+            const data = Buffer.from(payload);
+            data[0] = this.zdoSeq = (this.zdoSeq + 1) & 0xff;
+            const waiter = disableResponse ? undefined : this.watch(m => {
+                if (m.address !== nwk || m.zdo !== response || m.tsn !== data[0]) return false;
+                if (m.response[0] !== 0 || ![2,4,5].includes(cluster)) return true;
+                const descriptor = m.response[1];
+                return descriptor?.nwkAddress === nwk && (cluster !== 4 || descriptor.endpoint === data[3]);
+            }, 10000);
+            return (await this.unicast(nwk, cluster, 0, 0, data, 10000, waiter, ieeeAddr))?.response;
+        }, nwk);
+    }
+
+    waitFor(address, endpoint, frameType, direction, tsn, clusterId, commandId, defaultRspCommandId, timeout, localEp) {
+        const matcher = {address, endpoint, clusterId, commandId, defaultRspCommandId, transactionSequenceNumber: tsn};
+        return this.watch(m => {
+            if (!m.header || (localEp !== undefined && localEp !== m.destinationEndpoint)) return false;
+            const fc = m.header.frameControl;
+            const isDefault = fc.frameType === 0 && m.header.commandIdentifier === 11;
+            if (isDefault && (m.data.length !== m.header.length + 2 ||
+                (defaultRspCommandId !== undefined && m.data.at(-2) !== defaultRspCommandId))) return false;
+            if (isDefault && commandId !== 11 && m.data.at(-1) === 0) return false;
+            return fc.direction === direction && (isDefault || fc.frameType === frameType) &&
+                Adapter.zclWaitressValidator(m, matcher);
+        }, timeout);
+    }
+
+    sendZclFrameToEndpoint(ieeeAddr, nwk, endpoint, frame, timeout, disableResponse, _recovery, src = 1, profile = 0x104) {
+        const control = this.relayContext.getStore();
+        const queued = control && performance.now();
+        return this.queue.execute(async () => {
+            if (control && frame.header.frameControl.frameType === 1)
+                control.queueMs = Math.round(performance.now() - queued);
+            check(profile === 0x104 && src === 1 && endpoint >= 1 && endpoint <= 240, "Unsupported endpoint/profile");
+            const h = frame.header, fc = h.frameControl;
+            const data = frame.toBuffer();
+            const explicit = !disableResponse && frame.command.response !== undefined;
+            const response = explicit ? frame.command.response :
+                fc.disableDefaultResponse ? undefined : 11;
+            const waiter = response === undefined ? undefined : this.waitFor(nwk, endpoint,
+                explicit ? fc.frameType : 0, 1 - fc.direction, h.transactionSequenceNumber,
+                frame.cluster.ID, response, h.commandIdentifier, timeout, src);
+            return this.unicast(nwk, frame.cluster.ID, src, endpoint, data, timeout, waiter, ieeeAddr);
+        }, nwk);
+    }
+}
+
+for (const method of ["reset", "backup", "addInstallCode", "sendZclFrameToGroup", "sendZclFrameToAll",
+    "setChannelInterPAN", "sendZclFrameInterPANToIeeeAddr", "sendZclFrameInterPANBroadcast", "restoreChannelInterPAN"]) {
+    Ziggurat.prototype[method] = async () => { throw Error("Unsupported managed operation: " + method); };
+}
+module.exports = Ziggurat;

@@ -1,0 +1,389 @@
+"use strict";
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const {once} = require("node:events");
+const {Adapter} = require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
+const {Zcl} = require("zigbee-herdsman");
+const {fixture,network,expected,plug,addr,aps} = require("./fixture.cjs");
+
+process.env.ZIGGURAT_EXPECTED_IEEE = expected;
+const create = (path,overrides={}) => Adapter.create({...network, networkKey:Array(16).fill(0), ...overrides},
+    {adapter:"ziggurat",path}, "", {});
+async function setup(t, writes = true) {
+    const lab = await fixture();
+    t.after(()=>lab.close());
+    process.env.ZIGGURAT_TEST_WRITES = writes ? "1" : "0";
+    const adapter = await create(lab.url);
+    await adapter.start();
+    t.after(()=>adapter.stop());
+    const send = (cmd="read",timeout=400) => {
+        const frame = cmd === "read" ? Zcl.Frame.create(0,0,false,undefined,22,cmd,6,[{attrId:0}],{}) :
+            Zcl.Frame.create(1,0,false,undefined,22,cmd,6,{},{});
+        return adapter.sendZclFrameToEndpoint(plug,addr,1,frame,timeout,false,true);
+    };
+    return {adapter,lab,send};
+}
+
+test("read-only profile blocks joins, binds and relay commands before the socket",async t=>{
+    const {lab,adapter:a,send} = await setup(t,false);
+    await assert.rejects(a.permitJoin(60),/Read-only/);
+    await assert.rejects(a.sendZdo(plug,addr,0x21,Buffer.from([0]),false),/Read-only/);
+    await assert.rejects(send("on"),/Read-only/);
+    assert.deepEqual(lab.history,[126,2,1]);
+    assert.equal((await send()).data.at(-1),0);
+    assert.equal(a.waiters.size,0);
+});
+
+test("pilot permits bounded admission and only standard individual On/Off commands",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {lab,adapter:a,send}=await setup(t,false);
+    for (const duration of [-1,0.2,61,254,255]) await assert.rejects(a.permitJoin(duration));
+    await assert.rejects(a.permitJoin(60,0x1111));
+    await assert.rejects(a.sendZdo(plug,addr,0x21,Buffer.from([0]),false),/Read-only/);
+    for (const [nwk,cluster,ep,data] of [[0,6,1,[1,22,1]],[addr,6,241,[1,22,1]],[addr,8,1,[1,22,1]],
+        [addr,6,1,[1,22,3]],[addr,6,1,[1,22,1,0]],[addr,6,1,[9,22,1]],[addr,6,1,[5,22,1,0,0]],
+        [addr,6,1,[0,22,2,0,0,16,1]],[addr,0xfcc0,1,[20,95,17,12,2,9,0,32,1]]])
+        await assert.rejects(a.unicast(nwk,cluster,1,ep,Buffer.from(data),100,undefined,plug),/Read-only/);
+    await assert.rejects(a.sendZclFrameToGroup());
+    await assert.rejects(a.sendZclFrameToAll());
+    assert.deepEqual(lab.history,[126,2,1]);
+    await send("on");
+    assert.equal(lab.state,1);
+    await send("toggle");
+    assert.equal(lab.state,0);
+    const frame = Zcl.Frame.create(1,0,true,undefined,22,"on",6,{},{});
+    await a.sendZclFrameToEndpoint(plug,addr,2,frame,400,true,true);
+    assert.equal(lab.state,1);
+    await send("off");
+    assert.equal(lab.state,0);
+    await a.permitJoin(60);
+    assert.equal(lab.permit,60);
+    await a.permitJoin(0);
+    assert.equal(lab.permit,0);
+});
+
+test("reject non-loopback, unpinned configuration and wrong PAN before issuing any command", async t=>{
+    for (const url of ["ws://example.org:1","ws://127.0.0.1:2/path","ws://127.0.0.1:2@host","/dev/ttyS1"])
+        await assert.rejects(create(url),/loopback/);
+    const lab = await fixture();
+    t.after(()=>lab.close());
+    await assert.rejects(create(lab.url,{networkKey:Array(16).fill(1)}),/placeholder/);
+    for (const opts of [{channelList:[11]},{panID:5},{extendedPanID:Array(8).fill(0)}]) {
+        const a = await create(lab.url,opts);
+        await assert.rejects(a.start(),/mismatch/);
+    }
+    assert.deepEqual(lab.history,[126,126,126]);
+});
+
+test("permit bounded router-only window, reject targeted or unsupported operations, close on stop",async t=>{
+    const {lab,adapter:a} = await setup(t);
+    await assert.rejects(a.permitJoin(255));
+    await assert.rejects(a.permitJoin(60,0));
+    await assert.rejects(a.sendZdo(plug,addr,0x36,Buffer.from([0,60,1]),true));
+    await assert.rejects(a.sendZclFrameToGroup());
+    await assert.rejects(a.reset());
+    assert.equal(await a.supportsBackup(),false);
+    await a.permitJoin(60);
+    assert.equal(lab.permit,60);
+    await a.stop();
+    assert.equal(lab.permit,0);
+    assert.deepEqual(lab.history,[126,2,1,52,52]);
+});
+
+test("reject delivery error even if application reply arrived first",async t=>{
+    const {lab,send} = await setup(t);
+    lab.override = ({ws,reply,confirm}) => {
+        ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,1]));
+        reply(1); confirm(17); confirm(18,7);
+    };
+    await assert.rejects(send(),/18 status 7/);
+});
+
+test("ignore stale, group, wrong endpoint/direction and successful generic replies to read",async t=>{
+    const {lab,send} = await setup(t);
+    lab.override = ({ws,reply,confirm}) => {
+        const data = [24,22,1,0,0,0,16,1];
+        const group = aps(addr,6,1,1,data);
+        group[7] |= 1;
+        for (const frame of [group,aps(addr+1,6,1,1,data),aps(addr,6,2,1,data),aps(addr,6,1,2,data),
+            aps(addr,6,1,1,[24,21,...data.slice(2)]),aps(addr,6,1,1,[16,...data.slice(1)]),
+            aps(addr,6,1,1,[24,22,11,0,0])]) ws.send(frame);
+        confirm(17); confirm(18); reply(1);
+        ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,0]));
+    };
+    assert.equal((await send()).data.at(-1),0);
+});
+
+test("negative default response cannot masquerade as a successful command",async t=>{
+    const {lab,send} = await setup(t);
+    lab.override = ({ws,reply,confirm}) => {
+        reply(1); confirm(17); confirm(18);
+        ws.send(aps(addr,6,1,1,[24,22,11,0,0]));
+        ws.send(aps(addr,6,1,1,[24,22,11,1,129]));
+    };
+    await assert.rejects(send("on"),/status 129/);
+});
+
+test("ZDO validates returned descriptor address and transaction before accepting",async t=>{
+    const {adapter:a,lab} = await setup(t);
+    lab.override = ({ws,reply,confirm,data}) => {
+        for (const [seq,low,ep] of [[data[0]+1,225,2],[data[0],0,3],[data[0],225,1]]) {
+            ws.send(aps(addr,0x8005,0,0,[seq,0,low,50,1,ep]));
+        }
+        reply(1); confirm(17);
+    };
+    const result = await a.sendZdo(plug,addr,5,Buffer.from([0,225,50]),false);
+    assert.deepEqual(result[1].endpointList,[1]);
+});
+
+test("silent sender times out, request IDs wrap without reusing timed out IDs",async t=>{
+    const {adapter:a,lab,send} = await setup(t);
+    a.nextId=16383;
+    lab.override = ()=>{};
+    await assert.rejects(send("read",60),/timeout|timed out/);
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(a.pending.size,0);
+    assert.equal(a.waiters.size,0);
+    assert(a.retired.has(16383));
+    a.nextId=16383;
+    lab.override=null;
+    await send();
+    assert.equal(a.nextId,2);
+});
+
+test("disconnect fails outstanding commands without replay",async t=>{
+    const {adapter:a,lab,send} = await setup(t);
+    const event = once(a,"disconnected");
+    lab.override = ({ws})=>ws.terminate();
+    await assert.rejects(send(),/disconnected/);
+    await event;
+    assert.equal(a.pending.size,0);
+    assert.equal(a.waiters.size,0);
+    assert.equal(lab.history.filter(cmd=>cmd===48).length,1);
+});
+
+test("bench allowlist pins both identities, endpoints and complete command bytes",async t=>{
+    const rocker="0x1020304050607081";
+    process.env.ZIGGURAT_BENCH_TARGETS=JSON.stringify({plug,rocker});
+    t.after(()=>delete process.env.ZIGGURAT_BENCH_TARGETS);
+    const {adapter:a,lab,send}=await setup(t,false);
+    await assert.rejects(a.permitJoin(30),/Read-only/);
+    const mode=[20,95,17,12,2,9,0,32,1];
+    assert.equal(a.benchAction(rocker,0xf0c1,0xfcc0,1,Buffer.from(mode)),"event-mode");
+    const denied = (ieee,nwk,cluster,ep,bytes)=>assert.rejects(
+        a.unicast(nwk,cluster,1,ep,Buffer.from(bytes),100,undefined,ieee),/Read-only/);
+    for (const bytes of [mode.slice(0,1),mode.slice(0,8),[...mode,0],...([0,1,2,4,5,6,7,8].map(i=>mode.with(i,mode[i]^1)))])
+        await denied(rocker,0xf0c1,0xfcc0,1,bytes);
+    await denied(plug,0xf0c1,0xfcc0,1,mode);
+    await denied(rocker,0xf0c1,0xfcc0,2,mode);
+    for (const [id,nwk,cluster,ep,cmd] of [[rocker,addr,6,1,1],[plug,0xf0c1,6,1,1],[plug,addr,6,2,1],
+        [plug,addr,8,1,1],[plug,addr,6,1,2],[rocker,0xf0c1,6,1,1]])
+        await denied(id,nwk,cluster,ep,[1,22,cmd]);
+    assert.deepEqual(lab.history,[126,2,1]);
+    await send("on");
+    await send("off");
+    process.env.ZIGGURAT_TEST_WRITES="1";
+    await assert.rejects(create(lab.url),/Conflicting/);
+});
+
+test("pilot ignores pre-send, wrong endpoint, group and contradictory reports",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab,send}=await setup(t,false);
+    let reads=0;
+    const endpoint={deviceNetworkAddress:addr,ID:1,read:async()=>{reads++;return {onOff:0};}};
+    const blocker=Promise.withResolvers();
+    const held=a.queue.execute(()=>blocker.promise,addr);
+    const op=a.pilotControl(endpoint,"ON",()=>send("on"));
+    const arrived=once(a,"zclPayload");
+    lab.report(1);
+    await arrived;
+    lab.override=({ws,reply,confirm})=>{
+        const data=[24,44,10,0,0,16,1];
+        const group=aps(addr,6,1,1,data);
+        group[7]|=1;
+        for (const frame of [aps(addr,6,1,1,[...data.slice(0,6),0]),aps(addr,6,2,1,data),
+            aps(addr+1,6,1,1,data),aps(addr,6,1,2,data),aps(addr,6,1,1,[16,...data.slice(1)]),group])
+            ws.send(frame);
+        reply(17);confirm(17);confirm(18);
+        ws.send(aps(addr,6,1,1,[24,22,11,1,0]));
+    };
+    await new Promise(resolve=>setTimeout(resolve,25));
+    blocker.resolve();
+    await held;
+    const result=await op;
+    assert.equal(reads,2);
+    assert.equal(result.state,"OFF");
+    assert(result.queue_ms>=20 && result.command_ms>=result.queue_ms);
+    assert.equal(a.controls.size,0);
+});
+
+test("rapid clicks supersede verification only, both commands still reach the relay",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab,send}=await setup(t,false);
+    const endpoint={deviceNetworkAddress:addr,ID:1,read:()=>assert.fail("unexpected read")};
+    lab.reportDelay=30;
+    const [first,last]=await Promise.all(["ON","OFF"].map(state=>
+        a.pilotControl(endpoint,state,()=>send(state.toLowerCase()))));
+    assert.equal(first.superseded,true);
+    assert.equal(last.state,"OFF");
+    assert.equal(typeof last.report_ms,"number");
+    assert.deepEqual(lab.history.filter(x=>typeof x==="string"),["zcl-6-1-1","zcl-6-1-0"]);
+    assert.equal(a.controls.size,0);
+    await assert.rejects(a.pilotControl(endpoint,"ON",()=>send("onWithRecallGlobalScene")),/Read-only/);
+    assert.equal(a.controls.size,0);
+});
+
+test("pilot answers only recent matching unicast Time reads once",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab}=await setup(t,false);
+    const response=Buffer.from([24,67,1,7,0,0,35,1,2,3,4]);
+    const send=(data=response,ep=1)=>a.unicast(addr,10,1,ep,data,300,undefined,plug);
+    await assert.rejects(send(),/Read-only/);
+    const query=async seq=>{
+        const arrived=once(a,"zclPayload");
+        lab.timeQuery(seq,[7,0]);
+        await arrived;
+    };
+    await query(66);
+    await assert.rejects(send(),/Read-only/);
+    await query(67);
+    await assert.rejects(send(response,2),/Read-only/);
+    for(const i of [0,1,2,3,4,5,6]){
+        const invalid=Buffer.from(response);invalid[i]^=1;
+        await assert.rejects(send(invalid),/Read-only/);
+    }
+    await send();
+    await assert.rejects(send(),/Read-only/);
+    await query(67);
+    a.timeQueries.get(addr+":1").until=0;
+    await assert.rejects(send(),/Read-only/);
+    assert.equal(lab.history.filter(x=>x===48).length,1);
+});
+
+test("pilot only allows unicast OnOff and Level binds to coordinator EP1 and pinned reporting",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab}=await setup(t,false);
+    const {Zdo}=require("zigbee-herdsman");
+    const bind=Zdo.Buffalo.buildRequest(true,0x21,plug,1,6,Zdo.UNICAST_BINDING,expected,0,1);
+    for (const index of [1,8,9,10,11,12,13,20,21]) {
+        const invalid=Buffer.from(bind); invalid[index]^=1;
+        await assert.rejects(a.sendZdo(plug,addr,0x21,invalid,false),/Read-only/);
+    }
+    await assert.rejects(a.sendZdo(plug,addr,0x21,bind,true),/Read-only/);
+    await assert.rejects(a.sendZdo(plug,addr,0x22,bind,false),/Read-only/);
+    const report=Buffer.from("102a06000000100000e8fd","hex");
+    for (const index of [0,2,3,4,5,6,7,8,9,10]) {
+        const invalid=Buffer.from(report); invalid[index]^=1;
+        await assert.rejects(a.unicast(addr,6,1,1,invalid,200,a.watch(()=>false,200),plug),/Read-only/);
+    }
+    assert.deepEqual(lab.history,[126,2,1]);
+    assert.equal((await a.sendZdo(plug,addr,0x21,bind,false))[0],0);
+});
+
+test("pilot LQI follows a unique parent, expires and excludes foreign, partial and virtual rows",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a}=await setup(t,false);
+    const device={ieeeAddr:plug,networkAddress:addr,type:"EndDevice"};
+    const base={eui64:plug,nwkAddress:addr,relationship:1,deviceType:2,lqi:47,extendedPanId:network.extendedPanID};
+    const sample=(address,fields={},total=1)=>a.recordNeighbors(address,
+        {startIndex:0,entryList:[{...base,...fields}],neighborTableEntries:total});
+    sample(0,{lqi:255});
+    sample(5,{extendedPanId:Array(8).fill(0)});
+    sample(6,{relationship:4});
+    sample(7,{nwkAddress:addr+1});
+    sample(8,{},2);
+    assert.equal(a.pilotLqi(device),null);
+    sample(9);
+    assert.equal(a.pilotLqi(device),47);
+    sample(10);
+    assert.equal(a.pilotLqi(device),null);
+    a.neighborTables.get(9).at-=331000;
+    assert.equal(a.pilotLqi(device),47);
+    a.forgetNeighbor(device);
+    assert.equal(a.pilotLqi(device),null);
+    device.type="Router";
+    sample(10,{deviceType:1});
+    assert.equal(a.pilotLqi(device),null);
+    sample(0x1111,{deviceType:1,relationship:2,lqi:223});
+    assert.equal(a.pilotLqi(device),223);
+    assert.deepEqual(await a.pilotRouters([],[]),[]);
+});
+
+test("managed inventory updates map and LQI without a restart or a fixed AP address",async t=>{
+    const lab=await fixture();
+    t.after(()=>lab.close());
+    process.env.ZIGGURAT_PILOT="1";
+    process.env.ZIGGURAT_TEST_WRITES="0";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    lab.revision="fixture";
+    const first=[33,0,1,2,3,4,5,6,7,9],second=[44,0,2,2,2,2,2,2,2,2];
+    lab.inventory=Buffer.from([1,...first]);
+    const a=await create(lab.url);
+    t.after(()=>a.stop());
+    await a.start();
+    assert.deepEqual(lab.history,[126,2,1,125]);
+    assert.deepEqual([...a.accessPoints],[[33,"0x0907060504030201"]]);
+    const device={ieeeAddr:plug,networkAddress:addr,type:"Router"};
+    const sample=(source,lqi)=>a.recordNeighbors(source,{startIndex:0,neighborTableEntries:1,
+        entryList:[{eui64:plug,nwkAddress:addr,relationship:2,deviceType:1,lqi,extendedPanId:network.extendedPanID}]});
+    sample(0x1111,120);
+    assert.equal(a.pilotLqi(device),null);
+    sample(33,82);
+    assert.equal(a.pilotLqi(device),82);
+    lab.inventory=Buffer.from([1,...first,...second]);
+    const nodes=await a.pilotRouters([],[]);
+    assert.deepEqual(nodes.map(({node})=>node.networkAddress),[33,44]);
+    assert(nodes.every(({node})=>node.failed.length===0));
+    sample(33,82);
+    sample(44,144);
+    assert.equal(a.pilotLqi(device),null);
+    lab.inventory=Buffer.from([1,...second,...first]);
+    const old=a.accessPoints;
+    assert.equal(await a.refreshAccessPoints(),old);
+    assert.equal((await a.pilotRouters([],[nodes[0].node])).length,1);
+    sample(44,144);
+    lab.inventory=Buffer.from([1,44,0,...first.slice(2)]);
+    await a.refreshAccessPoints();
+    assert.equal(a.pilotLqi(device),null); // former owner of address 44
+    sample(44,201);
+    assert.equal(a.pilotLqi(device),201);
+    lab.inventory=Buffer.from([1]);
+    assert.deepEqual(await a.pilotRouters([],[]),[]);
+    assert.equal(a.pilotLqi(device),null);
+});
+
+test("managed inventory rejects malformed or conflicting records atomically and never downgrades",async t=>{
+    const lab=await fixture();
+    t.after(()=>lab.close());
+    lab.revision="fixture";
+    const a=await create(lab.url);
+    t.after(()=>a.stop());
+    await a.start();
+    const good=[2,0,1,1,1,1,1,1,1,1];
+    lab.inventory=Buffer.from([1,...good]);
+    const before=await a.refreshAccessPoints();
+    for (const data of [[],[2],[1,0],[1,...good,...good],[1,...good,2,0,...Array(8).fill(2)],
+        [1,...good,3,0,...good.slice(2)],[1,0,0,...good.slice(2)],[1,248,255,...good.slice(2)],
+        [1,3,0,...Array(8).fill(0)],[1,3,0,...Array(8).fill(255)],[1,3,0,1,2,3,4,5,6,7,8]]) {
+        lab.inventory=Buffer.from(data);
+        await assert.rejects(a.refreshAccessPoints(),/Invalid AP/);
+        assert.equal(a.accessPoints,before);
+    }
+    lab.status=2; // UnknownCommand
+    await assert.rejects(a.refreshAccessPoints(),/status 2/);
+    assert.equal(a.accessPoints,before);
+    lab.status=0;
+    lab.inventory=Buffer.alloc(1+10*513);
+    lab.inventory[0]=1;
+    for (let i=0;i<513;++i) {
+        lab.inventory.writeUInt16LE(i+1,1+i*10);
+        lab.inventory.writeUInt16LE(i+1,3+i*10);
+    }
+    assert.equal((await a.refreshAccessPoints()).size,513);
+});

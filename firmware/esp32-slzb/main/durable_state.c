@@ -1,0 +1,142 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "nvs.h"
+
+#define STATE_MAGIC 0x5a535431u /* ZST1 */
+#define STATE_MAX (16u * 1024u)
+
+typedef struct {
+    uint32_t magic;
+    uint32_t generation;
+    uint32_t length;
+    uint32_t crc32;
+} state_header_t;
+
+static const char *TAG = "zig-state";
+
+static uint32_t crc32(const uint8_t *data, size_t len)
+{
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            uint32_t mask = (uint32_t)-(int32_t)(crc & 1u);
+            crc = (crc >> 1) ^ (0xedb88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+static bool load_slot(nvs_handle_t nvs, const char *key, uint8_t *out,
+                      size_t cap, state_header_t *header)
+{
+    size_t blob_len = 0;
+    esp_err_t err = nvs_get_blob(nvs, key, NULL, &blob_len);
+    if (err == ESP_ERR_NVS_NOT_FOUND && out == NULL) {
+        *header = (state_header_t){0};
+        return true; // No generation has been committed to this slot.
+    }
+    if (err != ESP_OK ||
+        blob_len < sizeof(state_header_t) || blob_len > sizeof(state_header_t) + STATE_MAX) {
+        return false;
+    }
+    uint8_t *blob = malloc(blob_len);
+    if (blob == NULL) {
+        return false;
+    }
+    bool valid = nvs_get_blob(nvs, key, blob, &blob_len) == ESP_OK;
+    state_header_t h;
+    if (valid) {
+        memcpy(&h, blob, sizeof(h));
+        valid = h.magic == STATE_MAGIC && h.generation != 0 &&
+                h.length > 0 && h.length <= STATE_MAX &&
+                blob_len == sizeof(h) + h.length &&
+                h.crc32 == crc32(blob + sizeof(h), h.length);
+    }
+    if (valid && out != NULL) {
+        valid = cap >= h.length;
+        if (valid) {
+            memcpy(out, blob + sizeof(h), h.length);
+        }
+    }
+    if (valid) {
+        *header = h;
+    }
+    free(blob);
+    return valid;
+}
+
+size_t ziggurat_platform_state_read(uint8_t *out, size_t cap)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("zig-state", NVS_READONLY, &nvs);
+    if (err != ESP_OK) {
+        return err == ESP_ERR_NVS_NOT_FOUND ? 0 : SIZE_MAX;
+    }
+    state_header_t a = {0}, b = {0};
+    // An unreadable committed slot might contain the latest counter lease.
+    // Never resume an older generation or advertise a blank node in that case.
+    if (!load_slot(nvs, "slot_a", NULL, 0, &a) || !load_slot(nvs, "slot_b", NULL, 0, &b)) {
+        nvs_close(nvs);
+        return SIZE_MAX;
+    }
+    const char *key = a.generation >= b.generation ? "slot_a" : "slot_b";
+    state_header_t selected = a.generation >= b.generation ? a : b;
+    bool ok = out == NULL || load_slot(nvs, key, out, cap, &selected);
+    nvs_close(nvs);
+    return ok ? selected.length : SIZE_MAX;
+}
+
+bool ziggurat_platform_state_write(const uint8_t *data, size_t len)
+{
+    if (data == NULL || len == 0 || len > STATE_MAX) {
+        return false;
+    }
+    nvs_handle_t nvs;
+    if (nvs_open("zig-state", NVS_READWRITE, &nvs) != ESP_OK) {
+        return false;
+    }
+    state_header_t a = {0}, b = {0};
+    if (!load_slot(nvs, "slot_a", NULL, 0, &a) || !load_slot(nvs, "slot_b", NULL, 0, &b)) {
+        nvs_close(nvs);
+        return false;
+    }
+    uint32_t current = a.generation >= b.generation ? a.generation : b.generation;
+    if (current == UINT32_MAX) {
+        nvs_close(nvs);
+        return false;
+    }
+    uint32_t generation = current + 1;
+    const char *key = b.generation >= a.generation ? "slot_a" : "slot_b";
+    size_t blob_len = sizeof(state_header_t) + len;
+    uint8_t *blob = malloc(blob_len);
+    if (blob == NULL) {
+        nvs_close(nvs);
+        return false;
+    }
+    state_header_t h = {
+        .magic = STATE_MAGIC,
+        .generation = generation,
+        .length = (uint32_t)len,
+        .crc32 = crc32(data, len),
+    };
+    memcpy(blob, &h, sizeof(h));
+    memcpy(blob + sizeof(h), data, len);
+    esp_err_t err = nvs_set_blob(nvs, key, blob, blob_len);
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    free(blob);
+    nvs_close(nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "snapshot commit failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(TAG, "snapshot generation %lu committed (%u bytes)",
+             (unsigned long)generation, (unsigned)len);
+    return true;
+}

@@ -1,0 +1,39 @@
+# Local SDKs, toolchains, builds, and unreviewed experimental artifacts
+/.cache/
+/build/
+/artifacts/
+
+.DS_Store
+
+# Generated or private files, including historical firmware bundles
+target/
+node_modules/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key
+*.state
+*.floor
+*.snapshot
+coordinator.conf
+coordinator_backup.json
+issued-*
+aps.txt
+lab.json
+observer.json
+configuration.yaml
+*.log
+*.pcap
+*.pcapng
+*.bin
+*.gbl
+*.elf
+*.a
+*.map.gz
+*.db
+/research/experiments/*/artifacts/
+
+# Site-specific deployment, recovery and developer environment
+/.local/

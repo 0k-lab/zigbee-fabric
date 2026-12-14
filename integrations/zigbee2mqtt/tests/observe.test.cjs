@@ -1,0 +1,202 @@
+"use strict";
+const {test}=require("node:test");
+const assert=require("node:assert/strict");
+const {EventEmitter}=require("node:events");
+const {Observer,table}=require("./observe.cjs");
+const {Adapter}=require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
+const {fixture,expected,network,plug,addr,aps}=require("./fixture.cjs");
+const targets=[{id:"sensor",nwk:addr,ieee:plug,router:false}];
+const pilotInventory=new Map([[0x1111,null]]);
+const pilot={legacyPilot:true,async refreshAccessPoints(){return pilotInventory;}};
+function create(devices=targets) {
+    const events=[];
+    const observer=new Observer((event,data)=>events.push({event,...data}),new Map(devices.map(d=>[d.ieee,d.id])));
+    for (const d of devices) observer.identify(d.ieee,d.nwk,d.router,"table");
+    events.length=0;
+    return {events,observer};
+}
+
+test("quiet endpoint, ambiguous/missing tables and router next hop are not leaves or parent changes",async()=>{
+    const {observer,events}=create([...targets,{id:"plug",nwk:3,ieee:"0x1234567890123456",router:true}]);
+    const child={eui64:plug,nwkAddress:addr,deviceType:2,relationship:1,lqi:123};
+    const entries=new Map([[0,[]],[0x1111,[child]],[3,[]]]);
+    const adapter={...pilot,ready:true,async sendZdo(_,nwk,cluster) {
+        assert.notEqual(nwk,addr);
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:1,
+            entryList:[{destinationAddress:3,nextHopAddress:0x1111,status:"ACTIVE"}]}];
+        if (!entries.has(nwk)) throw Error("timeout");
+        const entryList=entries.get(nwk);
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    await observer.sample(adapter);
+    entries.set(3,[child]);
+    await observer.sample(adapter);
+    entries.delete(0x1111);
+    await observer.sample(adapter);
+    entries.set(0x1111,[{...child,relationship:4}]);
+    await observer.sample(adapter);
+    observer.summary();
+    assert.deepEqual(events.filter(e=>e.event==="snapshot" && e.id==="sensor").map(e=>e.parent),["slzb",null,null,"plug"]);
+    assert(events.some(e=>e.event==="snapshot" && e.id==="plug" && e.hop==="slzb" && e.parent===null));
+    assert.equal(events.filter(e=>e.event==="parent_change").length,1);
+    assert.equal(events.filter(e=>e.event==="table_unavailable").length,1);
+    assert(events.filter(e=>e.event==="summary").every(e=>e.frames===0 && e.leaves===0));
+    assert(!JSON.stringify(events).includes(plug));
+});
+
+test("live adapter decodes join parent, leave reason, LQI child and active route over fixture WebSocket",async t=>{
+    const lab=await fixture();
+    t.after(()=>lab.close());
+    process.env.ZIGGURAT_EXPECTED_IEEE=expected;
+    process.env.ZIGGURAT_TEST_WRITES="0";
+    const a=await Adapter.create({...network,networkKey:Array(16).fill(0)},{adapter:"ziggurat",path:lab.url},"",{});
+    t.after(()=>a.stop());
+    const {observer,events}=create();
+    observer.attach(a);
+    await a.start();
+    await observer.refreshPoints(a);
+    lab.override=({ws,reply,confirm,nwk,cluster,data})=>{
+        const entry=cluster===0x31 ? [...network.extendedPanID,128,112,96,80,64,48,32,16,225,50,18,0,1,183] :
+            [225,50,0,17,17];
+        ws.send(aps(nwk,cluster|0x8000,0,0,[data[0],0,1,0,1,...entry]));
+        reply(17);confirm(17);
+    };
+    lab.ws.send(Buffer.from([33,3,0,225,50,3,128,112,96,80,64,48,32,16,1,17,17,...Array(8).fill(0)]));
+    lab.join();
+    lab.report(1);
+    const [row]=await table(a,0,0x31);
+    assert.equal(row.relationship,1);
+    assert.equal(row.deviceType,2);
+    assert.equal(row.eui64,plug);
+    assert.equal((await table(a,0,0x32))[0].status,"ACTIVE");
+    assert.deepEqual(events.map(e=>e.event),["leave","address_update","join_or_rejoin","first_frame_after_leave","frame"]);
+    assert.equal(events[0].reason,1);
+    assert.equal(events[0].rejoin,true);
+    assert.equal(events[2].via,"slzb");
+    assert.deepEqual(lab.history,[126,2,1,48,48]);
+});
+
+test("reject inconsistent pages and stop attribution after address reuse",async()=>{
+    const row={nwkAddress:123};
+    const a=new EventEmitter();
+    a.sendZdo=async(_,nwk,cluster,b)=>[0,{neighborTableEntries:2,startIndex:b[1],entryList:[row]}];
+    await assert.rejects(table(a,0,0x31));
+    const {observer,events}=create();
+    observer.attach(a);
+    a.emit("labJoin",{ieeeAddr:"0x0000000000000011",networkAddress:addr,parent:0});
+    a.emit("zclPayload",{address:addr});
+    assert.deepEqual(events.map(e=>e.event),["address_conflict","discovered","join_or_rejoin","frame"]);
+    assert.equal(observer.devices[0].frames,0);
+    assert.equal(observer.devices[1].frames,1);
+    assert.throws(()=>create([...targets,{...targets[0],ieee:"0x0000000000000011"}]));
+});
+
+test("two complete misses count one absence, observer failure interrupts a streak",async()=>{
+    const {observer,events}=create();
+    let present=true;
+    const a={...pilot,ready:true,async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:0,entryList:[]}];
+        if (nwk===0x1111 && present===null) throw Error("unavailable");
+        const entryList=nwk===0x1111 && present?[{nwkAddress:addr,eui64:plug,relationship:1,deviceType:2}]:[];
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    for (present of [true,false,null,false]) await observer.sample(a);
+    assert(!events.some(e=>e.event==="child_missing"));
+    for (present of [false,false,true]) await observer.sample(a);
+    observer.summary();
+    assert.equal(events.filter(e=>e.event==="child_visible_again").length,1);
+    assert.equal(events.at(-1).absences,1);
+    assert.equal(events.at(-1).leaves,0);
+});
+
+test("empty inventory follows same-PAN routers recursively and excludes infrastructure and foreign rows",async()=>{
+    const events=[],seen=[];
+    const pan=network.extendedPanID;
+    const observer=new Observer((event,data)=>events.push({event,...data}),new Map(),[expected],pan);
+    const sensor="0x0101010101010101";
+    const row=(nwkAddress,eui64,deviceType=1)=>({nwkAddress,eui64,deviceType,relationship:1,extendedPanId:pan});
+    const rows=new Map([[0,[row(0x1111,expected)]],[0x1111,[row(addr,plug),row(7,expected),
+        {...row(5,"0x1212121212121212"),extendedPanId:Array(8).fill(0)},
+        row(6,"0xffffffffffffffff"),{...row(9,"0x2222222222222222"),relationship:4}]],
+        [addr,[row(2,sensor,2),row(0x1111,expected)]]]);
+    const a={...pilot,ready:true,async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:0,entryList:[]}];
+        seen.push(nwk);
+        const entryList=rows.get(nwk);
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    await observer.sample(a);
+    await observer.sample(a);
+    assert.deepEqual(seen,[0,0x1111,addr,0,0x1111,addr]);
+    assert.equal(events.filter(e=>e.event==="discovered").length,2);
+    assert.equal(observer.devices[1].parent,observer.devices[0].id);
+    assert(!JSON.stringify(events).includes(sensor));
+});
+
+test("AP identity survives renumbering and an interrupted sweep cannot publish a false move",async()=>{
+    const {observer,events}=create();
+    const ap1="0x0101010101010101",ap2="0x0202020202020202";
+    const child={eui64:plug,nwkAddress:addr,deviceType:2,relationship:1,lqi:143};
+    let inventory=new Map([[101,ap1],[102,ap2]]), parent=101, reload;
+    const seen=[];
+    const a={ready:true,async refreshAccessPoints(){return inventory;},async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) {
+            if (reload) inventory=reload;
+            return [0,{startIndex:0,routingTableEntries:1,entryList:[
+                {destinationAddress:addr,nextHopAddress:102,status:"ACTIVE"}]}];
+        }
+        seen.push(nwk);
+        const entryList=nwk===0?[...inventory].map(([nwkAddress,eui64])=>({nwkAddress,eui64,deviceType:1,relationship:2}))
+            :nwk===parent?[child]:[];
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    await observer.sample(a);
+    assert.deepEqual(seen,[0,101,102]);
+    const first=observer.point(101),second=observer.point(102);
+    assert.notEqual(first,second);
+    assert.equal(events.at(-1).parent,first);
+    assert.equal(events.at(-1).hop,second);
+    parent=102;
+    reload=new Map([[103,ap1],[102,ap2]]);
+    await observer.sample(a);
+    assert.equal(events.at(-1).event,"gap");
+    assert.equal(observer.point(103),first);
+    parent=103;
+    await observer.sample(a);
+    assert.equal(events.at(-1).parent,first);
+    assert(!events.some(e=>e.event==="parent_change"));
+    parent=102;
+    await observer.sample(a);
+    assert.equal(events.at(-1).parent,second);
+    assert.equal(events.filter(e=>e.event==="parent_change").length,1);
+    assert.equal(observer.devices.length,1);
+    assert(!JSON.stringify(events).includes(ap1));
+    assert(!JSON.stringify(events).includes(ap2));
+    assert.equal(observer.identify("0x0303030303030303",0x1111,true,"join").nwk,0x1111);
+});
+
+test("automatic join, announcement, address move, leave and rejoin preserve one history",()=>{
+    const {observer,events}=create([]);
+    const a=new EventEmitter();
+    observer.attach(a);
+    const join={ieeeAddr:plug,networkAddress:addr,parent:0x1111,type:0};
+    a.emit("labJoin",join);
+    a.emit("zclPayload",{address:addr});
+    a.emit("zdoResponse",0x13,[0,{eui64:plug,nwkAddress:89,capabilities:{deviceType:0}}]);
+    a.emit("zclPayload",{address:addr});
+    a.emit("zclPayload",{address:89});
+    a.emit("labLeave",{...join,networkAddress:89,rejoin:true,reason:1});
+    assert.equal(observer.identify(plug,89,false,"table"),undefined);
+    a.emit("labJoin",{...join,networkAddress:90,type:2});
+    a.emit("zclPayload",{address:90});
+    observer.summary();
+    assert.equal(observer.devices.length,1);
+    const summary=events.at(-1);
+    assert.equal(summary.frames,3);
+    assert.equal(summary.announcements,1);
+    assert.equal(summary.joins,2);
+    assert.equal(summary.leaves,1);
+    assert.equal(summary.router,false);
+    assert.equal(observer.unknownFrames,1);
+    assert(!JSON.stringify(events).includes(plug));
+});
