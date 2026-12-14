@@ -6,9 +6,8 @@
 #include <stdint.h>
 
 #include "esp_err.h"
-#include "ziggurat.h"
+#include "peer_rebind.h"
 
-#define SECURE_ZLOE_PORT 19790
 #define SECURE_ZLOE_QUEUE_DEPTH 16
 bool secure_zloe_set_peer(const ziggurat_zloe_addr_t *addr);
 

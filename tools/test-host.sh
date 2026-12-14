@@ -17,6 +17,7 @@ cc -std=c17 -Wall -Wextra -Werror -I"$ap/main" \
     "$ap/main/secure_zloe_crypto.c" "$ap/main/secure_zloe_codec.c" \
     "$ap/tests/zls2_peer.c" "$MBEDCRYPTO_LIB" -o "$ZLS2_PEER"
 sh "$ap/test-host.sh"
+node "$ap/tests/test-owner.cjs"
 cargo build --offline --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
 cargo test --workspace --all-targets --locked --offline --no-fail-fast -- \
     --include-ignored --skip mdns_discovery --test-threads=1

@@ -21,6 +21,14 @@
 
 #include "secure_zloe.h"
 #include "ziggurat.h"
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#include "esp_app_desc.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "owner.h"
+#endif
 
 #define CONTROL_FRAME_MAX 512
 
@@ -28,16 +36,6 @@ typedef struct {
     uint16_t len;
     uint8_t data[CONTROL_FRAME_MAX];
 } control_frame_t;
-
-typedef struct __attribute__((packed)) {
-    uint8_t eui64[8];
-    uint8_t epan[8];
-    uint16_t nwk;
-    uint8_t coordinator;
-    ziggurat_zloe_addr_t addr;
-} peer_record_t;
-
-_Static_assert(sizeof(peer_record_t) == 43, "unexpected peer wire layout");
 
 extern QueueHandle_t ziggurat_control_queue(void);
 
@@ -120,8 +118,15 @@ static esp_err_t status_get(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "UART unavailable");
     }
     char response[1024];
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+    char elf[65];
+    to_hex(esp_app_get_description()->app_elf_sha256, 32, elf);
+#endif
     int n = snprintf(response, sizeof(response),
         "{\"schema\":1,\"role\":\"%s\",\"started\":%s,"
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+        "\"owner_update\":{\"elf_sha256\":\"%s\",\"largest_psram\":%u},"
+#endif
         "\"spinel\":{\"uart\":%u,\"baud\":%lu,\"hardware_flow_control\":%s},"
         "\"heap\":{\"psram_heap_total\":%u,\"free\":%u,\"minimum_free\":%u,\"largest\":%u},"
         "\"backbone\":{\"authenticated\":%s,\"queue_depth\":%u,"
@@ -130,6 +135,9 @@ static esp_err_t status_get(httpd_req_t *req)
         "\"peers\":[",
         role == 0 ? "coordinator" : role == 1 ? "router" : "unconfigured",
         started ? "true" : "false",
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+        elf, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+#endif
         (unsigned)SLZB_UART_PORT, (unsigned long)baud,
         flow == UART_HW_FLOWCTRL_CTS_RTS ? "true" : "false",
         (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
@@ -175,26 +183,7 @@ static esp_err_t backbone_key_put(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"configured\":true}");
 }
 
-static bool valid_id(const uint8_t id[8])
-{
-    static const uint8_t zero[8] = {0};
-    static const uint8_t ones[8] = {255, 255, 255, 255, 255, 255, 255, 255};
-    return memcmp(id, zero, 8) != 0 && memcmp(id, ones, 8) != 0;
-}
-
-static bool valid_peer(const peer_record_t *peer)
-{
-    static const uint8_t mapped[12] = {[10] = 0xff, [11] = 0xff};
-    const uint8_t *bytes = (const uint8_t *)&peer->addr;
-    return valid_id(peer->eui64) && valid_id(peer->epan) && peer->nwk < 0xfff8 &&
-           peer->coordinator == (peer->nwk == 0) &&
-           memcmp(bytes, mapped, 12) == 0 && bytes[12] != 0 &&
-           bytes[12] != 127 && bytes[12] < 224 &&
-           peer->addr.port == SECURE_ZLOE_PORT && bytes[18] == 0 &&
-           bytes[19] == 0 && peer->addr.scope == 0;
-}
-
-// The lab has one peer. Neither an HTTP retry nor a reboot can replace it.
+// Normal provisioning is still write-once, including after an owner rebind.
 static esp_err_t configure_peer(const peer_record_t *requested)
 {
     nvs_handle_t nvs;
@@ -261,6 +250,120 @@ static esp_err_t peer_put(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"configured\":true}");
 }
 
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+// Synchronous handlers execute serially on the HTTP server task. A blank
+// board and an unsuccessful shutdown must never open a maintenance window.
+static int64_t s_maintenance_until;
+
+static bool maintenance_ready(void)
+{
+    uint8_t role;
+    bool started;
+    ziggurat_runtime_status(&role, &started);
+    return role == UINT8_MAX && !started && esp_timer_get_time() < s_maintenance_until;
+}
+
+static esp_err_t challenge_get(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    uint8_t challenge[OWNER_CHALLENGE_SIZE];
+    if (!maintenance_ready() || esp_read_mac(challenge, ESP_MAC_ETH) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "maintenance unavailable");
+    }
+    esp_fill_random(challenge + 6, 32);
+    memcpy(challenge + 38, esp_app_get_description()->app_elf_sha256, 32);
+    owner_issue(challenge);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "application/octet-stream");
+    return httpd_resp_send(req, (const char *)challenge, sizeof(challenge));
+}
+
+static esp_err_t update_put(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_FAIL;
+    }
+    size_t total = req->content_len;
+    if (!maintenance_ready() || total < 64 + 320 || total > 64 + OWNER_IMAGE_MAX) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "update unavailable");
+        return ESP_FAIL;
+    }
+    uint8_t *body = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "update buffer unavailable");
+        return ESP_FAIL;
+    }
+    size_t received = 0;
+    while (received < total && maintenance_ready()) {
+        int n = httpd_req_recv(req, (char *)body + received, total - received);
+        if (n <= 0) {
+            break;
+        }
+        received += (size_t)n;
+    }
+    if (received != total || !maintenance_ready() ||
+        !owner_approve_image(body + 64, total - 64, body) || !maintenance_ready()) {
+        owner_cancel();
+        free(body);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "update rejected");
+        return ESP_FAIL;
+    }
+    s_maintenance_until = 0;
+    bool installed = install_inactive_app(body + 64, total - 64);
+    free(body);
+    if (!installed) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "check boot selector");
+    }
+    httpd_resp_sendstr(req, "{\"restarting\":true}");
+    esp_restart();
+}
+
+static esp_err_t rebind_put(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    uint8_t body[64 + REBIND_PAYLOAD_SIZE];
+    const uint8_t *payload = body + 64;
+    if (recv_exact(req, body, sizeof(body)) != ESP_OK || !maintenance_ready() ||
+        !owner_approve(OWNER_REBIND, payload, REBIND_PAYLOAD_SIZE, body)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "rebind rejected");
+    }
+    esp_netif_ip_info_t local;
+    esp_netif_t *eth = esp_netif_get_handle_from_ifkey("ETH_DEF");
+    nvs_handle_t nvs;
+    if (!eth || esp_netif_get_ip_info(eth, &local) != ESP_OK || !local.ip.addr ||
+        nvs_open("zig-peers", NVS_READWRITE, &nvs) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "peer unavailable");
+    }
+    peer_record_t peer;
+    size_t len = sizeof(peer);
+    if (nvs_get_blob(nvs, "peer0", &peer, &len) != ESP_OK || len != sizeof(peer) ||
+        !peer_rebind_prepare(&peer, payload, REBIND_PAYLOAD_SIZE, (const uint8_t *)&local.ip.addr) ||
+        !maintenance_ready()) {
+        nvs_close(nvs);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "rebind rejected");
+    }
+    // Publish one complete old-or-new blob. Boot is the only place the
+    // immutable UDP peer changes. Reboot even on an ambiguous storage error.
+    s_maintenance_until = 0;
+    peer_record_t check;
+    bool committed = nvs_set_blob(nvs, "peer0", &peer, sizeof(peer)) == ESP_OK &&
+                     nvs_commit(nvs) == ESP_OK &&
+                     nvs_get_blob(nvs, "peer0", &check, &len) == ESP_OK &&
+                     len == sizeof(peer) && memcmp(&peer, &check, sizeof(peer)) == 0;
+    nvs_close(nvs);
+    if (committed) {
+        httpd_resp_sendstr(req, "{\"restarting\":true}");
+    } else {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "peer commit uncertain");
+    }
+    esp_restart();
+}
+#endif
+
 static esp_err_t control_post(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -290,6 +393,14 @@ static esp_err_t control_post(httpd_req_t *req)
         xSemaphoreGive(s_control_lock);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OT busy");
     }
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+    s_maintenance_until = 0;
+    owner_cancel();
+    uint8_t role;
+    bool started;
+    ziggurat_runtime_status(&role, &started);
+    bool shutdown = input[0] == 0x03 && req->content_len == 3 && role == 1 && started;
+#endif
     ziggurat_host_frame(input, req->content_len);
     esp_openthread_lock_release();
     httpd_resp_set_type(req, "application/octet-stream");
@@ -322,6 +433,11 @@ static esp_err_t control_post(httpd_req_t *req)
             break;
         }
         if (type == 1) {
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+            if (shutdown && frame.len == 4 && frame.data[3] == 0) {
+                s_maintenance_until = esp_timer_get_time() + 60000000;
+            }
+#endif
             result = httpd_resp_send_chunk(req, NULL, 0);
             break;
         }
@@ -370,6 +486,9 @@ esp_err_t management_start(void)
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+    config.stack_size = 12288;
+#endif
     config.max_uri_handlers = 8;
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &config), TAG, "HTTP server");
@@ -378,6 +497,11 @@ esp_err_t management_start(void)
         {.uri = "/v1/control", .method = HTTP_POST, .handler = control_post},
         {.uri = "/v1/backbone-key", .method = HTTP_PUT, .handler = backbone_key_put},
         {.uri = "/v1/peer", .method = HTTP_PUT, .handler = peer_put},
+#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+        {.uri = "/v1/rebind", .method = HTTP_PUT, .handler = rebind_put},
+        {.uri = "/v1/challenge", .method = HTTP_GET, .handler = challenge_get},
+        {.uri = "/v1/update", .method = HTTP_PUT, .handler = update_put},
+#endif
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &routes[i]), TAG, "HTTP route");

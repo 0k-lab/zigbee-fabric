@@ -1,10 +1,19 @@
 # Modified for Zigbee Fabric by kricha in 2026.
 idf_component_register(
     SRCS "esp_ziggurat_host.c" "durable_state.c" "secure_zloe.c"
-         "secure_zloe_crypto.c" "secure_zloe_codec.c" "management.c"
+         "secure_zloe_crypto.c" "secure_zloe_codec.c" "management.c" "peer_rebind.c"
+         "owner.c" "ethernet_update.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES openthread nvs_flash esp_event esp_netif esp_eth vfs freertos mbedtls esp_http_server bootloader_support spi_flash esp_psram
+    PRIV_REQUIRES openthread nvs_flash esp_event esp_netif esp_eth vfs freertos mbedtls esp_http_server bootloader_support spi_flash esp_psram app_update esp_timer
 )
+
+if(NOT "${FABRIC_OWNER_KEY}" STREQUAL "")
+    string(LENGTH "${FABRIC_OWNER_KEY}" key_length)
+    if(NOT "$ENV{SLZB_BOARD_U}" STREQUAL "1" OR NOT key_length EQUAL 130 OR NOT FABRIC_OWNER_KEY MATCHES "^04[0-9a-f]+$")
+        message(FATAL_ERROR "Expected an uncompressed P-256 public key for SLZB U")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY}")
+endif()
 
 add_prebuilt_library(ziggurat_ot
     "${CMAKE_CURRENT_LIST_DIR}/../../../crates/ziggurat-ot/target/$ENV{ZIGGURAT_RUST_TARGET}/release/libziggurat_ot.a")

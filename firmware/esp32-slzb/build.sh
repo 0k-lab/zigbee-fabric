@@ -58,7 +58,7 @@ cp "$ZIGGURAT/firmware/glue/ziggurat_glue.cpp" "$OT_DST/src/ziggurat_glue.cpp"
 
 . "$IDF_PATH/export.sh" >/dev/null
 cd "$HERE"
-idf.py -B "$build_dir" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
+idf.py -B "$build_dir" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
     -D SDKCONFIG="$sdkconfig" build
 idf.py -B "$build_dir" size
 shasum -a 256 "$build_dir"/*.bin "$build_dir"/bootloader/bootloader.bin \

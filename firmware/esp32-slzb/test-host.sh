@@ -2,9 +2,14 @@
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
-out="${TMPDIR:-/tmp}/ziggurat-secure-zloe-test"
+out=$(mktemp -d "${TMPDIR:-/tmp}/slzb.XXXXXX")
+trap 'rm -rf "$out"' EXIT
 cc -std=c17 -Wall -Wextra -Werror -I "$here/main" \
     "$here/main/secure_zloe_codec.c" \
-    "$here/tests/test_secure_zloe_codec.c" -o "$out"
-"$out"
+    "$here/tests/test_secure_zloe_codec.c" -o "$out/codec"
+"$out/codec"
+cc -std=c17 -Wall -Wextra -Werror -DZIGGURAT_ZLOE -I"$here/main" \
+    -I"$here/../../crates/ziggurat-ot/include" "$here/main/peer_rebind.c" \
+    "$here/tests/test_peer_rebind.c" -o "$out/rebind"
+"$out/rebind"
 
