@@ -50,6 +50,10 @@ v1
 
 ## Restart and upgrade
 
+For a fresh Linux guest, [install the boot services](../integrations/systemd/README.md).
+One provisioned AP is sufficient. The coordinator can start before the AP.
+Check the bridge identity and read a device before accepting recovery.
+
 The WebSocket is privileged and loopback-only. Keep the host trusted.
 Keep the whole private directory intact, including staged `.next` files.
 The server finishes a pending AP checkpoint only when its authenticated

@@ -24,6 +24,21 @@ remote AP and the sleepy switch remained paired.
 | First 15 h 13 min | 886 complete device snapshots, one observed parent change and no reported leave. Five-minute samples can miss short outages. |
 | [In-place software update](evidence/delivery.md#mixed-hardware-update) | All five devices sent frames after restart. The PAN, coordinator and remote AP retained their identities. No device needed re-pairing. |
 
+## Using the available hardware
+
+One SLZB is sufficient for the first [Linux guest](../integrations/systemd/README.md)
+test. The current SLZB [pins its first peer in NVS](../firmware/esp32-slzb/main/management.c)
+in `configure_peer`. It rejects a different coordinator IP. Moving the
+server requires a tested endpoint and state handover. Slot 2 cannot
+serve as another authenticated AP today. The [mixed PSK startup checks](../crates/ziggurat-server/src/main.rs)
+require coordinator mode and reject satellite mode.
+
+An optional [CC2531](https://www.ti.com/product/CC2531) USB dongle can
+help diagnose radio traffic with compatible firmware. TI lists it under
+ZigBee in [Packet Sniffer](https://www.ti.com/tool/PACKET-SNIFFER)
+(checked 2026-12-14). Its 8051 and 8 KB RAM lack a supported Fabric build.
+The specific board and installed firmware have not been tested.
+
 ## Next hardware test
 
 Use two dedicated SLZB-06Mg24U APs with the same router firmware,

@@ -6,9 +6,9 @@ and one remote radio. Keep production and lab identities separate.
 
 ## Next test
 
-Repeat [concurrent reports](evidence/load.md) on durable Linux storage
-under sustained CPU and I/O load. Compare AP acknowledgements with actual
-adapter delivery. Capture queue depth, disk latency and recovery time.
+Check [guest startup](evidence/guest.md) under systemd in a dedicated
+unprivileged LXC. Repeat the [load test](evidence/load.md) under CPU and
+I/O contention. Record queue depth, disk latency and recovery time.
 The [delivery tests](evidence/delivery.md) cover cross-zone traffic,
 sleepy polls, Ethernet faults and the v2 coordinator snapshot.
 
@@ -34,12 +34,13 @@ Keep failed traces and report the exact revision and workload.
 | Area | What remains to verify |
 | --- | --- |
 | Recovery | [Interrupted writes](evidence/recovery.md) are covered in software. Test real power cuts and an independent rollback safeguard. Restoring every file can defeat local checks. |
-| Capacity | Short bursts covered 64 simulated APs and 256 source addresses. Test sustained overload, resource limits and address conflicts. Transport ACKs alone cannot establish application delivery. |
+| Capacity | Bursts covered 64 simulated APs. Repeated reports covered eight on a Linux volume. Test overload, resource limits and address conflicts. Transport ACKs alone cannot establish application delivery. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
 | ZB-DL01 | [OnOff reporting setup timed out](evidence/delivery.md#mixed-hardware-update). Compare ZCL command, direction and sequence on a future authorized retry. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
+| Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
 
 ## Pilot safety
 
