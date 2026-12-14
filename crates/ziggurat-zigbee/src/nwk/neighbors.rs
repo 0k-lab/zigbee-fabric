@@ -134,6 +134,14 @@ pub struct TableEntry {
 }
 
 impl TableEntry {
+    // Post-boot reconciliation concerns the saved child table. A fresh
+    // attachment supersedes it, even if a response is still in flight.
+    fn restored_child(&self) -> bool {
+        self.is_child()
+            && self.device_type == NwkDeviceType::EndDevice
+            && self.attached_at.is_none()
+    }
+
     /// Whether our link status lists this neighbor: a router we have heard from. A
     /// neighbor without a sample has no cost to report.
     pub fn is_in_link_status(&self) -> bool {
@@ -483,14 +491,12 @@ impl Neighbors {
         self.table.remove(&eui64).map(|entry| entry.network_address)
     }
 
-    /// Every end device child, for the post-boot parent announcement
+    /// Restored end device children, for the post-boot parent announcement
     /// (spec 2.4.3.1.12.1: keepalive state is intentionally not considered).
     pub fn end_device_children(&self) -> Vec<Eui64> {
         self.table
             .values()
-            .filter(|entry| {
-                entry.is_child() && matches!(entry.device_type, NwkDeviceType::EndDevice)
-            })
+            .filter(|entry| entry.restored_child())
             .map(|entry| entry.extended_address)
             .collect()
     }
@@ -499,11 +505,9 @@ impl Neighbors {
     /// a keepalive. Confirmed children are dropped from follow-up parent
     /// announcements (spec 2.4.3.1.12.1).
     pub fn is_unconfirmed_end_device_child(&self, eui64: Eui64) -> bool {
-        self.table.get(&eui64).is_some_and(|entry| {
-            entry.is_child()
-                && matches!(entry.device_type, NwkDeviceType::EndDevice)
-                && !entry.keepalive_received
-        })
+        self.table
+            .get(&eui64)
+            .is_some_and(|entry| entry.restored_child() && !entry.keepalive_received)
     }
 
     /// Spec 2.4.4.2.22.2: remove the entries for end devices that another router has
@@ -518,7 +522,7 @@ impl Neighbors {
                 continue;
             };
 
-            if !matches!(entry.device_type, NwkDeviceType::EndDevice) {
+            if !entry.restored_child() {
                 continue;
             }
 
@@ -549,7 +553,7 @@ impl Neighbors {
 
             if entry.keepalive_received {
                 claimed.push(eui64);
-            } else {
+            } else if entry.restored_child() {
                 removed.push((eui64, entry.network_address));
                 self.table.remove(&eui64);
             }
@@ -1022,6 +1026,34 @@ mod test {
     }
 
     #[test]
+    fn rejoin_supersedes_post_boot_parent_claims() {
+        let id = Eui64([0x23; 8]);
+        let now = Instant::from_micros(0);
+        let child = || ChildDescriptor {
+            eui64: id,
+            network_address: CHILD_NWK,
+            device_type: NwkDeviceType::EndDevice,
+            rx_on_when_idle: false,
+            device_timeout: Some(Duration::from_secs(60)),
+            relationship: Relationship::Child,
+        };
+        let mut table = Neighbors::default();
+        table.restore_child(child(), now, ACTIVITY);
+        assert_eq!(table.end_device_children(), [id]);
+        assert!(table.is_unconfirmed_end_device_child(id));
+        assert_eq!(table.remove_claimed_children(&[id]), [(id, CHILD_NWK)]);
+
+        table.restore_child(child(), now, ACTIVITY);
+        let announced = table.end_device_children();
+        table.upsert_child(child(), now, ACTIVITY);
+        assert!(table.end_device_children().is_empty());
+        assert!(!table.is_unconfirmed_end_device_child(id));
+        assert!(table.remove_claimed_children(&announced).is_empty());
+        assert!(table.process_parent_annce(&[id]).1.is_empty());
+        assert_eq!(table.end_device_child_nwk(id), Some(CHILD_NWK));
+    }
+
+    #[test]
     fn tunnel_only_targets_local_children_and_fresh_joining_routers() {
         let id = Eui64::from_hex("00:11:22:33:44:55:66:77");
         let now = Instant::from_micros(0);
@@ -1032,8 +1064,14 @@ mod test {
         assert_eq!(lookup(&table, now), Some(CHILD_NWK));
         assert_eq!(table.end_device_child_nwk(id), None);
         assert_eq!(lookup(&table, now + window), None);
-        assert_eq!(lookup(&neighbors_with(NwkDeviceType::EndDevice), now + window), Some(CHILD_NWK));
-        assert_eq!(lookup(&neighbors_with(NwkDeviceType::Coordinator), now), None);
+        assert_eq!(
+            lookup(&neighbors_with(NwkDeviceType::EndDevice), now + window),
+            Some(CHILD_NWK)
+        );
+        assert_eq!(
+            lookup(&neighbors_with(NwkDeviceType::Coordinator), now),
+            None
+        );
         table.table.get_mut(&id).unwrap().relationship = Relationship::Sibling;
         assert_eq!(lookup(&table, now), None);
         let router = table.table.get_mut(&id).unwrap();

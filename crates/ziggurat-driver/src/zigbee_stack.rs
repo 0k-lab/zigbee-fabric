@@ -1208,12 +1208,20 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             arc_self.beacon_spam_task().await;
         });
 
-        // To kick things off, send a link status broadcast. Silicon Labs routers will
-        // "respond" to empty link status broadcasts proactively, independent of the
-        // link status period
-        tracing::info!("Sending initial link status broadcast");
-        if let Ok(link_status) = self.send_link_status_broadcast(true) {
-            let _ = link_status.handed_off().await;
+        // End devices never advertise router links (spec 3.6.4.4). A
+        // parent receiving Link Status reclassifies the sender as a router.
+        if self.state.role != NwkDeviceType::EndDevice {
+            // Silicon Labs routers respond proactively to an empty status.
+            if let Ok(link_status) = self.send_link_status_broadcast(true) {
+                let _ = link_status.handed_off().await;
+            }
+            self.spawn_tracked(|arc_self| async move {
+                arc_self.periodic_link_status_broadcast_task().await;
+            });
+            // Route refresh sends its own status during startup.
+            self.spawn_tracked(|arc_self| async move {
+                arc_self.route_refresh_task().await;
+            });
         }
 
         if self.state.role != NwkDeviceType::Coordinator
@@ -1222,20 +1230,10 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             self.send_device_annce();
         }
 
-        // Start the background link status broadcaster task
-        self.spawn_tracked(|arc_self| async move {
-            arc_self.periodic_link_status_broadcast_task().await;
-        });
-
         // Advertise many-to-one routes to ourselves so that devices can route inbound
         // traffic without per-device route discoveries, while we are a concentrator
         self.spawn_tracked(|arc_self| async move {
             arc_self.periodic_many_to_one_route_request_task().await;
-        });
-
-        // Look again, in the background, at routes that may have become cheaper
-        self.spawn_tracked(|arc_self| async move {
-            arc_self.route_refresh_task().await;
         });
 
         // Reprogram the radio whenever it resets out from under us

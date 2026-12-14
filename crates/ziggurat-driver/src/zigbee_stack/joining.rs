@@ -161,7 +161,11 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
                 self.deliver_key_and_announce(short_address, eui64, JoinKind::New)
                     .await;
             }
-            NwkDeviceType::Router => self.report_join_to_trust_center(short_address, eui64),
+            NwkDeviceType::Router => self.report_join_to_trust_center(
+                short_address,
+                eui64,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+            ),
             NwkDeviceType::EndDevice => unreachable!("end devices cannot accept associations"),
         }
     }
@@ -529,11 +533,14 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
         }
     }
 
-    /// Zigbee spec 4.6.3.2.2: a parent router reports a newly associated child to the
-    /// coordinator/Trust Center. The Trust Center remains the only node that decides
-    /// whether to release the network key; its Tunnel reply returns through the normal
-    /// secured network path.
-    fn report_join_to_trust_center(&self, child_nwk: Nwk, child_eui64: Eui64) {
+    /// Zigbee spec 4.6.3.2.2: report the new parent to the Trust Center.
+    /// A secured rejoin updates the route without requesting another network key.
+    fn report_join_to_trust_center(
+        &self,
+        child_nwk: Nwk,
+        child_eui64: Eui64,
+        status: ApsUpdateDeviceStatus,
+    ) {
         let update = ApsCommandFrame {
             frame_control: ApsFrameControl {
                 frame_type: ApsFrameType::Command,
@@ -550,14 +557,12 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
             command: ApsCommandFrameCommand::UpdateDevice(ApsUpdateDeviceCommandFrame {
                 device_address: child_eui64,
                 device_short_address: child_nwk,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                status,
             }),
         };
 
         if let Err(err) = self.send_secured_aps_payload(Nwk(0x0000), update.to_bytes()) {
-            tracing::warn!(
-                "Failed to report join of {child_eui64:?} to the Trust Center: {err}"
-            );
+            tracing::warn!("Failed to report join of {child_eui64:?} to the Trust Center: {err}");
         }
     }
 
@@ -1310,6 +1315,13 @@ impl<P: RadioPhy, R: Runtime> ZigbeeStack<P, R> {
                     .await;
             });
         } else {
+            if self.state.role == NwkDeviceType::Router {
+                self.report_join_to_trust_center(
+                    assigned_nwk,
+                    source_ieee,
+                    ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                );
+            }
             self.announce_join(assigned_nwk, source_ieee);
         }
     }

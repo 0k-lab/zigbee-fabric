@@ -37,7 +37,6 @@ use ziggurat_zigbee::aps::frame::{
 };
 use ziggurat_zigbee::crypto::key_transport_key;
 use ziggurat_zigbee::nwk::frame::EncryptedNwkFrame;
-use ziggurat_zigbee::nwk::neighbors::{ChildDescriptor, Relationship};
 use ziggurat_zigbee::zcl::application::Application;
 
 const CHANNEL: u8 = 15;
@@ -263,7 +262,12 @@ async fn wait_for_join(stack: &Stack, expected_parent: Nwk, child_eui: Eui64) {
         }
     })
     .await
-    .expect("Trust Center did not observe satellite join");
+    .unwrap_or_else(|_| {
+        panic!(
+            "node {:?} did not see {child_eui:?} via {expected_parent:?}",
+            stack.state.network_address
+        )
+    });
 }
 
 async fn wait_for_payload<P: RadioPhy>(
@@ -495,13 +499,22 @@ async fn join_child(
             child_eui,
         ),
         Application::default(),
-        Tunables::default(),
+        // A router child must advertise at the cadence the AP uses for
+        // aging. The default 15 s interval outlives the accelerated link.
+        fast_tunables(),
         TokioSpawner::default(),
     );
     child.start_network().await.unwrap();
     child.spawn_tracked(|stack| async move { stack.run().await });
     sleep(Duration::from_millis(500)).await;
 
+    if !router {
+        assert!(
+            protocol::child_entries(satellite_a)
+                .iter()
+                .any(|e| e.ieee == child_eui && e.nwk == child_nwk && !e.flags.rx_on_when_idle)
+        );
+    }
     child
 }
 
@@ -558,22 +571,6 @@ async fn exchange(coordinator: &Stack, satellite_a: &Stack, child: &Child, seque
         wait_for_payload(child, Nwk(0x0000), &downlink).await;
         return;
     }
-
-    // The production stack does not yet originate a sleepy end-device role, so its
-    // startup Device_annce advertises rx-on. Restore the capability established by
-    // the real association request before exercising the parent's indirect path.
-    satellite_a.state.core.lock().nib.neighbors.upsert_child(
-        ChildDescriptor {
-            eui64: child.state.ieee_address,
-            network_address: child_nwk,
-            device_type: NwkDeviceType::EndDevice,
-            rx_on_when_idle: false,
-            device_timeout: Some(Duration::from_secs(60)),
-            relationship: Relationship::Child,
-        },
-        satellite_a.core_now(),
-        satellite_a.activity_params(),
-    );
 
     let downlink = format!("sleepy-downlink-{sequence}").into_bytes();
     let sent = send_downlink(coordinator, child, &downlink);
@@ -1262,10 +1259,107 @@ async fn ethernet_partition_falls_back_to_rf_and_recovers() {
     proxy_task.abort();
 }
 
+// A sleepy device that has retained its network key initiates a secure
+// rejoin. Only the RF graph changes. Neither parent table is edited here.
+async fn move_child(
+    medium: &SimMedium,
+    coordinator: &Stack,
+    old: &Stack,
+    new: &Stack,
+    child: &Child,
+) {
+    use ziggurat_zigbee::nwk::commands::NwkCommand;
+    use ziggurat_zigbee::nwk::frame::{
+        NwkAuxHeader, NwkFrame, NwkFrameControl, NwkFrameType, NwkHeader, NwkPayload,
+        NwkRouteDiscovery, NwkSecurityHeaderControlField, NwkSecurityHeaderKeyId, NwkSecurityLevel,
+    };
+    medium.disconnect(old.radio.inner(), &child.radio);
+    medium.connect(new.radio.inner(), &child.radio);
+    assert!(!coordinator.trust_center_permitting_joins());
+    let source = child.state.network_address;
+    let ieee = child.state.ieee_address;
+    let destination = new.state.network_address;
+    let seq = child.state.core.lock().nib.next_sequence_number();
+    let request = NwkFrame {
+        nwk_header: NwkHeader {
+            frame_control: NwkFrameControl {
+                frame_type: NwkFrameType::Command,
+                protocol_version: 2,
+                discover_route: NwkRouteDiscovery::Suppress,
+                multicast: false,
+                security: true,
+                source_route: false,
+                destination: false,
+                extended_source: true,
+                end_device_initiator: false,
+                reserved1: 0,
+            },
+            destination,
+            source,
+            radius: 1,
+            sequence_number: seq,
+            destination_ieee: None,
+            source_ieee: Some(ieee),
+            multicast_control: None,
+            source_route: None,
+        },
+        aux_header: Some(NwkAuxHeader {
+            security_control: NwkSecurityHeaderControlField {
+                security_level: NwkSecurityLevel::NoSecurity,
+                key_id: NwkSecurityHeaderKeyId::NetworkKey,
+                extended_nonce: true,
+                require_verified_frame_counter: false,
+            },
+            frame_counter: child.next_nwk_frame_counter(),
+            extended_source: Some(ieee),
+            key_sequence_number: 0,
+        }),
+        // Rejoin Request with allocate-address set and receiver-off-when-idle.
+        payload: NwkPayload::Command(NwkCommand::from_bytes(&[0x06, 0x80])),
+    };
+    let tx = data_tx(destination, source, &request.encrypt(&NETWORK_KEY));
+    assert_eq!(
+        child.radio.transmit(tx).await.unwrap(),
+        ziggurat_phy::TxResult::Acked
+    );
+    wait_for_join(new, destination, ieee).await;
+    assert!(
+        protocol::child_entries(new)
+            .iter()
+            .any(|e| e.ieee == ieee && e.nwk == source && !e.flags.rx_on_when_idle)
+    );
+    wait_for_join(coordinator, destination, ieee).await;
+}
+
+async fn concurrent_downlinks(
+    coordinator: &Stack,
+    parent: &Stack,
+    sleepy: &Child,
+    awake: &Child,
+    sequence: u8,
+) {
+    // Queue both ZCL commands before waiting for either completion. Check
+    // application delivery on each child, including the indirect poll path.
+    let on = [0x11, sequence, 0x01];
+    let off = [0x11, sequence + 1, 0x00];
+    let first = send_downlink(coordinator, sleepy, &on);
+    let second = send_downlink(coordinator, awake, &off);
+    tokio::try_join!(first.delivered(), second.delivered()).unwrap();
+    tokio::join!(
+        wait_for_sleepy_payload(parent, sleepy, sequence, &on),
+        wait_for_payload(awake, Nwk(0), &off)
+    );
+}
+
 // Each AP can only reach the coordinator over real ZLS2 UDP. Its local
 // simulated radio hears just its own child. No pairwise AP provisioning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn managed_two_zones_join_and_exchange() {
+    let cycles = if std::env::var_os("ZIGGURAT_STRESS_MOVEMENT").is_some() {
+        32
+    } else {
+        1
+    };
     let _bench = DURABLE_PAN.lock().await;
     use ziggurat_phy_zloe::Zls2Peer;
     let dir = std::env::temp_dir().join(format!("zloe-zones-{}", std::process::id()));
@@ -1333,36 +1427,38 @@ async fn managed_two_zones_join_and_exchange() {
     for (ap, child) in &zones {
         exchange(&coordinator, ap, child, 6).await;
     }
-    // Queue both ZCL commands before waiting for either completion. Check
-    // application delivery on each child, including the indirect poll path.
-    let (parent, sleepy) = &zones[0];
-    let (_, awake) = &zones[1];
-    let on = [0x11, 0x41, 0x01];
-    let off = [0x11, 0x42, 0x00];
-    let first = send_downlink(&coordinator, sleepy, &on);
-    let second = send_downlink(&coordinator, awake, &off);
-    tokio::try_join!(first.delivered(), second.delivered()).unwrap();
-    tokio::join!(
-        wait_for_sleepy_payload(parent, sleepy, 40, &on),
-        wait_for_payload(&**awake, Nwk(0), &off)
-    );
-
     // Zone B is unreachable from zone A except via the coordinator.
-    let (origin, _) = &zones[0];
-    let (_, target) = &zones[1];
-    send_downlink(origin, target, b"cross-zone")
+    let (a, sleepy) = &zones[0];
+    let (b, awake) = &zones[1];
+    send_downlink(a, awake, b"cross-zone")
         .delivered()
         .await
         .unwrap();
-    wait_for_payload(&**target, origin.state.network_address, b"cross-zone").await;
-
-    coordinator
-        .radio
-        .replace_peers(registry[1..].to_vec())
-        .unwrap();
-    exchange(&coordinator, &zones[1].0, &zones[1].1, 7).await;
-    coordinator.radio.replace_peers(registry).unwrap();
-    exchange(&coordinator, &zones[0].0, &zones[0].1, 8).await;
+    wait_for_payload(&**awake, a.state.network_address, b"cross-zone").await;
+    concurrent_downlinks(&coordinator, a, sleepy, awake, 1).await;
+    for cycle in 0..cycles {
+        let seq = 10 + cycle * 4;
+        coordinator
+            .radio
+            .replace_peers(registry[1..].to_vec())
+            .unwrap();
+        exchange(&coordinator, b, awake, seq).await;
+        for (offset, old, new) in [(0, a, b), (2, b, a)] {
+            if offset == 2 {
+                coordinator.radio.replace_peers(registry.clone()).unwrap();
+            }
+            let started = std::time::Instant::now();
+            move_child(&medium, &coordinator, old, new, sleepy).await;
+            exchange(&coordinator, new, sleepy, seq + offset).await;
+            let recovery = started.elapsed();
+            concurrent_downlinks(&coordinator, new, sleepy, awake, seq + offset).await;
+            eprintln!(
+                "cycle={cycle} destination={:?} recovery_ms={}",
+                new.state.network_address,
+                recovery.as_millis()
+            );
+        }
+    }
     for (ap, child) in zones {
         child.shutdown().await;
         ap.shutdown().await;
