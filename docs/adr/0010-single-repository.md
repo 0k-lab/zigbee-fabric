@@ -5,6 +5,12 @@ adapter and shared tests together. A single revision captures compatible
 versions and their [verification records](../evidence/monorepo.md).
 Track [upstream changes and licenses](../licenses.md) explicitly.
 
+**Proposed dependency boundary.** Pin the public Zigbee stack by commit.
+Fabric owns Ethernet transport, peer enrollment, host storage, hardware
+adapters and client integration. Test upgrades in the [isolated trial](../evidence/upstream.md)
+before changing the shipped stack. Retain the current implementation until
+recovery, security, firmware and client tests pass on the candidate.
+
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store
 sensitive records and retired prototypes privately. Record the next step

@@ -9,8 +9,9 @@ production service or real Zigbee endpoint participated.
 
 ## Source and implementation
 
-Base [Ziggurat c1cb525](https://github.com/t3hk0d3/ziggurat/tree/c1cb5255f66cc78a7696fbf418152bfaa251fe4a)
-with the [local modifications](../licenses.md) reviewed 2026-12-14.
+Base `c1cb525` was a local checkpoint ten commits after the
+[public ZLOE branch](upstream.md#source-history). The [local modifications](../licenses.md)
+were reviewed 2026-12-14.
 The historical Path 1 patch
 has SHA-256 `1910d929d5b2f3ff4f4069bf05ee191ab2ae2b739a049e380ae530f1ed7d6393`.
 A temporary Git index replay gave tree `1109a7b361711a01672469d4e9447840a3527170`

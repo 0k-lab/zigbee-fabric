@@ -67,7 +67,7 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| Upstream compatibility | [Offline rotation ran as a separate crate](evidence/monorepo.md#external-rotation-experiment). Check which changes to radio-free startup, counter enforcement and joining require upstream support before separating the rest. |
+| Upstream compatibility | [Two zones ran on public Ziggurat](evidence/upstream.md). Resolve APS bounds, replay recovery, fast restarts and admission policy before switching. Repeat with sleepy children and existing AP firmware. |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
 | Key rotation | [Two simulated APs](evidence/rotation.md#cold-rotation) switched from sequence 255 to 0 offline. Live distribution, proof of durable acceptance, independent rollback protection and standard device recovery remain open. |

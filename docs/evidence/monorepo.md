@@ -110,24 +110,25 @@ are `build/public-quick.log` and `build/public-quick-repeat.log`.
 
 2026-12-14, Darwin 27.2 arm64, Rust 1.100.1. Comparing `git ls-tree -r`
 paths and blob IDs under `crates/` at Fabric `f9ef9b4` and
-[Ziggurat c1cb525](https://github.com/t3hk0d3/ziggurat/tree/c1cb5255f66cc78a7696fbf418152bfaa251fe4a)
+the local Phase 2 checkpoint `c1cb525`
 gave 71 identical, 32 modified, 18 new and zero removed Rust files.
 Counts include tests and exclude manifests, glue and board firmware.
-Upstream already includes ZLOE and satellite routers. The radio-free host,
+The [public base](upstream.md#source-history) already includes ZLOE and satellite routers. The radio-free host,
 counter bounds and join handling touch the PHY, driver and security code.
 
-An isolated Cargo project used six upstream crates. All 129 exported
-files matched the upstream archive after the build. Directly re-exporting
+An isolated Cargo project used six crates from that local checkpoint,
+which already contained Fabric snapshot support. All 129 exported files
+matched the local archive after the build. Directly re-exporting
 the protocol failed on the coordinator reservation constant, snapshot
 validation and APS sequence. A local wrapper extended the v1 codec with
 the v2 sequence byte and supplied the constant and validation. The
 [rotation module](../../crates/ziggurat-protocol/src/rotation.rs) and
 [two-peer fixture](../../crates/ziggurat-server/src/rotation_test.rs)
 ran unchanged. Both runs and a clean replay passed. This checks offline key transitions
-only. The upstream transmit allocators, network startup, radios and
+only. The transmit allocators, network startup, radios and
 Ethernet were outside the test.
 
-Replay from the repository root with the cached upstream checkout, host
+Replay from the repository root with the private Phase 2 checkout, host
 dependencies and local `build/overlay-fixture.tar.gz` (manifest, lock and
 wrapper, SHA-256 `39b2dc27fd989ef12602b8d6a7fc77ca3b9f16aae5976e59d8820a0bb6987044`).
 Logs are `build/overlay-check.LJK1bP/{baseline,test,repeat}.log`.

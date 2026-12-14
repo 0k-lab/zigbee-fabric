@@ -10,7 +10,8 @@ section 4. A copy of NOTICE in the distribution is one way to do this.
 
 | Component | Origin and terms |
 | --- | --- |
-| Rust stack, ESP32 host and OpenThread glue | [Ziggurat contributors, revision c1cb525](https://github.com/t3hk0d3/ziggurat/tree/c1cb5255f66cc78a7696fbf418152bfaa251fe4a), [Apache 2.0](../LICENSE) |
+| Imported Rust stack and firmware base | [Ziggurat contributors, revision e961a37](https://github.com/t3hk0d3/ziggurat/tree/e961a37f30ef062154e1f77a2ac66375c1542887), [local adaptations](evidence/upstream.md#source-history), [Apache 2.0](../LICENSE) |
+| Research fixture | [Ziggurat simulator, revision 86662bd](https://github.com/zigpy/ziggurat/tree/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-sim), [Apache 2.0](../LICENSE) |
 | [radium 0.7.0](../third_party/radium-0.7.0/) | [MIT](../third_party/radium-0.7.0/LICENSE.txt). This copy disables unsupported 64-bit atomics on Xtensa. |
 | [zigbee-herdsman 11.2.0](https://www.npmjs.com/package/zigbee-herdsman/v/11.2.0) | [MIT](../third_party/licenses/zigbee-herdsman.txt) |
 | [Zigbee2MQTT 2.14.3](https://www.npmjs.com/package/zigbee2mqtt/v/2.14.3) | [GPL 3.0](../third_party/licenses/zigbee2mqtt.txt) |
