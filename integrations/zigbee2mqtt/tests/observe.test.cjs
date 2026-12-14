@@ -91,6 +91,21 @@ test("reject inconsistent pages and stop attribution after address reuse",async(
     assert.throws(()=>create([...targets,{...targets[0],ieee:"0x0000000000000011"}]));
 });
 
+test("router changes require adjacent complete surveys and known active hops",async()=>{
+    const {observer,events}=create([{...targets[0],id:"plug",router:true}]);
+    const inventory=new Map([[101,"0x0101010101010101"],[102,"0x0202020202020202"]]);
+    let hop;
+    const a={ready:true,async refreshAccessPoints(){return inventory;},async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:1,
+            entryList:[{destinationAddress:addr,nextHopAddress:hop,status:"ACTIVE"}]}];
+        if (hop===null && nwk===101) throw Error("timeout");
+        return [0,{startIndex:0,neighborTableEntries:0,entryList:[]}];
+    }};
+    for (hop of [101,101,102,999,101,null,102,102]) await observer.sample(a);
+    assert.deepEqual(events.filter(e=>e.event.endsWith("_change")),
+        [{event:"route_change",id:"plug",from:observer.point(101),to:observer.point(102)}]);
+});
+
 test("two complete misses count one absence, observer failure interrupts a streak",async()=>{
     const {observer,events}=create();
     let present=true;

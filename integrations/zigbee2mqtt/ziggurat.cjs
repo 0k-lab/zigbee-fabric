@@ -18,6 +18,19 @@ const PILOT_REVISION = "ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00
 // Boolean OnOff (0..65000 s) and uint8 CurrentLevel (5..65000 s, delta 1).
 const onOffReporting = Buffer.from([0,0,0,16,0,0,232,253]);
 const levelReporting = Buffer.from([0,0,0,32,5,0,232,253,1]);
+// Pinned Tuya TS011F_plug_1_1 configuration. Zbeacon omits activePower.
+const meterReports = new Map([
+    [0x702, ["000000250500100e010100000000"]],
+    [0xb04, ["000505210500100e0500","000805210500100e3200"]]
+]);
+function zbeaconMeter(ieeeAddr,nwk,cluster) {
+    if (!meterReports.has(cluster)) return false;
+    const {Device} = require("../controller/model/device");
+    const device = Device.byIeeeAddr(ieeeAddr);
+    return device?.modelID === "TS011F" && device.manufacturerName === "Zbeacon" &&
+        device.networkAddress === nwk && Device.byNetworkAddress(nwk) === device &&
+        device.getEndpoint(1)?.supportsInputCluster(cluster);
+}
 // Pinned modernExtend.light: uint16 ColorTemperature or CurrentX/Y,
 // minimum 10 s, maximum 65000 s, change 1.
 const colorReporting = [
@@ -149,7 +162,7 @@ class Ziggurat extends Adapter {
         clearInterval(this.inventoryTimer);
         const notify = this.ready;
         this.ready = false;
-        this.ws?.terminate();
+        if (this.ws && this.ws.readyState !== WebSocket.CLOSED) this.ws.terminate();
         const error = Error("Ziggurat disconnected");
         for (const job of this.pending.values()) job.finish(error);
         for (const w of this.waiters) w.finish(error);
@@ -161,7 +174,20 @@ class Ziggurat extends Adapter {
             if (this.ready && this.joining) await this.permitJoin(0);
         } finally {
             this.ready = false;
-            this.fail();
+            clearInterval(this.inventoryTimer);
+            const ws = this.ws;
+            if (ws?.readyState === WebSocket.OPEN) {
+                // Let the server process Close before the caller exits.
+                // A silent peer must not hold up a service stop indefinitely.
+                const closed = new Promise(resolve => ws.once("close", resolve));
+                const timer = setTimeout(() => ws.terminate(), 1000);
+                try {
+                    ws.close(1000);
+                    await closed;
+                } finally {
+                    clearTimeout(timer);
+                }
+            } else this.fail();
         }
     }
 
@@ -261,9 +287,14 @@ class Ziggurat extends Adapter {
             else resolve(value);
         };
         const waiter = {match, finish};
-        const timer = setTimeout(() => finish(Error("Ziggurat reply timeout")), timeout);
+        const timer = setTimeout(() => {
+            const r = result.reporting;
+            const detail = r ? ` configReport expected=${r.expected} delivery=${r.delivery} observed=${r.observed}` : "";
+            finish(Error("Ziggurat reply timeout" + detail));
+        }, timeout);
         this.waiters.add(waiter);
-        return {promise, cancel: () => finish(null)};
+        const result = {promise, cancel: () => finish(null)};
+        return result;
     }
 
     dispatch(msg) {
@@ -537,8 +568,14 @@ class Ziggurat extends Adapter {
             const bind = pilotDevice && waiter && src === 0 && dst === 0 &&
                 (cluster === 0x21 || (this.lighting && cluster === 0x22)) &&
                 data.length === 22 && ieee(data.subarray(1,9)) === ieeeAddr && data[9] >= 1 && data[9] <= 240 &&
-                (this.lighting ? [6,8,0x300] : [6,8]).includes(data.readUInt16LE(10)) && data[12] === 3 &&
-                ieee(data.subarray(13,21)) === this.identity && data[21] === 1;
+                data[12] === 3 && ieee(data.subarray(13,21)) === this.identity && data[21] === 1 &&
+                ((this.lighting ? [6,8,0x300] : [6,8]).includes(data.readUInt16LE(10)) ||
+                    (cluster === 0x21 && data[9] === 1 && zbeaconMeter(ieeeAddr,nwk,data.readUInt16LE(10))));
+            const meter = pilotEndpoint && waiter && dst === 1 && data[0] === 16 &&
+                ((data[2] === 6 && meterReports.get(cluster)?.includes(data.subarray(3).toString("hex"))) ||
+                    (cluster === 0xb04 && data.length === 5 && data[2] === 0 &&
+                        [0x600,0x601,0x604,0x605].includes(data.readUInt16LE(3)))) &&
+                zbeaconMeter(ieeeAddr,nwk,cluster);
             const reporting = pilotEndpoint && waiter && [0,16].includes(data[0]) && data[2] === 6 &&
                 ((cluster === 6 && data.subarray(3).equals(onOffReporting)) ||
                  (cluster === 8 && data.subarray(3).equals(levelReporting)));
@@ -546,7 +583,7 @@ class Ziggurat extends Adapter {
                 data.length === 5 && data[2] === 0 && data.readUInt16LE(3) === 0;
             const timeReply = this.pilot && cluster === 10 && src === 1 && this.consumeTimeReply(nwk,dst,data);
             const light = this.lighting && pilotEndpoint && lightingRequest(cluster,data,waiter);
-            if (this.readOnly && !action && !relay && !timeReply && !bind && !reporting && !readLevel && !light) {
+            if (this.readOnly && !action && !relay && !timeReply && !bind && !meter && !reporting && !readLevel && !light) {
                 if (src === 0) {
                     check([2,4,5,0x31].includes(cluster) || (cluster===0x32 && data.length===2), "Read-only session");
                 } else {
@@ -580,9 +617,14 @@ class Ziggurat extends Adapter {
                     control.firstReadSeq = data[1];
                 }
             }
-            const [, reply] = await Promise.all([this.request(0x30, body, timeout), waiter?.promise]);
+            const delivery = this.request(0x30, body, timeout);
+            const [, reply] = await Promise.all([delivery.then(() => {
+                if (waiter?.reporting) waiter.reporting.delivery = "confirmed";
+            }), waiter?.promise]);
             if (reply?.header?.isGlobal && reply.header.commandIdentifier === 11 && reply.data.at(-1)) {
-                throw Error("ZCL Default Response status " + reply.data.at(-1));
+                throw Object.assign(Error("ZCL Default Response status " + reply.data.at(-1)), {
+                    defaultResponseStatus:reply.data.at(-1),
+                });
             }
             if (action) process.send?.({kind:"confirmed",action,response:reply?.header.commandIdentifier});
             if (this.targets && src && cluster === 6 && data[2] === 0 && reply?.header.isGlobal &&
@@ -634,16 +676,29 @@ class Ziggurat extends Adapter {
 
     waitFor(address, endpoint, frameType, direction, tsn, clusterId, commandId, defaultRspCommandId, timeout, localEp) {
         const matcher = {address, endpoint, clusterId, commandId, defaultRspCommandId, transactionSequenceNumber: tsn};
-        return this.watch(m => {
-            if (!m.header || (localEp !== undefined && localEp !== m.destinationEndpoint)) return false;
+        const waiter = this.watch(m => {
+            if (!m.header) return false;
             const fc = m.header.frameControl;
             const isDefault = fc.frameType === 0 && m.header.commandIdentifier === 11;
+            if (waiter.reporting && m.address === address && m.clusterID === clusterId) {
+                // Keep headers only. A successful Default Response cannot
+                // establish that the requested reporting record was installed.
+                const observed = `cmd=${m.header.commandIdentifier},dir=${fc.direction},tsn=${m.header.transactionSequenceNumber},ep=${m.endpoint}->${m.destinationEndpoint}`;
+                const status = isDefault && m.data.length === m.header.length + 2
+                    ? `,for=${m.data.at(-2)},status=${m.data.at(-1)}` : "";
+                waiter.reporting.observed = observed + status;
+            }
+            if (localEp !== undefined && localEp !== m.destinationEndpoint) return false;
             if (isDefault && (m.data.length !== m.header.length + 2 ||
                 (defaultRspCommandId !== undefined && m.data.at(-2) !== defaultRspCommandId))) return false;
             if (isDefault && commandId !== 11 && m.data.at(-1) === 0) return false;
             return fc.direction === direction && (isDefault || fc.frameType === frameType) &&
                 Adapter.zclWaitressValidator(m, matcher);
         }, timeout);
+        if (frameType === 0 && commandId === 7 && defaultRspCommandId === 6)
+            waiter.reporting = {expected:`cmd=7,dir=${direction},tsn=${tsn},ep=${endpoint}->${localEp}`,
+                delivery:"pending", observed:"none"};
+        return waiter;
     }
 
     sendZclFrameToEndpoint(ieeeAddr, nwk, endpoint, frame, timeout, disableResponse, _recovery, src = 1, profile = 0x104) {

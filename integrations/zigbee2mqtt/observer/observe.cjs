@@ -41,6 +41,7 @@ class Observer {
         this.aliases=aliases;
         this.infrastructure=new Set(infrastructure);
         this.points=new Map([[0,"coordinator"]]);
+        this.routes=new Map();
         this.version=0;
         this.unknownFrames=0;
     }
@@ -122,6 +123,7 @@ class Observer {
             const d=this.identify(ieeeAddr,networkAddress,router,"join");
             if (!d) return;
             d.joins++;
+            this.version++;
             d.parent=null;
             this.write("join_or_rejoin",{id:d.id,via:this.point(parent)});
         });
@@ -158,6 +160,8 @@ class Observer {
         });
     }
     async sample(adapter,expired=()=>false) {
+        const previous=this.routes;
+        this.routes=new Map();
         await this.refreshPoints(adapter);
         const points=this.points;
         const sources=[...points,...this.devices
@@ -203,6 +207,8 @@ class Observer {
             return;
         }
         const complete=stable && tables.length===sources.length && this.version===version;
+        const comparable=this.routeVersion===this.version;
+        this.routeVersion=this.version;
         for (const d of this.devices) {
             const children=[];
             for (const {point,rows} of tables) {
@@ -215,6 +221,14 @@ class Observer {
             }
             const route=routes.find(r=>r.destinationAddress===d.nwk && r.status==="ACTIVE");
             const hop=route ? this.point(route.nextHopAddress) : "unknown";
+            // Compare adjacent complete surveys only. A router has no sleepy
+            // parent and a change of next hop cannot establish a rejoin.
+            if (complete && d.router && hop!=="unknown" && hop!=="coordinator") {
+                const from=previous.get(d.id);
+                if (comparable && from && from!==hop)
+                    this.write("route_change",{id:d.id,from,to:hop});
+                this.routes.set(d.id,hop);
+            }
             const parent=!d.router && children.length===1 && complete ? children[0] : null;
             // Only two consecutive complete negative observations open an absence.
             // A table absence alone says nothing about exact radio downtime.
@@ -268,7 +282,10 @@ async function observe({network,coordinator,slzb,seconds},write,aliases,local=fa
         let last=Date.now();
         while (!controller.signal.aborted && Date.now()<stop) {
             const now=Date.now();
-            if (now-last>330000 || now<last) write("gap",{ms:now-last});
+            if (now-last>330000 || now<last) {
+                monitor.routes.clear();
+                write("gap",{ms:now-last});
+            }
             last=now;
             write("heartbeat",{});
             await monitor.sample(adapter,()=>controller.signal.aborted || Date.now()>=stop);

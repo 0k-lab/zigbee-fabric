@@ -228,6 +228,19 @@ test("silent sender times out, request IDs wrap without reusing timed out IDs",a
     assert.equal(a.nextId,2);
 });
 
+test("normal stop closes admission then completes a WebSocket close handshake", async t=>{
+    const {adapter:a,lab} = await setup(t);
+    let lost = false;
+    a.on("disconnected",()=>{ lost=true; });
+    await a.permitJoin(10);
+    const closed = once(lab.ws,"close");
+    await a.stop();
+    assert.equal((await closed)[0],1000);
+    assert.equal(lab.permit,0);
+    assert.equal(lost,false);
+    assert.equal(a.ws.readyState,a.ws.CLOSED);
+});
+
 test("disconnect fails outstanding commands without replay",async t=>{
     const {adapter:a,lab,send} = await setup(t);
     const event = once(a,"disconnected");
@@ -361,6 +374,69 @@ test("pilot only allows unicast OnOff and Level binds to coordinator EP1 and pin
     assert.equal((await a.sendZdo(plug,addr,0x21,bind,false))[0],0);
 });
 
+test("OnOff reporting distinguishes delivery from ZCL confirmation without assuming success",async t=>{
+    const {adapter:a,lab}=await lighting(t);
+    const frame=Zcl.Frame.create(0,0,true,undefined,42,"configReport",6,
+        [{direction:0,attrId:0,dataType:16,minRepIntval:0,maxRepIntval:65000}],{});
+    const send=()=>a.sendZclFrameToEndpoint(plug,addr,1,frame,100,false,false);
+    lab.override=()=>{};
+    await assert.rejects(send(),/configReport expected=cmd=7,dir=1,tsn=42,ep=1->1 delivery=pending observed=none/);
+    for (const [reply,pattern] of [
+        [undefined,/delivery=confirmed observed=none/],
+        [[24,41,7,0],/delivery=confirmed observed=cmd=7,dir=1,tsn=41/],
+        [[16,42,7,0],/observed=cmd=7,dir=0,tsn=42/],
+        [[24,42,11,6,0],/observed=cmd=11,dir=1,tsn=42,ep=1->1,for=6,status=0/],
+        [[24,42,11,6,129],/Default Response status 129/]
+    ]) {
+        lab.override=({ws,reply:accept,confirm})=>{
+            accept(1);confirm(17);confirm(18);
+            if (reply) ws.send(aps(addr,6,1,1,reply));
+        };
+        await assert.rejects(send(),pattern);
+    }
+    lab.override=null;
+    assert.deepEqual([...(await send()).data],[24,42,7,0]);
+    assert.equal(lab.history.filter(cmd=>cmd===48).length,7);
+});
+
+test("metering is restricted to the pinned Zbeacon TS011F endpoint and converter records",async t=>{
+    const {adapter:a,lab}=await lighting(t);
+    const {Device}=require("./node_modules/zigbee-herdsman/dist/controller/model/device.js");
+    const device={modelID:"TS011F",manufacturerName:"Zbeacon",networkAddress:addr,
+        getEndpoint:id=>id===1?{supportsInputCluster:c=>[0x702,0xb04].includes(c)}:undefined};
+    t.mock.method(Device,"byIeeeAddr",id=>id===plug?device:undefined);
+    t.mock.method(Device,"byNetworkAddress",nwk=>nwk===addr?device:undefined);
+    const {Zdo}=require("zigbee-herdsman");
+    const bind=(cluster,ep=1,dest=expected,cmd=0x21)=>{
+        const payload=Zdo.Buffalo.buildRequest(true,cmd,plug,ep,cluster,Zdo.UNICAST_BINDING,dest,0,1);
+        return a.sendZdo(plug,addr,cmd,payload,false);
+    };
+    const send=(cluster,hex)=>a.unicast(addr,cluster,1,1,Buffer.from(hex,"hex"),500,
+        a.watch(m=>m.clusterID===cluster,500),plug);
+    const records=[[0x702,"102a06000000250500100e010100000000"],
+        [0xb04,"102a06000505210500100e0500"],[0xb04,"102a06000805210500100e3200"]];
+    for (const c of [0x702,0xb04]) {
+        assert.equal((await bind(c))[0],0);
+        await assert.rejects(bind(c,2),/Read-only/);
+        await assert.rejects(bind(c,1,plug),/Read-only/);
+        await assert.rejects(bind(c,1,expected,0x22),/Read-only/);
+    }
+    for (const [c,hex] of records) {
+        assert.equal((await send(c,hex)).header.commandIdentifier,7);
+        await assert.rejects(send(c,hex.slice(0,-2)+"ff"),/Read-only/);
+    }
+    for (const attr of ["0006","0106","0406","0506"]) await send(0xb04,"102a00"+attr);
+    await assert.rejects(send(0xb04,"102a000206"),/Read-only/);
+    await assert.rejects(send(0xb04,"102a06000b05290500100e0a00"),/Read-only/);
+    device.networkAddress++;
+    await assert.rejects(bind(0xb04),/Read-only/);
+    device.networkAddress=addr;
+    device.manufacturerName="_TZ3000_okaz9tjs";
+    await assert.rejects(bind(0xb04),/Read-only/);
+    await assert.rejects(send(...records[0]),/Read-only/);
+    assert.equal(lab.history.filter(cmd=>cmd===48).length,9);
+});
+
 test("pilot LQI follows a unique parent, expires and excludes foreign, partial and virtual rows",async t=>{
     process.env.ZIGGURAT_PILOT="1";
     t.after(()=>delete process.env.ZIGGURAT_PILOT);
@@ -462,4 +538,36 @@ test("managed inventory rejects malformed or conflicting records atomically and 
         lab.inventory.writeUInt16LE(i+1,3+i*10);
     }
     assert.equal((await a.refreshAccessPoints()).size,513);
+});
+
+test("ZB-DL01 only falls back after a matching unsupported command and a valid direct read",async t=>{
+    const {adapter:a,lab}=await lighting(t);
+    const {setupAttributes}=require("./node_modules/zigbee-herdsman-converters/dist/lib/modernExtend.js");
+    process.env.ZIGGURAT_LIGHTING="1";
+    t.after(()=>delete process.env.ZIGGURAT_LIGHTING);
+    let status=130,reads=0,value=0;
+    const ep={ID:1,getInputClusters:()=>[{name:"genOnOff"},{name:"genLevelCtrl"}],
+        bind:async()=>{},read:async(c,[key])=>{reads++;return {[key]:value};},
+        async configureReporting(c,[entry],options){
+            const level=c==="genLevelCtrl";
+            const frame=Zcl.Frame.create(0,0,options?.disableDefaultResponse??true,undefined,42,"configReport",level?8:6,
+                [{direction:0,attrId:0,dataType:level?32:16,minRepIntval:entry.minimumReportInterval,
+                    maxRepIntval:entry.maximumReportInterval,repChange:entry.reportableChange}],{});
+            return a.sendZclFrameToEndpoint(plug,addr,1,frame,120,false,false);
+        }};
+    const device={ieeeAddr:plug,modelID:"ZB-DL01",manufacturerName:"YSRSAI",endpoints:[ep]};
+    lab.override=({ws,reply,confirm,cluster,data})=>{
+        assert.equal(data[0],device.manufacturerName==="YSRSAI"?0:16);
+        reply(1);confirm(17);confirm(18);
+        if(status!==null)ws.send(aps(addr,cluster,1,1,[24,42,11,6,status]));
+    };
+    const configure=(level=false)=>setupAttributes(device,{},level?"genLevelCtrl":"genOnOff",
+        [{attribute:level?"currentLevel":"onOff",min:level?5:0,max:65000,change:1}]);
+    await configure();value=254;await configure(true);assert.equal(reads,2);
+    value=255;await assert.rejects(configure(true),/status 130/);
+    status=129;await assert.rejects(configure(),/status 129/);
+    status=null;await assert.rejects(configure(),/timeout/);
+    device.manufacturerName="Other";status=130;
+    await assert.rejects(configure(),/status 130/);
+    assert.equal(reads,3);
 });

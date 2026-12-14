@@ -28,6 +28,9 @@ reporting AP separately and discards a sweep if membership changes
 between its two checks. Changes within a polling interval can escape
 detection. A registered AP is not evidence of RF connectivity. The map
 shows a router's LQI only when one AP reports it unambiguously.
+The observer logs router `route_change` events for distinct known next
+hops in consecutive complete samples with stable membership. These
+events are independent of child `parent_change` events.
 
 ## Access and state
 
@@ -55,7 +58,9 @@ trusted local clients. The mixed pilot retains its existing policy.
   saturation and color temperature. Toggle is individual only.
 - Add or remove one group membership at a time. Bind and unbind OnOff,
   Level and Color to coordinator endpoint 1. Reporting is limited to the
-  pinned converter settings for OnOff, Level, color temperature and XY.
+  pinned converter settings for OnOff, Level, color temperature and XY,
+  plus [Zbeacon measurements](../../docs/evidence/dimmer.md#metering-and-shutdown).
+  The YSRSAI ZB-DL01 can reject reporting and still pass a verified read.
 - A group send waits for the coordinator's broadcast verdict. It cannot
   confirm individual delivery. Optimistic state updates are off. Check
   reports or read the device with `/get` before retrying.

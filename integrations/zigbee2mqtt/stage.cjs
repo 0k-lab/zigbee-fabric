@@ -38,6 +38,37 @@ edit("zigbee-herdsman/dist/controller/controller.js", "d6905398ec5d67c444a806726
     }));
 // Apply the limit before Herdsman starts its countdown and the bridge replies.
 const restricted = '(process.env.ZIGGURAT_PILOT === "1" || process.env.ZIGGURAT_LIGHTING === "1")';
+// A ZB-DL01 returns UNSUP_GENERAL_COMMAND only with default responses enabled.
+// Keep the fallback outside Endpoint.configureReporting so Herdsman never
+// records a reporting entry that the device explicitly rejected.
+const configure = `                await endpoint.configureReporting(cluster, chunk.map((a) => ({
+                    minimumReportInterval: convertReportingConfigTime(a.min),
+                    maximumReportInterval: convertReportingConfigTime(a.max),
+                    reportableChange: a.change,
+                    attribute: a.attribute,
+                })));`;
+edit("zigbee-herdsman-converters/dist/lib/modernExtend.js", "72b2010acb27fe3d47a1f2100de0a026dcb124be95b1b9bbae5d2faf30648a33", [
+    [configure, `                const attribute = cluster === "genOnOff" ? "onOff" : cluster === "genLevelCtrl" ? "currentLevel" : null;
+                const dimmer = ${restricted} && read && attribute && config.length === 1 && chunk[0].attribute === attribute &&
+                    entity.modelID === "ZB-DL01" && entity.manufacturerName === "YSRSAI" && endpoint.ID === 1;
+                try {
+                    await endpoint.configureReporting(cluster, chunk.map((a) => ({
+                        minimumReportInterval: convertReportingConfigTime(a.min),
+                        maximumReportInterval: convertReportingConfigTime(a.max),
+                        reportableChange: a.change,
+                        attribute: a.attribute,
+                    })), dimmer ? {disableDefaultResponse:false} : undefined);
+                } catch (error) {
+                    if (!dimmer || error.defaultResponseStatus !== 0x82) throw error;
+                    const result = await endpoint.read(cluster, [attribute]);
+                    if (!Number.isInteger(result?.[attribute]) || result[attribute] < 0 ||
+                        result[attribute] > (attribute === "onOff" ? 1 : 254)) throw error;
+                    logger_1.logger.info("ZB-DL01 " + attribute + " reporting unsupported (0x82), verified by read", "zhc:setupattribute");
+                    continue endpointsLoop;
+                }`],
+    ["    for (const endpoint of endpoints) {\n        logger_1.logger.debug(`Configure reporting:",
+     "    endpointsLoop: for (const endpoint of endpoints) {\n        logger_1.logger.debug(`Configure reporting:"]
+]);
 const permit = "        await this.zigbee.permitJoin(time, device);";
 edit("zigbee2mqtt/dist/extension/bridge.js", "64f25fdb48faa134172f7236963f31925af66ddb743e1156c545ee8d6301f736", [
     [permit, `        if (${restricted}) {
