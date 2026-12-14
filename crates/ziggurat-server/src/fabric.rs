@@ -189,6 +189,42 @@ impl Fabric {
         crate::satellite::replace_snapshot(&path, next.as_bytes())
     }
 
+    // Called once under the coordinator.conf lock after the new snapshot and
+    // floor are durable. Only replace_snapshot's unpublished drafts qualify.
+    // In particular, transport .next files may represent committed state.
+    pub fn discard_drafts(&self) -> io::Result<()> {
+        let owner = fs::metadata(self.dir.join("coordinator.conf"))?.uid();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((pid, stamp)) = name.to_str().and_then(|name| {
+                name.strip_prefix("coordinator.snapshot.tmp.")
+                    .or_else(|| name.strip_prefix("coordinator.floor.tmp."))?
+                    .split_once('.')
+            }) else {
+                continue;
+            };
+            if !pid
+                .parse::<u32>()
+                .is_ok_and(|n| n > 0 && n.to_string() == pid)
+                || !stamp
+                    .parse::<u128>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == stamp)
+            {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if meta.is_file()
+                && meta.uid() == owner
+                && meta.nlink() == 1
+                && meta.mode() & 0o7777 == 0o600
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     fn peers(&self, mut file: &File) -> io::Result<Vec<Zls2Peer>> {
         let bad = || io::Error::other("invalid Fabric AP inventory or issuance record");
         let mut text = String::new();

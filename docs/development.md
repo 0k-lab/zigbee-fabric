@@ -7,8 +7,8 @@ with two Ethernet APs. Keep production and lab identities separate.
 ## Next test
 
 Verify a device using [Slot 2](evidence/hub-ap.md#live-ap) as its only radio path and check the guest after a
-full host restart under separate approval. Repeat the [load test](evidence/load.md) under CPU and
-I/O contention. Record queue depth, disk latency and recovery time.
+full host restart under separate approval. Repeat the [constrained load test](evidence/load.md#guest-resource-limits)
+on native amd64. Separate the simulator's CPU budget from the coordinator's.
 The [delivery tests](evidence/delivery.md) cover cross-zone traffic,
 sleepy polls, Ethernet faults and the v2 coordinator snapshot.
 
@@ -33,8 +33,8 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| Recovery | [Interrupted writes](evidence/recovery.md) are covered in software. Test real power cuts and an independent rollback safeguard. Restoring every file can defeat local checks. |
-| Capacity | Bursts covered 64 simulated APs. Repeated reports covered eight on a Linux volume. Test overload, resource limits and address conflicts. Transport ACKs alone cannot establish application delivery. |
+| Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
+| Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |

@@ -136,8 +136,7 @@ fn stage(args: Args) -> Result<(), Error> {
     let state = &cfg.state;
     let nwk = state.network_key_tx_counter;
     let aps = state.aps_frame_counter;
-    // Must be able to reserve the next pair of satellite::COORDINATOR_LEASE ranges.
-    let lease = 1u32 << 24;
+    let lease = proto::COORDINATOR_COUNTER_RESERVATION;
     if !snapshot.supported()
         || snapshot.aps_seq.is_none()
         || proto::encode_router_snapshot(&snapshot).as_deref() != Some(&raw[..])

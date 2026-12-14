@@ -32,3 +32,61 @@ Tests reconstructed crash boundaries with private synthetic files. Power
 loss on real storage remains unverified. Restoring the entire directory
 can defeat local rollback checks. Preserve the directory intact, including
 pending files, and follow [test PAN operations](../operations.md).
+
+## Bounded coordinator restarts
+
+2026-12-14, base `ceb3342` with these changes, same Darwin host. The
+[server](../../crates/ziggurat-server/src/satellite.rs) now arms both
+[allocator ceilings](hub-counters.md) before network startup. Periodic
+renewals advance them only after the snapshot and managed floor are
+durable. At the limit, allocation fails before encryption. The release
+profile aborts on panic. Retain the current state and diagnose storage
+failures instead of resetting counters.
+
+The [coordinator reservation](../../crates/ziggurat-protocol/src/bridge.rs)
+is 65,536 per 32-bit counter, down from 16,777,216. Starting from zero
+with no traffic these permit 65,535 and 255 full reservations respectively.
+The change preserves previously reserved values. The size of each counter
+on disk remains four bytes in the snapshot. The separate text floor
+contains the latest limits. Neither file stores a row per transmission.
+The 8-bit APS duplicate sequence still has its own 32-value margin.
+
+While holding the owner lock, the managed server discards abandoned
+snapshot and floor drafts only after a successful new checkpoint.
+Tests covered the exact numeric PID and timestamp suffix, a lookalike,
+a symlink and a pending transport file. An interrupted transport commit
+may still require `.next`.
+
+From the root, with the host exports above and [amd64 build tools](guest.md),
+run the following commands.
+
+```sh
+cargo test --locked --offline -p ziggurat-server --bins --test handover -- --include-ignored --test-threads=1
+cargo test --locked --offline -p ziggurat-zigbee --features counter-leases --lib frame_counter_lease
+python3 -B tools/test_ap_registry.py
+sh tools/build-linux.sh --amd64
+sh tools/test-linux.sh --amd64 --pressure 2 64 4 4
+sh integrations/systemd/stage.sh build/guest-recovery
+```
+
+22 server and handover tests, the allocator exhaustion test and three
+registry tests passed. The rebuilt amd64 coordinator SHA-256 was
+`fa755a83dfc749705294584211ac70dc8b99778f4bb80fbedb7ec4d706c21e74`.
+The [two-CPU workload](load.md#guest-resource-limits) delivered 2,032/2,032
+reports, 76 retries, zero exhausted budgets. Per-pass p95 was 22.44–62.41 ms.
+Crash recovery through the final probe took 600 ms, including replay checks.
+
+Run the [isolated package test](install.md) with `build/guest-recovery`
+as the bundle. Payload SHA-256 was
+`bc9a310ac04deccea8c3eaef8e3a82b8742bcef02fbaab75933154a5d8a1eabd`.
+With OpenSSL 3.5.9, the [export](../operations.md#cold-coordinator-backup)
+refused an active coordinator, mismatched floor, pending session and
+existing destination. The test decrypted the final stopped state,
+compared every archived file, rejected a damaged tag, fenced the original
+test tree and started its replacement on loopback. Both counters advanced
+by at least one reservation. No live guest or radio state participated.
+This does not establish freshness of a historical backup.
+
+Logs under `build/` are `recovery-{bounds,alloc,amd64,pressure}.log` and
+`cold-{stage,smoke}.log`. See also [ESP storage](esp-recovery.md) and
+[hub shutdown](hub-restart.md#interrupted-cleanup).

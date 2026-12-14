@@ -34,6 +34,9 @@ const RESTORED_CHILD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Counters skipped after every durable snapshot. Wasting a small range is harmless;
 /// reusing one CCM nonce after a crash is not.
 pub const ROUTER_COUNTER_RESERVATION: u32 = 1024;
+/// Durable host coordinators enforce this limit at both counter allocators.
+/// At 1,000 secured frames/s this leaves over a minute for a one-second sync.
+pub const COORDINATOR_COUNTER_RESERVATION: u32 = 1 << 16;
 pub const ROUTER_SNAPSHOT_VERSION: u8 = 1;
 const COORDINATOR_SNAPSHOT_VERSION: u8 = 2;
 

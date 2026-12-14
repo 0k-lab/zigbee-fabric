@@ -1,5 +1,6 @@
 """Offline amd64 smoke test. Synthetic PAN and loopback only."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from types import SimpleNamespace
@@ -90,6 +92,11 @@ for (let i=0;i<10;i++) write("test",{id,i});
                            .replace("/var/lib/ziggurat", str(pan)).replace("/opt/zigbee-fabric", str(stage)))
     start = command("ziggurat@.service")
     assert start[start.index("--fabric")+1] == str(pan)
+    cert, key, bundle = root / "recipient.pem", root / "secret.pem", root / "backup.cms"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
+                    "-subj", "/CN=synthetic", "-keyout", key, "-out", cert],
+                   check=True, stderr=subprocess.DEVNULL)
+    backup = [*registry[:-1], "backup", "--recipient", cert, "--output", bundle]
     (pan / "aps.txt").write_text("v1\n")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
         notify.bind(str(root / "notify"))
@@ -98,6 +105,8 @@ for (let i=0;i<10;i++) write("test",{id,i});
         with subprocess.Popen(start, cwd=pan, env=env) as server:
             try:
                 assert notify.recv(128) == b"READY=1"
+                refused = subprocess.run(backup, capture_output=True)
+                assert refused.returncode and b"temporarily unavailable" in refused.stderr and not bundle.exists()
                 subprocess.run([*registry, "--client", client], check=True,
                                env=dict(os.environ, PATH=f"{stage}/bin:{os.environ['PATH']}"))
                 try:
@@ -126,3 +135,52 @@ for (let i=0;i<10;i++) write("test",{id,i});
             finally:
                 server.kill()
     print("Packaged fabric coordinator, loopback observer, summaries and bounded journal OK")
+    snapshot = pan / "coordinator.snapshot"
+    floor = pan / "coordinator.floor"
+    latest = floor.read_bytes()
+    assert list(map(int, latest.split()[1:]))[1] == 65536
+    floor.write_text(f"{args.eui} 0 0\n")
+    assert subprocess.run(backup, capture_output=True).returncode and not bundle.exists()
+    floor.write_bytes(latest)
+    pending = pan / args.router_eui / "linux.state.next"
+    pending.write_bytes(b"partial")
+    assert subprocess.run(backup, capture_output=True).returncode and not bundle.exists()
+    pending.unlink()
+    before = durable()
+    digest = subprocess.check_output(backup)
+    assert before == durable() and bundle.stat().st_mode & 0o777 == 0o600
+    assert subprocess.run(backup, capture_output=True).returncode
+    sealed = bundle.read_bytes()
+    assert hashlib.sha256(sealed).hexdigest().encode() in digest
+    decrypt = ["openssl", "cms", "-decrypt", "-binary", "-inform", "DER", "-inkey", key, "-recip", cert]
+    plain = subprocess.check_output(decrypt, input=sealed)
+    with tarfile.open(fileobj=io.BytesIO(plain), mode="r:") as archive:
+        expected = {"coordinator.conf", "coordinator.floor", snapshot.name, "aps.txt",
+                    "issued-" + args.router_eui, args.router_eui + "/linux.state"}
+        assert set(archive.getnames()) == expected
+        recovered = root / "recovered"
+        recovered.mkdir()
+        for name in expected:
+            data = archive.extractfile(name).read()
+            assert data == (pan / name).read_bytes()
+            (recovered / name).parent.mkdir(exist_ok=True)
+            (recovered / name).write_bytes(data)
+    damaged = sealed[:-1] + bytes([sealed[-1] ^ 1])
+    assert subprocess.run(decrypt, input=damaged, capture_output=True).returncode
+    print("Active owner, mismatched floor and overwrite rejected. Encrypted backup and tamper check OK")
+    # Only this synthetic PAN is eligible. Its sole owner is dead, the sealed
+    # bytes equal its final state, and no other copy runs in this namespace.
+    pan.rename(root / "retired")
+    recovered.rename(pan)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+        notify.bind(str(root / "recovery-notify"))
+        notify.settimeout(10)
+        with subprocess.Popen(start, cwd=pan, env=dict(os.environ, NOTIFY_SOCKET=notify.getsockname())) as server:
+            try:
+                assert notify.recv(128) == b"READY=1"
+                old = list(map(int, latest.split()[1:]))
+                new = list(map(int, floor.read_bytes().split()[1:]))
+                assert all(n >= p + 65536 for p, n in zip(old, new, strict=True))
+                print("Isolated recovery from final synthetic archive advanced both counters")
+            finally:
+                server.kill()

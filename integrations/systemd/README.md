@@ -85,6 +85,9 @@ runuser -u ziggurat -- env PATH="$base/bin:/usr/bin:/bin" \
 
 The packaged `bin/latency.py` reads restricted pilot relay logs from
 standard input. The default lighting policy does not emit these timings.
+The same `bin/ap-registry.py` supports an encrypted
+[cold coordinator backup](../../docs/operations.md#cold-coordinator-backup)
+with OpenSSL 3 while the services are stopped.
 
 ## Upgrade
 

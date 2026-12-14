@@ -9,7 +9,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio_tungstenite::tungstenite::Message;
 use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Nwk};
-use ziggurat_protocol::{self as proto};
+use ziggurat_protocol::{self as proto, COORDINATOR_COUNTER_RESERVATION as COORDINATOR_LEASE};
 use ziggurat_zigbee::zcl::application::{Application, Endpoint};
 use ziggurat_zigbee::zcl::clusters::basic::Basic;
 
@@ -209,10 +209,6 @@ async fn restore_router(
     Ok(true)
 }
 
-// A rolling reservation covers more than four hours at 1,000 secured
-// frames/s. Re-evaluate it each second and persist every changed counter.
-const COORDINATOR_LEASE: u32 = 1 << 24;
-
 fn advance_reservation(
     snapshot: &mut proto::RouterSnapshot,
     amount: u32,
@@ -249,6 +245,9 @@ async fn resume(
     write_snapshot(path, &next_reservation)?;
     if let Some(fabric) = &server.fabric {
         fabric.checkpoint(&next_reservation.config.state)?;
+        if let Err(err) = fabric.discard_drafts() {
+            tracing::warn!("Could not remove abandoned checkpoint drafts: {err}");
+        }
     }
 
     server
@@ -259,12 +258,24 @@ async fn resume(
     if !proto::apply_router_snapshot(&*stack, &snapshot) {
         return Err("saved network state failed identity validation".into());
     }
+    // No network startup before both allocators enforce the synced limits.
+    enforce_reservation(&stack, &next_reservation.config.state)?;
     server
         .handle_start_network()
         .await
         .map_err(|_| "start_network failed")?;
     spawn_persistence(server.clone(), path.to_path_buf(), lock);
     tracing::info!("{model}: restored state from {}", path.display());
+    Ok(())
+}
+
+fn enforce_reservation(
+    stack: &crate::Stack,
+    state: &proto::NetworkState,
+) -> Result<(), BenchError> {
+    if !stack.commit_frame_counter_lease(state.network_key_tx_counter, state.aps_frame_counter) {
+        return Err("security counter reservation regressed".into());
+    }
     Ok(())
 }
 
@@ -284,9 +295,10 @@ fn persist_router(
         if let Some(fabric) = fabric {
             fabric.checkpoint(&snapshot.config.state)?;
         }
-        return Ok(());
+    } else {
+        write_snapshot(path, &snapshot)?;
     }
-    write_snapshot(path, &snapshot)
+    enforce_reservation(stack, &snapshot.config.state)
 }
 
 // Only the live coordinator uses this path. The pre-transmit lease in
@@ -718,6 +730,15 @@ mod tests {
         write_snapshot(&path, &recovered).unwrap();
         let state = &recovered.config.state;
         restarted.checkpoint(state).unwrap();
+        let draft = path.with_added_extension("tmp.42.1797250000000000000");
+        replace_snapshot(&draft, &[0]).unwrap();
+        let pending = dir.join("linux.state.next");
+        replace_snapshot(&pending, &[0]).unwrap();
+        let linked = floor.with_added_extension("tmp.43.1797250000000000001");
+        std::os::unix::fs::symlink(&pending, &linked).unwrap();
+        restarted.discard_drafts().unwrap();
+        assert!(!draft.exists());
+        assert!(linked.is_symlink() && pending.exists() && tmp.exists());
         let good = fs::read(&floor).unwrap();
         for aps in [true, false] {
             let mut stale = state.clone();
@@ -882,6 +903,31 @@ mod tests {
         server.forward_stack_notifications(stack);
         server.started.store(true, Ordering::SeqCst);
         server
+    }
+
+    #[tokio::test]
+    async fn only_synced_coordinator_reservations_extend_both_allocators() {
+        let server = managed_fixture().await;
+        let stack = server.current_stack().unwrap();
+        let dir = std::env::temp_dir().join(format!("zloe-sync-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("coordinator.snapshot");
+        write_snapshot(&path, &proto::router_snapshot(&*stack).unwrap()).unwrap();
+        persist_router(&stack, &path, None).unwrap();
+        let synced = read_snapshot(&path).unwrap().unwrap().config.state;
+        let nwk = synced.network_key_tx_counter;
+        let aps = synced.aps_frame_counter;
+        assert!(!stack.commit_frame_counter_lease(nwk - 1, aps));
+        assert!(!stack.commit_frame_counter_lease(nwk, aps - 1));
+
+        stack.next_nwk_frame_counter();
+        // A failed write must leave the previous pair armed.
+        assert!(persist_router(&stack, &dir.join("missing"), None).is_err());
+        assert!(stack.commit_frame_counter_lease(nwk, aps));
+        persist_router(&stack, &path, None).unwrap();
+        assert!(!stack.commit_frame_counter_lease(nwk, aps));
+        assert!(stack.commit_frame_counter_lease(nwk + 1, aps));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

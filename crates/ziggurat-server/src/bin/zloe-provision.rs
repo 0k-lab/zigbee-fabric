@@ -203,6 +203,9 @@ fn provision(args: Args) -> Result<(), Error> {
     if linux[32..40] == [0; 8] || linux[..32] == [0; 32] {
         return Err("invalid random material".into());
     }
+    // Keep offline backups and other provisioners out until the entire
+    // bundle and its directory entry are durable, including on first setup.
+    let guard;
     let state = if let Some(dir) = &args.fabric {
         let eui = hex(&args.router_eui.to_be_bytes());
         if args.output != dir.join(&eui) || args.output.try_exists()? {
@@ -216,7 +219,7 @@ fn provision(args: Args) -> Result<(), Error> {
         }
         // Serialize the address check and reservation across provisioners.
         // The running coordinator owns a separate lock on coordinator.conf.
-        let guard = File::open(dir)?;
+        guard = File::open(dir)?;
         guard.try_lock()?;
         let state = existing_network(&args, dir)?;
         if args.probed_ap_eui.is_some() {

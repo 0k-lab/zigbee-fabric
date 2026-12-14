@@ -71,6 +71,45 @@ the existing adapter to compare AP EUIs and NWKs over loopback (0x7d).
 It cannot establish endpoint reachability, radio coverage or full disk
 freshness. Run offline tests with `python3 -B tools/test_ap_registry.py`.
 
+## Cold coordinator backup
+
+For an offline Fabric directory, use OpenSSL 3 and a trusted RSA recovery
+certificate. Keep its private key off the guest. Verify the certificate
+fingerprint independently. Stop clients and the coordinator for the
+maintenance window and run as the Fabric owner. Use a new output name in
+a private directory outside the PAN.
+
+```sh
+umask 077
+python3 tools/ap-registry.py --fabric "$dir" backup \
+  --recipient "$certificate" --output "$archive"
+```
+
+The command locks the coordinator, provisioning directory and registry.
+It checks identity, counters and peer floors, then encrypts a tar archive
+with AES-256-GCM and RSA-OAEP. It includes coordinator state, reservations,
+registry and Linux sessions. Back up the client database and settings
+separately. AP first-boot kits, radio storage and the broker are outside
+this archive.
+
+Keep the printed SHA-256 in an independent, trusted record. On an isolated
+recovery machine verify that digest first. Use a private temporary directory
+and inspect the plaintext only after decryption succeeds.
+
+```sh
+umask 077
+work=$(mktemp -d)
+openssl cms -decrypt -binary -inform DER -recip "$certificate" \
+  -inkey "$private_key" -in "$archive" -out "$work/state.tar" &&
+  tar -tf "$work/state.tar"
+```
+
+Protect or remove the plaintext afterwards, including partial output on
+failure. Encryption cannot prove freshness. A copy becomes historical
+once the coordinator resumes. Never boot a historical archive. Only a
+verified final state from an exclusively fenced source is eligible for
+recovery. If current counters cannot be proven, keep the network stopped.
+
 ## Restart and upgrade
 
 For a fresh Linux guest, [install the boot services](../integrations/systemd/README.md).
@@ -78,6 +117,12 @@ One provisioned AP is sufficient. The coordinator can start before the AP.
 Check the bridge identity and read a device before accepting recovery.
 
 The WebSocket is privileged and loopback-only. Keep the host trusted.
+For guests subject to image rollback, keep the complete current Fabric
+directory on durable storage excluded from guest rollback. With a separate
+mount at `/var/lib/ziggurat`, add `AssertPathIsMountPoint=/var/lib/ziggurat`
+under `[Unit]` in a coordinator drop-in to fail startup if absent.
+This checks mount presence only. Independently verify its identity and
+freshness before recovering a guest.
 Keep the whole private directory intact, including staged `.next` files.
 The server finishes a pending AP checkpoint only when its authenticated
 floor matches the forward update. On a mismatch stop and retain all files.

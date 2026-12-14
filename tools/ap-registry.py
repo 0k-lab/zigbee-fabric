@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Inspect and atomically edit a private Path 1 aps.txt as the fabric owner."""
+"""Manage a private Path 1 registry and export stopped coordinator state."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -13,6 +15,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8",
@@ -134,11 +137,71 @@ const a = new Adapter({networkKey:Array(16).fill(0), channelList:[25],
     require(dict(json.loads(result.stdout)) == expected, "stale live AP inventory")
 
 
+def backup(root, records, conf, recipient, output):
+    """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
+    require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
+    require(not os.path.lexists(output), "destination exists")
+    coordinator = conf["coordinator_eui"]
+    snapshot = private(root / "coordinator.snapshot").read_bytes()
+    # RouterSnapshot v1/v2 share the fixed NetworkState prefix. This checks
+    # identity and floors only. The server owns full table decoding.
+    require(snapshot and snapshot[0] in (1, 2) and len(snapshot) >= 94 + snapshot[0] and
+            snapshot[1] == 0 and snapshot[3] == 25 and conf["channel"] == "25" and
+            snapshot[5:7][::-1].hex() == conf["pan"] and snapshot[7:15][::-1].hex() == conf["epid"] and
+            snapshot[15:17] == bytes(2) and snapshot[17:25][::-1].hex() == coordinator and
+            snapshot[25:41].hex() == conf["key"], "unexpected coordinator snapshot")
+    nwk, aps = (int.from_bytes(snapshot[i:i+4], "little") for i in (42, 81))
+    require(private(root / "coordinator.floor").read_bytes() == f"{coordinator} {nwk} {aps}\n".encode(),
+            "incomplete coordinator checkpoint")
+    files = ["coordinator.conf", "coordinator.floor", "coordinator.snapshot", "aps.txt"]
+    for marker in root.glob("hub-radio-*"):
+        require(marker.name == "hub-radio-" + coordinator and
+                private(marker).read_text() in records, "bad radio reservation")
+        files.append(marker.name)
+    for eui, (_, sender) in records.items():
+        files.append("issued-" + eui)
+        bundle = root / eui
+        if not os.path.lexists(bundle):
+            continue  # retired AP, still permanently reserved
+        session(bundle, sender)
+        require(not any(bundle.glob("linux.state*.next")), "pending AP checkpoint")
+        files.append(eui + "/linux.state")
+        if (bundle / "linux.state.floor").exists():
+            files.append(eui + "/linux.state.floor")
+
+    # Only ciphertext reaches the filesystem. Publish without overwriting an
+    # existing archive, even if another writer races the destination check.
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
+        for name in files:
+            data = private(root / name).read_bytes()
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(data), 0o600
+            archive.addfile(entry, io.BytesIO(data))
+    with tempfile.NamedTemporaryFile(dir=output.parent) as tmp:
+        subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm",
+                        "-outform", "DER", "-recip", recipient, "-keyopt", "rsa_padding_mode:oaep",
+                        "-keyopt", "rsa_oaep_md:sha256"], input=raw.getvalue(), stdout=tmp, check=True)
+        os.fsync(tmp.fileno())
+        tmp.seek(0)
+        digest = hashlib.file_digest(tmp, "sha256").hexdigest()
+        os.link(tmp.name, output)
+    directory = os.open(output.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    print(len(files), "coordinator records encrypted, SHA-256", digest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fabric", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
+    export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
+    export.add_argument("--output", type=Path, required=True)
     check = actions.add_parser("check")
     check.add_argument("--client", type=Path, help="also compare with staged loopback adapter")
     check.add_argument("--port", type=int, default=9999)
@@ -151,8 +214,16 @@ def main():
     args = parser.parse_args()
     root = private(args.fabric, True)
     path = private(root / "aps.txt")
-    with path.open("rb") as current:
+    with ExitStack() as locks, path.open("rb") as current:
         fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "backup":
+            # Match provisioner's directory lock and the server's lifetime lock.
+            directory = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+            locks.callback(os.close, directory)
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            config = locks.enter_context(private(root / "coordinator.conf").open("rb"))
+            fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(os.path.samestat(path.lstat(), os.fstat(current.fileno())), "inventory changed")
         raw = current.read()
         revision = hashlib.sha256(raw).hexdigest()
         require(getattr(args, "revision", revision) == revision, "stale inventory, list again")
@@ -172,7 +243,9 @@ def main():
             key = session(root / eui, records[eui][1])
             require(key not in keys, "duplicate session key")
             keys.add(key)
-        if args.action == "list":
+        if args.action == "backup":
+            backup(root, records, conf, args.recipient, args.output)
+        elif args.action == "list":
             print("revision", revision)
             for eui, (nwk, _) in records.items():
                 print(eui, f"{nwk:04x}", rows.get(eui, "reserved"))
@@ -188,5 +261,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
