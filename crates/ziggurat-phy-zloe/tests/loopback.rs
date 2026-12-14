@@ -178,7 +178,9 @@ async fn mdns_discovery() {
 }
 
 fn port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
+    // ZLOE binds wildcard sockets. A port free only on loopback can
+    // already belong to a different local interface.
+    std::net::UdpSocket::bind("0.0.0.0:0")
         .unwrap()
         .local_addr()
         .unwrap()
