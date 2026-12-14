@@ -2197,6 +2197,7 @@ dependencies = [
  "ziggurat-phy-spinel",
  "ziggurat-phy-zloe",
  "ziggurat-protocol",
+ "ziggurat-sim",
  "ziggurat-zigbee",
 ]
 

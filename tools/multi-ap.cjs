@@ -14,7 +14,7 @@ const devices = Number(process.argv[3] ?? 0);
 const rounds = Number(process.argv[4] ?? 1);
 assert(Number.isInteger(rounds) && rounds >= 1 && rounds <= 127 && (devices || rounds === 1));
 const base = 0x3140;
-assert(Number.isInteger(count) && count >= 3 && base + count < 0xfff8);
+assert(Number.isInteger(count) && (count >= 3 || (count === 1 && !devices)) && base + count < 0xfff8);
 assert(Number.isInteger(devices) && devices >= 0 && devices * count <= base,
     "Use distinct synthetic device addresses below the AP range");
 const dir = "/tmp/path1";
@@ -30,24 +30,26 @@ let ext, server, client, network, logs = "";
 const le = text => Buffer.from(text,"hex").reverse();
 const hex = n => n.toString(16).padStart(4,"0");
 
-async function provision(i) {
+async function provision(i,mixed) {
     const id = "020000000001" + hex(i);
     const nwk = base + i;
-    execFileSync("/srv/zloe-provision",["--fabric",dir,"--output",dir+"/"+id,
-        "--coordinator-eui",pin,"--coordinator-ip","127.0.0.1","--channel","25",
+    const output = mixed ?? dir+"/"+id;
+    execFileSync("/srv/zloe-provision",[...(mixed ? [] : ["--fabric",dir]),"--output",output,
+        "--coordinator-eui",pin,"--coordinator-ip",mixed ? "10.0.0.1" : "127.0.0.1","--channel","25",
         "--router-eui",id,"--router-nwk",hex(nwk)]);
     const socket = dgram.createSocket("udp4");
     socket.bind(0,"127.0.0.1");
     await once(socket,"listening");
-    const key = read(id+"/backbone.key");
+    const key = fs.readFileSync(output+"/backbone.key");
     const ap = {id,nwk,socket,key,row:id+" 127.0.0.1:"+socket.address().port+"\n",acks:new Map(),ackCount:0,tx:0};
-    if (i === 1) ap.firstState = read(id+"/linux.state");
+    if (i === 1) ap.firstState = fs.readFileSync(output+"/linux.state");
     socket.on("message", wire => {
         const aad = wire.subarray(0,23);
         assert.equal(aad.subarray(0,5).toString(),"ZLS2\x02");
         const parser = cipher(ap,aad,false);
         parser.setAuthTag(wire.subarray(-16));
         const msg = Buffer.concat([parser.update(wire.subarray(23,-16)),parser.final()]);
+        if (mixed) assert(aad.readBigUInt64BE(13)>4096n,"Old ZLS2 transmit lease reused");
         assert(msg.subarray(9,17).equals(le(pin)));
         assert(msg.subarray(19,27).equals(ext));
         if (msg[3] === 1) {
@@ -240,14 +242,113 @@ function rejectStart(argv,reason) {
     const bad = spawnSync(bin,argv,{timeout:3500,killSignal:"SIGKILL",encoding:"utf8"});
     assert(bad.status>0 && reason.test(bad.stderr+bad.stdout),"expected rejection: "+reason);
 }
-async function run() {
-    await provision(1);
-    const initial = read("coordinator.snapshot");
-    const conf = Object.fromEntries(read("coordinator.conf").toString().trim().split("\n").map(row=>row.split("=")));
+function configureClient(config) {
+    const conf = Object.fromEntries(config.toString().trim().split("\n").map(row=>row.split("=")));
     ext = le(conf.epid);
     network = {panID:parseInt(conf.pan,16),extendedPanID:[...ext],networkKey:Array(16).fill(0),channelList:[25]};
     Object.assign(process.env,{ZIGGURAT_LIGHTING:"1",ZIGGURAT_EXPECTED_IEEE:"0x"+pin,
         ZIGGURAT_URL:url,ZIGGURAT_PAN_ID:String(network.panID),ZIGGURAT_EXT_PAN_ID:ext.toString("hex")});
+    return Buffer.from(conf.key,"hex");
+}
+async function checkBridge() {
+    const mqtt = spawn(process.execPath,["-e","require('./mqtt.test.cjs')"],{stdio:"inherit"});
+    assert.equal((await once(mqtt,"exit"))[0],0);
+}
+
+// A sealed mixed fixture, generated entirely here. No external source paths,
+// live state or production command for minting a floor from a spent session.
+async function handover() {
+    const root = fs.mkdtempSync("/tmp/mixed-"), source = root+"/source";
+    await provision(1,source);
+    const [ap] = aps;
+    const config = fs.readFileSync(source+"/coordinator.conf","utf8");
+    const key = configureClient(config);
+    const oldWire = probe(ap);
+    const zcl = Buffer.of(0x18,1,10,0,0,16,1);
+    const oldFrame = report(key,ap,1,1,zcl);
+    const state = Buffer.from(ap.firstState);
+    state.writeBigUInt64BE(4096n,40);
+    oldWire.copy(state,48,5,21); // learned remote sender and replay high
+    const header = fs.readFileSync(source+"/coordinator.snapshot");
+    assert(header.length===95 && header[0]===1 && header.subarray(17,25).equals(le(pin)));
+    // v2 RouterSnapshot, one synthetic Trust Center key and address, a
+    // relayer's NWK replay entry and a reserved APS sequence.
+    header[0] = 2;
+    header.writeUInt32LE(17000001,42);
+    header.writeUInt32LE(17000002,81);
+    const device = le("0200000000020001"), linkKey = crypto.randomBytes(16);
+    const address = Buffer.concat([device,Buffer.of(1,0)]);
+    const snapshot = Buffer.concat([header.subarray(0,85), Buffer.of(1,0),
+        linkKey, Buffer.of(11,0,0,0,12,0,0,0,0), device, Buffer.of(0,0,1,0),
+        address, Buffer.of(0,0,1,0), le(ap.id), Buffer.of(2,0,0,0,51)]);
+    fs.writeFileSync(source+"/linux.state",state);
+    fs.writeFileSync(source+"/coordinator.snapshot",snapshot);
+    fs.writeFileSync(source+"/coord.eui",le(pin),{flag:"wx",mode:0o600});
+    const hash = b => crypto.createHash("sha256").update(b).digest();
+    const fingerprint = () => hash(Buffer.concat(["linux.state","coordinator.conf","coordinator.snapshot","coord.eui"]
+        .map(name=>hash(fs.readFileSync(source+"/"+name)))));
+    const expected = fingerprint(); // held outside the source by this test
+    const seal = source+"/pilot.stopped";
+    const fresh = {flag:"wx",mode:0o600};
+    const take = () => {
+        assert(fs.existsSync(seal) && !fs.existsSync(source+"/pilot.active"),"Source not stopped");
+        assert(fs.readFileSync(seal).equals(expected) && fingerprint().equals(expected),"Seal mismatch");
+        fs.renameSync(source,root+"/retired");
+    };
+    assert.throws(take,/Source not stopped/);
+    fs.writeFileSync(seal,expected,fresh);
+    fs.writeFileSync(source+"/pilot.active","",fresh);
+    assert.throws(take,/Source not stopped/);
+    fs.unlinkSync(source+"/pilot.active");
+    fs.writeFileSync(source+"/linux.state",ap.firstState);
+    assert.throws(take,/Seal mismatch/);
+    fs.writeFileSync(source+"/linux.state",state);
+    take();
+    assert.throws(take,/Source not stopped/);
+    fs.mkdirSync(dir,{mode:0o700});
+    fs.mkdirSync(dir+"/"+ap.id,{mode:0o700});
+    const session = dir+"/"+ap.id+"/linux.state";
+    fs.renameSync(root+"/retired/linux.state",session);
+    fs.renameSync(root+"/retired/coordinator.snapshot",dir+"/coordinator.snapshot");
+    fs.writeFileSync(dir+"/coordinator.conf",config+"coordinator_eui="+pin+"\ncoordinator_ip=127.0.0.1\n",fresh);
+    fs.writeFileSync(dir+"/coordinator.floor",pin+" "+snapshot.readUInt32LE(42)+" "+snapshot.readUInt32LE(81)+"\n",fresh);
+    fs.writeFileSync(dir+"/issued-"+ap.id,hex(ap.nwk)+" "+state.subarray(32,40).toString("hex")+"\n",fresh);
+    publish(aps);
+    rejectStart(args,/invalid ZLS2 state/);
+    // Mirror Session::floor_tag only after consuming the pinned source.
+    const tag = crypto.createHmac("sha256",ap.key).update("ZLS2 floor v1")
+        .update(le(ap.id)).update(state.subarray(32)).digest();
+    fs.writeFileSync(session+".floor",tag,fresh);
+    await start();
+    await inventory(aps);
+    const moved = read("coordinator.snapshot");
+    assert(moved[0]===2 && moved.readUInt32LE(42)>17000001 && moved.readUInt32LE(81)>17000002);
+    assert(moved.at(-1)>=83,"Missing APS sequence reservation");
+    await denied(ap,oldWire);
+    const seen = [];
+    client.on("zclPayload",m=>seen.push(m.data));
+    const forward = async frame => {
+        send(ap,packet(ap,ap,frame));
+        await until(()=>ap.acks.has(ap.tx),"authenticated frame");
+    };
+    await forward(oldFrame); // fresh ZLS2 counter, stale NWK counter
+    const next = Buffer.of(0x18,2,10,0,0,16,0);
+    await forward(report(key,ap,1,2,next));
+    await until(()=>seen.some(b=>b.equals(next)),"fresh device report");
+    await checkBridge();
+    assert(seen.length===1 && seen[0].equals(next));
+    await stop();
+    const saved = read("coordinator.snapshot");
+    assert(saved.includes(linkKey) && saved.includes(address),"Lost Trust Center key or device mapping");
+    assert(fs.readFileSync(session).readBigUInt64BE(56)===BigInt(ap.tx));
+    console.log("Single-AP mixed handover, advancing leases, both replay checks and fresh report OK");
+}
+
+async function run() {
+    if (count === 1) return handover();
+    await provision(1);
+    const initial = read("coordinator.snapshot");
+    const key = configureClient(read("coordinator.conf"));
     rejectStart([...args,"--device","/dev/null"],/cannot be used/);
     rejectStart(args.map(s=>s===pin?"0200000000000def":s),/identity mismatch/);
     rejectStart(args.map(s=>s==="127.0.0.1:9999"?"0.0.0.0:9999":s),/loopback/);
@@ -297,14 +398,12 @@ async function run() {
     const last = await ping(aps[0]);
     console.log("Rejected duplicate, spoof, replay and revoked AP. Healthy peer and re-enrollment OK");
     if (devices) {
-        const key = Buffer.from(conf.key,"hex");
         for (let i=0;i<rounds;i++) {
             await load(key,2*i+1,false);
             await load(key,2*i+2,true);
         }
     }
-    const mqtt = spawn(process.execPath,["-e","require('./mqtt.test.cjs')"],{stdio:"inherit"});
-    assert.equal((await once(mqtt,"exit"))[0],0);
+    await checkBridge();
     await stop();
     const lease = () => read("coordinator.floor").toString().trim().split(" ").slice(1).map(Number);
     const prior = lease();

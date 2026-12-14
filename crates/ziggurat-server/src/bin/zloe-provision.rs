@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use ziggurat_driver::ziggurat_ieee_802154::types::{Eui64, Key, Nwk, PanId};
 use ziggurat_protocol as proto;
 
+#[path = "../hub_ap.rs"]
+mod hub_ap;
+
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Parser)]
@@ -20,6 +23,9 @@ struct Args {
     /// This writes no live AP registry entries. Preserve issued-* permanently.
     #[arg(long)]
     fabric: Option<PathBuf>,
+    /// Simulate Slot 2 after handover. Requires an existing loopback fabric.
+    #[arg(long, requires = "fabric", value_parser = Eui64::try_from_hex)]
+    hub_radio_eui: Option<Eui64>,
     /// New private directory. With --fabric use FABRIC/<lowercase router EUI>.
     #[arg(long)]
     output: PathBuf,
@@ -110,18 +116,21 @@ fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Erro
     {
         return Err("invalid fabric coordinator snapshot".into());
     }
-    let state = snapshot.config.state;
+    let state = &snapshot.config.state;
     if state.ieee_address != args.coordinator_eui
         || state.nwk_address != Nwk(0)
         || state.channel != args.channel
         || state.has_tclk_seed
         || state.network_key_seq != 0
         || state.tc_link_key != Key(*b"ZigBeeAlliance09")
-        || fs::read_to_string(dir.join("coordinator.conf"))? != config(args, &state)
+        || fs::read_to_string(dir.join("coordinator.conf"))? != config(args, state)
     {
         return Err("coordinator identity, IP or network mismatch".into());
     }
-    Ok(state)
+    if args.hub_radio_eui.is_some() {
+        hub_ap::check_addresses(args, dir, &snapshot)?;
+    }
+    Ok(snapshot.config.state)
 }
 
 fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::NetworkState, Error> {
@@ -180,6 +189,13 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
 
 fn provision(args: Args) -> Result<(), Error> {
     let local_test = args.fabric.is_some() && args.coordinator_ip == Ipv4Addr::LOCALHOST;
+    if let Some(radio) = args.hub_radio_eui
+        && (!local_test
+            || radio != args.coordinator_eui
+            || args.router_eui.to_be_bytes()[0] & 3 != 2)
+    {
+        return Err("Slot 2 rehearsal needs loopback, the original coordinator EUI and a locally administered unicast AP EUI".into());
+    }
     if args.coordinator_eui == args.router_eui
         || [args.coordinator_eui, args.router_eui]
             .iter()
@@ -205,6 +221,8 @@ fn provision(args: Args) -> Result<(), Error> {
         }
         let state = if dir.try_exists()? {
             existing_network(&args, dir)?
+        } else if args.hub_radio_eui.is_some() {
+            return Err("Slot 2 rehearsal requires an existing fabric".into());
         } else {
             create_network(&args, dir, &mut rng)?
         };
@@ -231,12 +249,31 @@ fn provision(args: Args) -> Result<(), Error> {
             ..state
         },
     };
+    write_new(&args.output, "linux.state", &linux)?;
+    if let Some(radio) = args.hub_radio_eui {
+        hub_ap::write_fixture(&args.output, radio, router, &linux, &peer)?;
+    } else {
+        write_esp(&args.output, &router, &linux, &peer)?;
+    }
+    File::open(&args.output)?.sync_all()?;
+    if let Some(dir) = &args.fabric {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn write_esp(
+    output: &Path,
+    router: &proto::ConfigurePayload,
+    linux: &[u8; 64],
+    peer: &[u8; 43],
+) -> Result<(), Error> {
     let mut configure = proto::envelope(
         proto::FrameType::Request,
         proto::RequestCommand::Configure as u8,
         1,
     );
-    if !proto::append(&mut configure, &router) {
+    if !proto::append(&mut configure, router) {
         return Err("cannot encode router configuration".into());
     }
     let start = proto::envelope(
@@ -245,15 +282,10 @@ fn provision(args: Args) -> Result<(), Error> {
         2,
     );
 
-    write_new(&args.output, "linux.state", &linux)?;
-    write_new(&args.output, "backbone.key", &linux[..32])?;
-    write_new(&args.output, "peer.bin", &peer)?;
-    write_new(&args.output, "start.bin", &start)?;
-    write_new(&args.output, "configure.bin", &configure)?;
-    File::open(&args.output)?.sync_all()?;
-    if let Some(dir) = &args.fabric {
-        File::open(dir)?.sync_all()?;
-    }
+    write_new(output, "backbone.key", &linux[..32])?;
+    write_new(output, "peer.bin", peer)?;
+    write_new(output, "start.bin", &start)?;
+    write_new(output, "configure.bin", &configure)?;
     Ok(())
 }
 
@@ -272,6 +304,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zloe-fabric-{}", std::process::id()));
         let args = |eui: &str, nwk: u16| Args {
             fabric: Some(dir.clone()),
+            hub_radio_eui: None,
             output: dir.join(eui),
             coordinator_eui: Eui64::from_hex("0011223344556677"),
             router_eui: Eui64::from_hex(eui),
@@ -335,6 +368,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zloe-bundle-{}", std::process::id()));
         let args = || Args {
             fabric: None,
+            hub_radio_eui: None,
             output: dir.clone(),
             coordinator_eui: Eui64::from_hex("0011223344556677"),
             router_eui: Eui64::from_hex("0011223344556688"),

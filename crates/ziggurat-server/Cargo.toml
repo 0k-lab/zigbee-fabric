@@ -28,6 +28,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }
+ziggurat-sim = { path = "../ziggurat-sim" }
 
 [[bin]]
 name = "ziggurat"

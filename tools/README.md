@@ -23,6 +23,7 @@ Run from the repository root. These checks use simulated endpoints.
 | `sh tools/build-linux.sh` | Cross-build the server, CLI and distributed test binary for Linux arm64 | cargo-zigbuild, Zig, aarch64-unknown-linux-musl target, cached Cargo dependencies, Python 3 |
 | `sh tools/test-linux.sh 64` | Three distributed simulations and [authenticated APs](multi-ap.cjs) in disposable containers | Client check, Linux build and Docker with arm64 support |
 | `sh tools/build-linux.sh --amd64` | Static release binaries for an x86-64 Linux guest | cargo-zigbuild, Zig, x86_64-unknown-linux-musl, cached Cargo dependencies |
+| `sh tools/test-linux.sh --amd64 1` | [Single-AP coordinator handover](../docs/evidence/handover.md) with a synthetic stopped PAN | Client check, amd64 build and Docker with amd64 support |
 | `sh tools/test-linux.sh --amd64 8 8 32` | [Service startup](../integrations/systemd/README.md), crash recovery, group commands and repeated report bursts | Client check, amd64 build and Docker with amd64 support |
 
 The client runner replaces dependencies only under `build/zigbee2mqtt/`.
@@ -34,7 +35,8 @@ path to the matching static `libmbedcrypto.a`.
 
 Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
 The containers use loopback only. The number selects the simulated AP
-workload. The minimum of three covers growth and rejection scenarios.
+workload. One selects the handover rehearsal. Three or more cover
+growth and rejection scenarios.
 Add a second argument for synthetic device addresses per AP. For example,
 `sh tools/test-linux.sh 64 4` checks 256 reports and repeats with one
 busy AP. See [workload and limits](../docs/evidence/load.md).
