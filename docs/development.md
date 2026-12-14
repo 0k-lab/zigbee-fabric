@@ -9,7 +9,7 @@ with two Ethernet APs. Keep production and lab identities separate.
 | When | Work and acceptance criteria |
 | --- | --- |
 | Now | [Counter monitoring](evidence/counter-status.md) and [ESP recovery diagnostics](evidence/esp-recovery.md#startup-diagnostics). Limit restart loops and plan APS exhaustion separately. Extend [offline rotation](evidence/rotation.md#cold-rotation) to authenticated peer reports and sleepy devices before enabling automatic changes on a running PAN. |
-| In parallel | [Standalone host on public Ziggurat](../coordinator/). Measure [counter guard](evidence/upstream.md#local-counter-guards) latency and test process loss under multi-AP traffic before migrating APs or clients. |
+| In parallel | [Standalone host on public Ziggurat](../coordinator/) passed [native Linux tests with simulated APs](evidence/upstream.md#native-linux-guest). Measure [counter guard](evidence/upstream.md#local-counter-guards) latency and test process loss under multi-AP traffic before migrating APs or clients. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
 | Before publication | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Demonstrate attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
 | Once the repository is ready to demonstrate | Propose `fabric` to zigbee-herdsman, then propose external adapters separately. Verify with a stock client once supported. |

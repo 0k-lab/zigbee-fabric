@@ -138,6 +138,36 @@ latency and contention before deployment. A crash after persistence but
 before delivery can lose that frame. Disk rollback, power loss, crashes
 during live multi-AP traffic, live key rotation and real APs remain open.
 
+## Native Linux guest
+
+**Simulated radios, native x86-64 host, 2026-12-15.** Fabric `9bd8920`
+ran on Debian 13.8 in a Proxmox LXC (Linux 7.0.14-25-pve, systemd 257).
+The unprivileged transient service had only loopback, private temporary
+storage and a 128 MiB memory limit. The pilot state was inaccessible.
+The four pilot services retained their PIDs and start times.
+
+All 14 host tests passed in 13.02 s. The two-zone trial confirmed 16
+payloads and 16 acknowledgements, including four after the planned
+restart. NWK/APS advanced from (57, 10) to (4097, 4096). Separately, the
+release binary restarted an empty channel-20 PAN after SIGKILL with
+the same PAN ID and counters advancing from (1, 0) to (4097, 4096).
+SIGTERM exited cleanly. No physical AP or Zigbee2MQTT client participated.
+
+Cross-build from the repository root on the Mac described below with
+cargo-zigbuild 0.24.1, Zig 0.17.1 and the matching Rust target installed.
+
+```sh
+set -- --offline --locked --manifest-path coordinator/Cargo.toml --release --target x86_64-unknown-linux-musl
+cargo-zigbuild build "$@"
+cargo-zigbuild test --no-run "$@" --bin fabric-coordinator --message-format=json
+```
+
+On a disposable amd64 guest, run the test executable listed in the JSON
+with `--test-threads=1 --nocapture`. For the separate CLI check use
+[the empty PAN procedure](../../coordinator/README.md) with the release
+binary and signal only the child started for the test. Local logs are
+`build/guard-ct-verified.log` and `build/guard-linux-record.md`.
+
 ## Reproduce
 
 Darwin 27.2 arm64, Rust 1.100.1, Git and the cached dependencies
