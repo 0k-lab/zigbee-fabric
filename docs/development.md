@@ -38,7 +38,7 @@ Keep failed traces and report the exact revision and workload.
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
 | Diagnostics | Virtual LQI 255 can describe a logical link. Preserve the reporting AP, observation time, parent and next hop. A readback can race a later command. |
-| ZB-DL01 | [OnOff reporting setup timed out](evidence/delivery.md#mixed-hardware-update). Compare ZCL command, direction and sequence on a future authorized retry. |
+| ZB-DL01 | [OnOff reporting setup](evidence/delivery.md#mixed-hardware-update) and one [post-maintenance neighbor query](evidence/update.md#ethernet-return) timed out. Compare a fresh state read with the next table query before diagnosing loss. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [64 simulated moves](evidence/scale.md) used a forced radio link. Verify independent scanning, former parent expiry and route convergence. |
 | Guest handover | [Synthetic transfer](evidence/handover.md) succeeded. Fence the old owner, authenticate the final state and verify endpoint recovery before a live move. |
@@ -50,8 +50,9 @@ Keep failed traces and report the exact revision and workload.
 The [mixed pilot](evidence/delivery.md#mixed-hardware-update) resumed on
 `1a2a4c5` with a v2 checkpoint. The 24-hour observation started at
 13:23 UTC on 2026-12-14. Planned AP removal for USB maintenance at
-about 14:08 UTC interrupted it. Record the gap separately and begin
-a fresh continuous window after Ethernet recovery.
+about 14:08 UTC interrupted it. The [Ethernet path](evidence/update.md#ethernet-return)
+was live by 14:26 UTC. Count a new 24-hour window from that check and
+keep incomplete samples visible.
 Migration to a radio-free Linux coordinator remains untested.
 
 Keep SMHUB Slot 1 untouched. Do not restart the shared hub, reflash the
