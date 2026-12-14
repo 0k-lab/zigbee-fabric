@@ -1,3 +1,4 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 idf_component_register(
     SRCS "esp_ziggurat_host.c" "durable_state.c" "secure_zloe.c"
          "secure_zloe_crypto.c" "secure_zloe_codec.c" "management.c"

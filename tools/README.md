@@ -1,7 +1,20 @@
 # Build and test
 
+## Build the coordinator
+
+Start with the [hardware-free test](../README.md#try-it-without-hardware).
+From the repository root, build the coordinator and AP provisioning tool.
+
+```sh
+cargo build --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
+```
+
+Both binaries are in `target/debug/`. Use [a new test PAN](../docs/operations.md)
+to try them with isolated state.
+
+## Integration tests
+
 Run from the repository root. These checks use simulated endpoints.
-For a Rust-only build, see [quick start](../README.md#start-here).
 
 | Command | What it runs | Prerequisites |
 | --- | --- | --- |
@@ -21,6 +34,5 @@ Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
 The containers use loopback only. The number selects the simulated AP
 workload. The minimum of three covers growth and rejection scenarios.
 
-See [tested versions and results](../docs/evidence/monorepo.md) and
-[test network operations](../docs/operations.md). Keep machine paths
+See [tested versions and results](../docs/evidence/monorepo.md). Keep machine paths
 and site automation in ignored `.local/`.

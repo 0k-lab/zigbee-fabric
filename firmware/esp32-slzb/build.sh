@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified for Zigbee Fabric by kricha in 2026.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

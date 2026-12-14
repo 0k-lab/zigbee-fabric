@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 /*
  * The ziggurat_platform_* implementation over OpenThread primitives: otPlatTime,
  * ot::Timer, ot::Tasklet, ot::Crypto, and otLinkRaw radio operations on the RCP's

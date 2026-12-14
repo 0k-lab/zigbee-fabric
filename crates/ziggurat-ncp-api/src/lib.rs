@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! The Ziggurat NCP control protocol: a binary request/response surface with
 //! streamed events and unsolicited notifications, spoken over whatever transport
 //! frames it (the Spinel vendor-property tunnel of the OpenThread-RCP-embedded

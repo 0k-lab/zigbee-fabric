@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>

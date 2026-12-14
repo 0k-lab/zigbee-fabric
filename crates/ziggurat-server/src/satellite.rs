@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE (throwaway): bring a Ziggurat node up as a satellite router, configured
 //! out-of-band from the coordinator's own Ziggurat API instead of joining over the air.
 

@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! The binary wire format, shared by both the WebSocket server and MCUs over serial.
 //!
 //! The transport provides the framing: one frame per WebSocket binary message, or

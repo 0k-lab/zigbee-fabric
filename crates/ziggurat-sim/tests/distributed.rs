@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! Phase 1 software-only acceptance harness: full Ziggurat stacks use the real ZLOE
 //! UDP path while sleepy and full-function actors associate on local RF.
 //! Phase 2.2 observes the encrypted datagrams at a loopback partition point.

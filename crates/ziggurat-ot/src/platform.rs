@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! The platform layer: everything Ziggurat needs from the surrounding firmware, as
 //! directly-linked `ziggurat_platform_*` C functions. The glue defines them; a
 //! missing implementation is a link error. `include/ziggurat.h` is generated from

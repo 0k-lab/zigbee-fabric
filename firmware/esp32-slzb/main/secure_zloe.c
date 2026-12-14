@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 #include "secure_zloe.h"
 #include "secure_zloe_codec.h"
 

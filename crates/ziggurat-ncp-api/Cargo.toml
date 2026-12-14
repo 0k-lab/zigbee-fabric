@@ -1,9 +1,11 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 [package]
 name = "ziggurat-ncp-api"
 version = "0.1.0"
 edition = "2021"
 description = "Binary NCP control protocol shared by the embedded Ziggurat firmwares"
 license = "Apache-2.0"
+authors = ["Ziggurat contributors", "kricha"]
 
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }

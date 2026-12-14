@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! [`LinkOps`] over the platform layer's radio operations.
 
 use alloc::string::String;

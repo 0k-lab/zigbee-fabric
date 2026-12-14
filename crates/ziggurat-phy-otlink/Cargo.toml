@@ -1,9 +1,11 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 [package]
 name = "ziggurat-phy-otlink"
 version = "0.1.0"
 edition = "2021"
 description = "RadioPhy over the OpenThread link-raw API (for Ziggurat embedded in an OT RCP)"
 license = "Apache-2.0"
+authors = ["Ziggurat contributors", "kricha"]
 
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }

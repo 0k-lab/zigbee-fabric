@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE (throwaway): poke a Ziggurat node's API for the ZLOE bench without ZHA.
 //!
 //! zloe-ctl <ws-url> permit <seconds>

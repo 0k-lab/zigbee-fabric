@@ -2,7 +2,7 @@
 
 2026-12-14. The shared source was verified separately from
 the private lab files. Run from the repository root. See
-[provenance](../../THIRD_PARTY.md), [architecture](../adr/0009-coordinator-placement.md)
+[provenance](../licenses.md), [architecture](../adr/0009-coordinator-placement.md)
 and [host prerequisites](../../tools/README.md).
 
 ## Environment
@@ -83,5 +83,25 @@ Repeating `sh tools/test-host.sh` unchanged in that export passed all
 Earlier accelerated runs missed `sleepy-downlink-8` after AP re-enrollment
 on Darwin and `sleepy-downlink-29` after a mixed restart on Linux.
 Repeats passed. The [timing risk](path1.md#failures-and-remaining-limits)
-remains open. See [source provenance](../../THIRD_PARTY.md)
+remains open. See [source provenance](../licenses.md)
 for the upstream revision and license.
+
+## Public documentation check
+
+2026-12-14, same Darwin environment and locked dependencies. After updating
+source notices, the [README test](../../README.md#try-it-without-hardware)
+passed and both [coordinator binaries](../../tools/README.md#build-the-coordinator)
+built. The host suite passed 358 tests. The client suite passed 26 Node and
+four TLS tests. The U board build in a fresh export with `IDF_COMPONENT_MANAGER=0`
+produced a 1,183,696-byte application, SHA-256
+`1fdf8136bcca0dc0527adbc38479d6d8df86d6d07a7cd28c83b93a2ab4d6675c`.
+The generated C header matched the tracked copy. No hardware was used.
+
+```sh
+cargo test --locked -p ziggurat-sim --test distributed managed_two_zones_join_and_exchange -- --exact
+```
+
+The first isolated run failed at `distributed.rs:1257` with
+`NwkNoAck { next_hop: Nwk(Nwk(0x0000)) }`. It passed in the host suite
+and on an unchanged isolated repeat. The cause is unknown. Local logs
+are `build/public-quick.log` and `build/public-quick-repeat.log`.

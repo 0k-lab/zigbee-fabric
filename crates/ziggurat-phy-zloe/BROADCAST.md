@@ -1,3 +1,5 @@
+<!-- Modified for Zigbee Fabric by kricha in 2026. -->
+
 # Broadcast delivery
 
 The [managed Linux coordinator](../../docs/adr/0009-coordinator-placement.md)
@@ -15,4 +17,4 @@ enrollment. Code-free enrollment during an open pairing window can expose
 the network key to other LAN hosts and cannot authenticate the coordinator
 to a new satellite. Keep that mode confined to isolated testing.
 
-For current transport limits see the [risk register](../../RISKS.md).
+For current transport limits see the [risk register](../../docs/development.md#open-risks).

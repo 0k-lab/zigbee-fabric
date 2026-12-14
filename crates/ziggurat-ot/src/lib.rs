@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! Ziggurat as a C staticlib embedded inside OpenThread RCP firmware.
 //!
 //! The firmware glue (see `include/ziggurat.h`) implements the `ziggurat_platform_*`

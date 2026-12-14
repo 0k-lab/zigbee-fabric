@@ -1,6 +1,6 @@
 # ADR 0006 — One Linux coordinator and one embedded router for the physical trial
 
-**Accepted for the 2026-12-13 mixed trial.** The [physical results](../../FEASIBILITY_REPORT.md)
+**Accepted for the 2026-12-13 mixed trial.** The [physical results](../hardware.md#physical-results)
 cover a Linux SMHUB with Slot 2 MG21 and a separate SLZB router with
 ESP32-S3 and MG24. Slot 1 stays outside the pilot. The test covers
 mixed hardware and one remote radio.
@@ -23,4 +23,4 @@ Consequences include explicit provisioning, a stable DHCP assignment, a
 private management segment and a separate complete backup of each MCU's
 recovery material. A compromised or rolled-back lab state requires a fresh
 pair and PAN. The bench provides neither automatic adoption nor production
-high availability. See [transport evidence](../evidence/path1.md) and the [hardware gate](../../HARDWARE_RECOMMENDATION.md).
+high availability. See [transport evidence](../evidence/path1.md) and the [hardware gate](../hardware.md#next-hardware-test).

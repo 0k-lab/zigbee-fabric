@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>

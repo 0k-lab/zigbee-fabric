@@ -10,6 +10,6 @@ Use `sh firmware/esp32-slzb/test-host.sh` for the local codec check.
 The [full host suite](../tools/README.md) also exchanges encrypted
 packets between the Rust and C implementations.
 
-[Hardware constraints](../HARDWARE_RECOMMENDATION.md) apply to all
+[Hardware constraints](../docs/hardware.md#next-hardware-test) apply to all
 physical work. Installation and recovery require board-specific evidence,
 a private backup and separate approval. Preserve the running pilot.

@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! Radio PHY abstraction.
 
 #![no_std]

@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE: the ZLOE backbone around the radio (feature `zloe`). [`ZloePhy`] is `ZloeCore`
 //! on this runtime: a blocking mutex, the platform clock, and datagrams that leave through
 //! `ziggurat_platform_zloe_send` and arrive through `ziggurat_zloe_datagram`. The firmware

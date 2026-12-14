@@ -1,5 +1,8 @@
 # Zigbee Fabric — Phase 0 technical feasibility specification
 
+> Historical brief. See [development status](../development.md) for current work
+> and [test records](../evidence/README.md) for results.
+
 ## 1. Objective and scope
 
 Determine whether Zigbee Fabric can be built using public interfaces, accessible hardware, and an inexpensive physical proof of concept (PoC). Investigate competing architectures and validate the decisive software integration points as far as possible without hardware. Produce an evidence-backed decision before purchasing hardware. Production firmware, UI, and management-plane development are outside Phase 0.

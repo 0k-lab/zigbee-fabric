@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! [`RadioPhy`] implemented over an OpenThread RCP via Spinel.
 
 #![no_std]

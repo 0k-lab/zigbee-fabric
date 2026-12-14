@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 /* Autonomous Ziggurat host for SMLIGHT SLZB-06Mg24 board profiles. */
 
 #include <stdbool.h>

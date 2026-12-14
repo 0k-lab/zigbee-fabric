@@ -1,45 +1,36 @@
 # Zigbee Fabric
 
-Zigbee Fabric extends one Zigbee PAN across Ethernet-connected access
-points. One coordinator and Trust Center manage the network. Each AP
-handles local radio timing, including acknowledgements and sleepy-device
-polls. Standard Zigbee devices join near an eligible router.
+Extend one Zigbee network across rooms that cannot reach each other by radio.
+Devices pair through a nearby access point (AP). Ethernet carries traffic
+between APs and a Linux host running one coordinator and one Trust Center.
 
-**Current status.** The [Linux coordinator](crates/ziggurat-server/)
-starts without a local radio. The [software trial](docs/evidence/path1.md)
-verified 64 authenticated transport peers and a separate two-zone Zigbee
-simulation. Physical testing has used one remote SLZB and the SMHUB
-pilot. [Multi-AP hardware acceptance](POC_PLAN.md#path-1-acceptance-plan)
-is still pending.
-
-## Start here
-
-Read [progress](PROGRESS.md) and [the acceptance plan](POC_PLAN.md)
-for the next engineering task. Build the host with Rust 1.98 or later.
-
-```sh
-cargo build --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
-cargo test --locked --workspace --all-targets -- --skip mdns_discovery --test-threads=1
+```text
+Zigbee2MQTT ── Linux coordinator ── Ethernet ┬── AP 1  )))  Switch
+                                            └── AP 2  )))  Plug
 ```
 
-The [full checks](tools/README.md) also exercise a C firmware peer,
-Zigbee2MQTT and isolated Linux simulations. See [test PAN operations](docs/operations.md)
-before provisioning test identities.
+**Experimental.** A plug and a wall switch worked through one
+remote SMLIGHT SLZB-06Mg24U. Two APs in separate radio zones have been
+tested in simulation only. Keep existing networks separate.
+[Hardware results and limits](docs/hardware.md)
 
-## Workspace
+## Try it without hardware
 
-| Open | For |
-| --- | --- |
-| [crates/](crates/README.md) | Linux coordinator, Trust Center, transport, simulator and embedded stack |
-| [firmware/](firmware/README.md) | ESP32 host and Silicon Labs radio builds |
-| [integrations/zigbee2mqtt/](integrations/zigbee2mqtt/README.md) | Managed adapter, observation and tests |
-| [tools/](tools/README.md) | Shared builds and integration checks |
-| [docs/](docs/README.md) | Architecture, test network operations and evidence |
-| [research/](research/README.md) | Original brief and historical references |
+From the repository root on Linux or macOS, with Rust 1.98 or newer,
+Cargo, Git and a C toolchain, run
 
-Site automation and private lab records stay in ignored `.local/` on
-the operator's machine. Shared tests use synthetic identities. Keep
-live credentials, captures, backups and state outside Git.
+```sh
+cargo test --locked -p ziggurat-phy-zloe --test loopback managed_zls2_live_membership_and_fanout -- --exact
+```
 
-See [physical results](FEASIBILITY_REPORT.md), [risks](RISKS.md),
-[hardware constraints](HARDWARE_RECOMMENDATION.md) and [licensing](THIRD_PARTY.md).
+The test adds nine simulated APs, sends a broadcast and revokes one AP
+while another keeps working. Look for `1 passed`. No Zigbee radio,
+MQTT broker or Node.js installation is required.
+
+[Build the coordinator](tools/README.md#build-the-coordinator) · [How it works](docs/adr/0009-coordinator-placement.md) · [Documentation](docs/README.md) · [Contribute](docs/CONTRIBUTING.md)
+
+## License
+
+Created by [kricha](https://github.com/kricha) using
+[Ziggurat](https://github.com/t3hk0d3/ziggurat).
+[Apache 2.0](LICENSE) · [Attribution](NOTICE) · [Third-party licenses](docs/licenses.md)

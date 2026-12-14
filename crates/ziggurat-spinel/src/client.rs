@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use crate::{
     HdlcSpecial, SPINEL_FRAME_MAX_SIZE, SpinelCommandId, SpinelEvent, SpinelFrameParsingError,
     SpinelHeader, SpinelPropertyId, SpinelProtocol, SpinelResetReason, SpinelStatus, Transaction,

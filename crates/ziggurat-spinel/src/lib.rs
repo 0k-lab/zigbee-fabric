@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 #![no_std]
 
 extern crate alloc;

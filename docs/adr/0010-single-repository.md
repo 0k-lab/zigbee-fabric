@@ -1,25 +1,11 @@
 # ADR 0010 — One repository for Zigbee Fabric
 
-**Accepted 2026-12-14.** The owner chose the existing workspace
-to preserve continuity between Codex sessions.
+**Accepted 2026-12-14.** Keep the Rust stack, firmware, Zigbee2MQTT
+adapter and shared tests together. A single revision captures compatible
+versions and their [verification records](../evidence/monorepo.md).
+Track [upstream changes and licenses](../licenses.md) explicitly.
 
-The [root Cargo workspace](../../Cargo.toml), [firmware](../../firmware/README.md),
-[Zigbee2MQTT adapter](../../integrations/zigbee2mqtt/README.md), shared build
-scripts, decisions and tests evolve together. A single checkout gives a
-session the source and the evidence behind it. Separate forks would
-require coordinating versions across several checkouts. The tradeoff
-is that this repository must track upstream changes and licenses explicitly.
-
-The [research index](../../research/README.md) links current findings.
-Store retired prototypes and sensitive operational records privately.
-Keep local deployment and recovery tools in ignored `.local/` with their
-site tests. Shared checks must run from a fresh checkout. Keep source pins and test outcomes in
-[docs/evidence](../evidence/README.md). Preserve [PROGRESS.md](../../PROGRESS.md)
-as the entry point. Work directly on source files in the repository.
-An independently prepared SDK and dependency cache is still necessary
-for the board builds and offline integration harness.
-
-[Repository verification](../evidence/monorepo.md) covers the imported
-tree and local trials. [Source provenance](../../THIRD_PARTY.md) records
-the upstream license scope. This decision makes no change to the
-[network design](0009-coordinator-placement.md) or running hardware.
+Shared tools must work in a fresh checkout with the documented dependencies.
+Keep site automation and recovery helpers in ignored `.local/`. Store
+sensitive records and retired prototypes privately. Record the next step
+and open risks in [development status](../development.md).

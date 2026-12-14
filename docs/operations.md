@@ -1,6 +1,6 @@
 # Managing a test PAN
 
-For a new private lab only. Build both binaries with the [host instructions](../README.md#start-here). The following CLI examples show the format
+For a new private lab only. Build both binaries with the [host instructions](../tools/README.md#build-the-coordinator). The following CLI examples show the format
 used by the harness inside an isolated environment. The identities are
 synthetic. Use an empty directory tree and one unique coordinator EUI.
 Never start another coordinator with the identity or state of the live PAN.

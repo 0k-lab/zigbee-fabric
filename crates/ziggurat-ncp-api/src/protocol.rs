@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! Embedded dispatch for the binary control protocol: it routes parsed requests to
 //! the live `ZigbeeStack` and streams the replies onto [`crate::OUTBOUND`].
 

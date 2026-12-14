@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE: secure ZLOE (QUIC) between two nodes over loopback, each with a fake radio.
 
 use std::sync::Arc;

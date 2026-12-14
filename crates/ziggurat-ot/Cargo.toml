@@ -1,9 +1,11 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 [package]
 name = "ziggurat-ot"
 version = "0.1.0"
 edition = "2021"
 description = "Ziggurat as a staticlib embedded inside OpenThread RCP firmware"
 license = "Apache-2.0"
+authors = ["Ziggurat contributors", "kricha"]
 
 [lib]
 crate-type = ["staticlib"]

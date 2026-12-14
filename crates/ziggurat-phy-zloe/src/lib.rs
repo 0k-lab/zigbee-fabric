@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 //! SPIKE (throwaway): ZLOE (Zigbee Link Over Ethernet), a TREL-like IP backbone,
 //! wrapped around any [`RadioPhy`].
 //!

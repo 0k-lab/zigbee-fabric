@@ -1,3 +1,5 @@
+<!-- Modified for Zigbee Fabric by kricha in 2026. -->
+
 # Autonomous SLZB-06Mg24U ESP32-S3 firmware
 
 This ESP-IDF 5.5.6 image runs the Phase 1 Ziggurat stack, ZLOE policy,

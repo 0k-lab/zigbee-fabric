@@ -1,3 +1,4 @@
+// Modified for Zigbee Fabric by kricha in 2026.
 use crate::flat_map::{FlatMap, FlatSet};
 use alloc::vec::Vec;
 use core::cmp;

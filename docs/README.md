@@ -1,7 +1,13 @@
-# Documentation
+# Zigbee Fabric documentation
 
-- [Current checkpoint](../PROGRESS.md), [risks](../RISKS.md) and [acceptance plan](../POC_PLAN.md)
-- [How the coordinator and APs work](adr/0009-coordinator-placement.md) and [design decisions](adr/README.md)
-- [Build and test](../tools/README.md) and [operate an isolated test PAN](operations.md)
-- [Software and hardware evidence](evidence/README.md) and [hardware constraints](../HARDWARE_RECOMMENDATION.md)
-- [Historical experiments](../research/README.md) and [source provenance](../THIRD_PARTY.md)
+| I want to… | Start here |
+| --- | --- |
+| Understand one network across multiple APs | [Architecture](adr/0009-coordinator-placement.md) · [Decisions](adr/README.md) |
+| Build and run a private test network | [Build and test](../tools/README.md) · [Provision APs](operations.md) |
+| Check a board or build its firmware | [Hardware and physical tests](hardware.md) · [Firmware](../firmware/README.md) |
+| Connect Zigbee2MQTT | [Adapter and observer](../integrations/zigbee2mqtt/README.md) |
+| Check the evidence | [Test records](evidence/README.md) · [Reproduction](evidence/monorepo.md) |
+| Work on the code | [Contributing](CONTRIBUTING.md) · [Rust source map](../crates/README.md) · [Open work](development.md) |
+| Report a security issue | [Private reporting](SECURITY.md) |
+
+[Licenses and credits](licenses.md) · [Original research brief](research/RESEARCH_SPEC.md)

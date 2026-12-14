@@ -1,3 +1,4 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 [workspace]
 resolver = "2"
 members = ["crates/*"]
@@ -5,7 +6,6 @@ members = ["crates/*"]
 # targets, as the staticlib embedded in the OpenThread RCP firmware. They are excluded so
 # host `cargo build` over the workspace doesn't try (and fail) to compile them.
 exclude = [
-    "fuzz",
     "crates/ziggurat-ncp-api",
     "crates/ziggurat-ot",
     "crates/ziggurat-phy-otlink",
@@ -16,8 +16,7 @@ version = "0.1.0"
 rust-version = "1.98"
 edition = "2024"
 license = "Apache-2.0"
-authors = []
-repository = "https://github.com/zigpy/ziggurat"
+authors = ["Ziggurat contributors", "kricha"]
 
 
 [workspace.dependencies]

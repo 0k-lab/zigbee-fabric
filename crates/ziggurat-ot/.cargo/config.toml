@@ -1,2 +1,3 @@
+# Modified for Zigbee Fabric by kricha in 2026.
 [build]
 target = "thumbv8m.main-none-eabihf"
