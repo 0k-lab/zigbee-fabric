@@ -57,8 +57,9 @@ Never restore old counter state under the same keys.
   reserved 1,024 ahead. Runtime security/table changes trigger another two-slot
   NVS generation. A commit failure resets immediately; restore never starts the
   radio until the next reservation is durable.
-- Snapshot records carry magic, generation, length and CRC32. Use the newest
-  generation. An unreadable committed slot stops restore to avoid rollback.
+- Snapshot records carry magic, generation, length and CRC32. Restore and
+  writes require [consistent alternating generations](../../docs/evidence/esp-recovery.md).
+  This cannot detect rollback of both slots together.
 - One static IPv4 peer on UDP 19790 uses the ZLS2 envelope with AES-256-GCM
   and the header as AAD. Each sender gets a separate derived key. The nonce
   is four zero bytes and a big-endian leased 64-bit counter. The receiver

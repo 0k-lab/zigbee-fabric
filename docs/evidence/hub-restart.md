@@ -65,3 +65,13 @@ The operator ran `rc-update add slot2-guard default` and checked
 `rc-update show default` and guard health. No production service was
 restarted. A full OpenRC shutdown and boot remain untested because the
 hub shares power and an OS with the production radio.
+
+## Interrupted cleanup
+
+On 2026-12-14, base `ceb3342`, the same host check passed six tests
+with a staged supervisor update. If shutdown was interrupted after
+publishing the clean-stop permission, startup can finish removing
+its matching shutdown markers under both locks. The six-file digest
+must still match. A pending permission, foreign request, active owner,
+fault or changed checkpoint blocks cleanup. This update was tested
+locally only. It cannot resume after power loss during radio operation.

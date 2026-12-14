@@ -71,6 +71,21 @@ static bool load_slot(nvs_handle_t nvs, const char *key, uint8_t *out,
     return valid;
 }
 
+static bool load_pair(nvs_handle_t nvs, state_header_t *a, state_header_t *b)
+{
+    if (!load_slot(nvs, "slot_a", NULL, 0, a) || !load_slot(nvs, "slot_b", NULL, 0, b)) {
+        return false;
+    }
+    // Writes alternate from A1. Only a fresh store or the first commit may
+    // have a missing slot. A lone later generation could be an old lease.
+    uint32_t left = a->generation, right = b->generation;
+    if (left == 0 || right == 0) {
+        return right == 0 && left <= 1;
+    }
+    uint32_t distance = left > right ? left - right : right - left;
+    return (left & 1u) && !(right & 1u) && distance == 1;
+}
+
 size_t ziggurat_platform_state_read(uint8_t *out, size_t cap)
 {
     nvs_handle_t nvs;
@@ -81,7 +96,7 @@ size_t ziggurat_platform_state_read(uint8_t *out, size_t cap)
     state_header_t a = {0}, b = {0};
     // An unreadable committed slot might contain the latest counter lease.
     // Never resume an older generation or advertise a blank node in that case.
-    if (!load_slot(nvs, "slot_a", NULL, 0, &a) || !load_slot(nvs, "slot_b", NULL, 0, &b)) {
+    if (!load_pair(nvs, &a, &b)) {
         nvs_close(nvs);
         return SIZE_MAX;
     }
@@ -102,7 +117,7 @@ bool ziggurat_platform_state_write(const uint8_t *data, size_t len)
         return false;
     }
     state_header_t a = {0}, b = {0};
-    if (!load_slot(nvs, "slot_a", NULL, 0, &a) || !load_slot(nvs, "slot_b", NULL, 0, &b)) {
+    if (!load_pair(nvs, &a, &b)) {
         nvs_close(nvs);
         return false;
     }

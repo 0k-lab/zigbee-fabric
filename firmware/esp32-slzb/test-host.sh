@@ -12,4 +12,7 @@ cc -std=c17 -Wall -Wextra -Werror -DZIGGURAT_ZLOE -I"$here/main" \
     -I"$here/../../crates/ziggurat-ot/include" "$here/main/peer_rebind.c" \
     "$here/tests/test_peer_rebind.c" -o "$out/rebind"
 "$out/rebind"
+cc -std=c17 -Wall -Wextra -Werror -I"$here/tests/mock" \
+    "$here/main/durable_state.c" "$here/tests/test_durable_state.c" -o "$out/state"
+"$out/state"
 
