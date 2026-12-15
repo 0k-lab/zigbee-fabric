@@ -107,8 +107,13 @@ class Ziggurat extends Adapter {
 
     async start() {
         check(!this.ws, "Create a fresh adapter after disconnect");
+        const subscribe = this.listenerCount("fabricIngress") > 0;
         const ws = this.ws = new WebSocket(this.url, {maxPayload: AP_FRAME_BYTES, handshakeTimeout: 4000,
+            headers: subscribe ? {"X-Fabric-Ingress":"1"} : {},
             perMessageDeflate: false, followRedirects: false});
+        ws.once("upgrade", response=>{
+            this.ingressEnabled = subscribe && response.headers["x-fabric-ingress"] === "1";
+        });
         const hello = this.watch(msg => msg.hello, 5000);
         ws.on("message", (buf, binary) => {
             try {
@@ -261,6 +266,17 @@ class Ziggurat extends Adapter {
         check(tag === 3 && cmd !== 0 && cmd !== 0x32);
         if (!this.ready) return;
         if (cmd === 0x10) this.receivedAps(b);
+        if (cmd === 0x15) {
+            check(this.ingressEnabled && b.length === 31);
+            const ap = ieee(b.subarray(0,8)), source = ieee(b.subarray(10,18));
+            const kind = ["nwk","aps","report","read_response","default_response"][b[19]];
+            const ms = Number(b.readBigUInt64LE(23));
+            check(kind && ms <= 8640000000000000 && ap !== this.identity &&
+                ap !== "0x0000000000000000" && ap !== "0xffffffffffffffff");
+            this.emit("fabricIngress", {ap,address:b.readUInt16LE(8),
+                source:source==="0x0000000000000000" ? null : source, sequence:b[18],
+                kind, endpoint:b[20], clusterID:b.readUInt16LE(21), observedAt:ms ? new Date(ms).toISOString() : null});
+        }
         if (cmd === 0x20) {
             check(b.length === 13 && b.readUInt16LE() > 0 && b.readUInt16LE() < 0xfff8);
             const device = {networkAddress: b.readUInt16LE(), ieeeAddr: ieee(b.subarray(2, 10))};

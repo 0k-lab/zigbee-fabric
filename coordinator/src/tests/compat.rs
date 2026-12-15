@@ -173,6 +173,7 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
             listener,
             coordinator.driver.stack().unwrap(),
             coordinator.driver.notifications(),
+            coordinator.ingress.clone(),
         ));
         let mut clients = Peer(
             Command::new("node")

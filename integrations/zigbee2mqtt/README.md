@@ -58,6 +58,21 @@ and the route separately with `routeStatus` (`active`, `no_active_route`,
 `unknown_hop` or `unavailable`). Missing fields in older records mean
 unknown. Neither table proves [which AP forwarded a frame](../../docs/adr/0012-fabric-panel.md#verification).
 
+## Packet ingress
+
+Attach the observer before starting the adapter. A `start` event with
+`ingress: true` means the standalone host accepted the optional
+[subscription](../../docs/evidence/ingress.md). Each `ingress` row
+names the forwarding AP as `point` and records the host time, NWK
+sequence and packet kind. A clear ZCL header may identify a report or
+reply. Encrypted APS data stays classified as `aps`. No values are logged.
+
+`matchedBy` describes the device match. An IEEE match also checks the
+short address. A short address alone (`nwk`) may be stale after reuse.
+Unknown or conflicting sources keep a null device ID. Count delivered
+ZCL events with `frame`. Counting `ingress` includes retries and control
+traffic. Older journals cannot recover this information.
+
 ## Access and state
 
 In the staged client, select `fabric` and a trusted loopback WebSocket.

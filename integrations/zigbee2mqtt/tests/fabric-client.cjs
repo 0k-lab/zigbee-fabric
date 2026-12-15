@@ -13,8 +13,9 @@ process.env.ZIGGURAT_EXPECTED_IEEE = identity("01");
 process.env.ZIGGURAT_LIGHTING = "1";
 const connect = () => new Adapter(network,{path:"ws://127.0.0.1:"+port,adapter:"ziggurat"},null,{});
 const client = connect(), monitor = connect();
-const tables = [], joins = [], reports = [], observed = [], sends = [], addresses = [];
+const arrivals = [], tables = [], joins = [], reports = [], observed = [], sends = [], addresses = [];
 const observer = new Observer((event,row)=>{
+    if (event==="ingress" && row.kind==="report") arrivals.push(row);
     if (event==="table") tables.push(row.point);
     if (["gap","routes_unavailable","table_unavailable"].includes(event)) throw Error(event+" "+row.point);
     if (event==="join_or_rejoin") joins.push(row.via);
@@ -22,10 +23,12 @@ const observer = new Observer((event,row)=>{
 
 async function trial() {
     client.on("disconnected",()=>console.error("disconnected"));
+    observer.attach(monitor);
     const [a,b] = await Promise.all([client.start(),monitor.start()]);
     assert.deepEqual([a,b],["resumed","resumed"]);
     await observer.refreshPoints(monitor);
-    observer.attach(monitor);
+    assert.equal(monitor.ingressEnabled,true);
+    assert.equal(client.ingressEnabled,false);
     assert.deepEqual([...client.accessPoints].sort(),[[2,identity("02")],[3,identity("03")]]);
     assert.equal(observer.points.size,3);
     await assert.rejects(client.request(3),/status 3/); // no remote shutdown
@@ -54,6 +57,14 @@ async function trial() {
     assert.deepEqual(reports,expected);
     assert.deepEqual(observed,expected);
     assert.notEqual(addresses[0],addresses[1]);
+    for (const [i,address] of addresses.entries()) {
+        const device = observer.devices.find(d=>d.nwk===address);
+        assert(device);
+        const rows = arrivals.filter(row=>row.id===device.id);
+        assert(rows.length>0 && rows.every(row=>row.point===observer.point(i+2) &&
+            row.clusterID===6 && row.endpoint===1 && row.observedAt));
+    }
+    console.log("Authenticated ingress verified for reports on both APs");
     if (first) fs.writeFileSync("children.json",JSON.stringify(addresses));
     else assert.deepEqual(addresses,JSON.parse(fs.readFileSync("children.json")));
     assert.deepEqual(joins,first ? [observer.point(2),observer.point(3)] : []);

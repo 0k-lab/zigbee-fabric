@@ -83,5 +83,7 @@ failed versus empty route tables and frame classification without payloads.
 A heartbeat gap or rejoin interrupts a run of missed child observations.
 The [journal](../../integrations/zigbee2mqtt/observer/observe.cjs) can now
 distinguish ZCL headers and route outcomes. Header classification does
-not verify an attribute value. Per-frame AP attribution, independent
-component health and the HTTP API remain open.
+not verify an attribute value. The [follow-up trial](../evidence/ingress.md)
+identifies the Ethernet AP for each accepted secured NWK packet. Keep
+that timeline separate from delivered ZCL events without a shared ID.
+Independent component health and the HTTP API remain open.

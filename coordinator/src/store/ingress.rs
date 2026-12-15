@@ -3,7 +3,7 @@
 //! before delivering a secured frame.
 use ziggurat_driver::zigbee_stack::Persisted;
 use ziggurat_driver::ziggurat_zigbee::nwk::frame::{
-    EncryptedNwkFrame, NwkSecurityHeaderKeyId, NwkSecurityLevel,
+    EncryptedNwkFrame, NwkFrame, NwkSecurityHeaderKeyId, NwkSecurityLevel,
 };
 use ziggurat_ieee_802154::types::{Eui64, Key, Nwk};
 use ziggurat_ieee_802154::{Ieee802154Address as Address, Ieee802154Frame};
@@ -21,7 +21,11 @@ pub(crate) enum Frame<'a> {
 
 /// None means that the local PAN is incomplete. A malformed peer packet
 /// is always a drop and never a storage fault.
-pub(crate) fn check<'a>(psdu: &[u8], rows: &'a [Persisted]) -> Option<Frame<'a>> {
+pub(crate) fn check<'a>(
+    psdu: &[u8],
+    rows: &'a [Persisted],
+    inspect: impl FnOnce(&NwkFrame),
+) -> Option<Frame<'a>> {
     let mac = match Ieee802154Frame::from_bytes_without_fcs(psdu) {
         Ok(Ieee802154Frame::Data(frame)) => frame,
         Ok(_) => return Some(Frame::Pass),
@@ -66,10 +70,14 @@ pub(crate) fn check<'a>(psdu: &[u8], rows: &'a [Persisted]) -> Option<Frame<'a>>
             || dest == Some(Address::Eui64(local)))
         || sender == local
         || seq != aux.key_sequence_number
-        || frame.decrypt(key).is_err()
     {
         return Some(Frame::Drop);
     }
+    let Ok((plain, _)) = frame.decrypt(key) else {
+        return Some(Frame::Drop);
+    };
+    // Extract metadata only. Replay checks and durable commit still follow.
+    inspect(&plain);
     Some(Frame::Authenticated {
         sender,
         counter: aux.frame_counter,

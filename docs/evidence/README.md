@@ -9,6 +9,8 @@
 | How do I stage a new guest and resume the hub AP? | [Guest package](install.md) · [Guarded restart](hub-restart.md) |
 | How did the two APs handle interruptions? | [Failover and timing](stability.md) · [Dimmer and plug setup](dimmer.md) |
 | What keeps the hub AP separate? | [Radio](hub-source-match.md) · [Transport](hub-transport.md) · [Counters](hub-counters.md) |
+| Which AP forwarded a packet? | [Authenticated ingress](ingress.md) |
+| How does a new AP prove possession? | [Setup and replacement simulation](enrollment.md) |
 | Can a remote AP change servers or firmware? | [Endpoint change](rebind.md) · [Signed app update](update.md) |
 | Can a sleepy device switch APs? | [Secured rejoin simulation](scale.md) |
 | What happens during retries or a coordinator restart? | [Delivery and Ethernet faults](delivery.md) · [Interrupted writes](recovery.md) |

@@ -9,19 +9,25 @@ covered six devices. Keep production and lab identities separate.
 
 | When | Work and acceptance criteria |
 | --- | --- |
-| Now | [Authenticated key reports](evidence/rotation.md#authenticated-ap-reports) passed offline. Establish individual Trust Center link keys, protect stored counters across key changes and test a sleeping child missing an update. Keep live rotation disabled. Track [NWK and APS limits](evidence/counter-status.md#standalone-coordinator) separately. |
+| Now | [Offline rotation](evidence/rotation.md#counter-floors-and-a-missed-update) covers rollback of all three node files. A [sleeping child rejoined](evidence/rotation.md#public-driver-rejoin) through a simulated AP with joins closed. Protect the independent records across power loss and verify individual Trust Center keys before enabling any live rotation. Track [NWK and APS limits](evidence/counter-status.md#standalone-coordinator) separately. |
 | In parallel | Compare the [two-AP pilot](evidence/lan.md#physical-transfer) with the previous 24 hours. Separate client errors, gaps in observation and device leaves. Keep the pilot running during offline work. |
-| In parallel | [Fabric Panel](adr/0012-fabric-panel.md) workflows and read-only API are proposed. Verify per-frame ingress attribution and independent component health before building the view. |
+| In parallel | Validate the [packet observer](evidence/ingress.md) on hardware after the uninterrupted test. Measure overhead, journal retention and gaps. Keep [Fabric Panel](adr/0012-fabric-panel.md) read-only in the design. |
 | Before publication | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Demonstrate attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
 | Once the repository is ready to demonstrate | Propose `fabric` to zigbee-herdsman, then propose external adapters separately. Verify with a stock client once supported. |
 | With approval | Prove isolated delivery and [power recovery](#next-test) one component at a time. |
-| Next | Test the [Ethernet AP enrollment proposal](adr/0011-ap-enrollment.md) with forged discovery, expired proofs, interrupted setup and replacement under traffic. Verify [issuance](evidence/issuance.md) on new hardware when available. |
+| Next | [AP enrollment](evidence/enrollment.md) passed in-memory TLS and replacement tests. Check compatibility across vendors, durable reservations after power loss and replacement during real traffic. Verify [issuance](evidence/issuance.md) on new hardware when available. |
 | After client compatibility | Verify [Home Assistant options](../integrations/zigbee2mqtt/README.md#home-assistant-deployment-options). Keep packaging optional. Check stable entity IDs, commands, physical reports, availability and restart. |
 | Maintenance | Allow brief downtime. Update one component at a time, check state compatibility, preserve PAN and counters and verify delivery without pairing again. Defer unattended, seamless updates. |
 | After the first public build | [Benchmark](evidence/load.md#guest-resource-limits) the coordinator alone on native amd64 at 0.5, 1 and 2 CPU, with a separate traffic generator. |
 | After the flows pass | Migrate one noncritical room first. Verify automations, coverage and recovery before moving further. Keep an explicit way back for each device. |
 
 ## Next test
+
+Preserve 24 hours of observations after the
+[second AP update](evidence/esp-port.md#physical-update). For client latency
+use a separate window after the [queue change](evidence/dimmer.md#two-channel-queue).
+Record interruptions or missing coverage before comparing the windows.
+Keep subsequent deployment and power tests separate.
 
 Verify a device using [Slot 2](evidence/hub-ap.md#live-ap) as its only
 radio path. For a separate power test, first verify the installed build
@@ -60,10 +66,10 @@ Keep failed traces and report the exact revision and workload.
 | Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. Verify a supervised restart of the new host on hardware. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
 | Recovery | [Backup verification](evidence/recovery.md#transferred-backup-verification) rejects stale archives against current stopped records. A simultaneous rollback defeats this check. Verify independent freshness and [SLZB power recovery](evidence/esp-recovery.md#startup-diagnostics). |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
-| Key rotation | [Two simulated APs](evidence/rotation.md#authenticated-ap-reports) authenticated the transition from sequence 255 to 0. Reports rely on trusted durable reads. The deployed firmware and standalone host still lack live rotation. |
+| Key rotation | The [offline witnesses](evidence/rotation.md#counter-floors-and-a-missed-update) still live in memory. Verify secure storage, link-key enrollment and sleeping devices on hardware. The deployed firmware and host lack live rotation. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
-| Diagnostics | The [observer](adr/0012-fabric-panel.md#verification) now distinguishes reports and route query outcomes in local tests. Older journals lack these fields. LQI 255 and a sampled route cannot identify the AP that forwarded a frame. |
+| Diagnostics | [Authenticated ingress](evidence/ingress.md) names the Ethernet AP for a secured NWK packet in simulation. Short addresses can be reused. APS delivery lacks a shared packet ID. Older journals cannot recover this information. |
 | ZB-DL01 | [Reporting configuration](evidence/dimmer.md) returned unsupported command for OnOff and Level. Verify state by reading. |
 | Radio coverage | Two active physical APs still need the [isolation and restart test](hardware.md#next-hardware-test). |
 | Parent change | [One physical sensor](evidence/stability.md#sensor-parent-change) changed parents after relocation. Check the reverse move, delivery gap and former parent expiry. [64 simulated moves](evidence/scale.md) forced the radio link. |

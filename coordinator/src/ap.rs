@@ -41,7 +41,7 @@ pub(crate) fn driver<P: RadioPhy>(
     db: Store,
 ) -> Result<Ziggurat<ZloePhy<P>, TokioRuntime, Storage>, Error> {
     let store = Storage::arm(db)?;
-    phy.set_ingress_guard(store.ingress())?;
+    phy.set_ingress_guard(store.ingress(None))?;
     Ok(Ziggurat::new(
         phy,
         TokioSpawner::default(),

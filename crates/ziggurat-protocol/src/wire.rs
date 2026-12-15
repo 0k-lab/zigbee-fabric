@@ -116,6 +116,8 @@ pub enum NotificationCommand {
     ApsAckConfirm = 0x12,
     BroadcastConfirm = 0x13,
     ReceivedGpdf = 0x14,
+    /// Opt-in, standalone Fabric observer only. Not an APS delivery receipt.
+    Ingress = 0x15,
     // Network membership.
     DeviceJoined = 0x20,
     DeviceLeft = 0x21,
@@ -884,6 +886,21 @@ pub struct ReceivedApsPayload {
     pub data: Vec<u8>,
 }
 
+/// Authenticated NWK arrival. No raw payload or frame counter.
+/// A zero source EUI means the NWK header omitted it.
+#[abstract_bits]
+#[derive(Debug, Clone)]
+pub struct IngressPayload {
+    pub ap: Eui64,
+    pub source: Nwk,
+    pub source_ieee: Eui64,
+    pub sequence: u8,
+    pub kind: u8,
+    pub endpoint: u8,
+    pub cluster: u16,
+    pub observed_ms: u64,
+}
+
 /// A Green Power frame received directly from a GPD, unprocessed: `data` is the stub NWK
 /// header onward, including the MIC.
 #[abstract_bits]
@@ -1234,6 +1251,7 @@ pub enum Notification {
     Hello(HelloPayload),
     LastReset(LastResetPayload),
     ReceivedAps(ReceivedApsPayload),
+    Ingress(IngressPayload),
     SendConfirm(RequestId, SendConfirmPayload),
     ApsAckConfirm(RequestId, ApsAckConfirmPayload),
     BroadcastConfirm(RequestId, BroadcastConfirmPayload),
@@ -1252,6 +1270,7 @@ impl Notification {
         let (command, request_id) = match self {
             Self::Hello(_) => (NotificationCommand::Hello, 0),
             Self::LastReset(_) => (NotificationCommand::LastReset, 0),
+            Self::Ingress(_) => (NotificationCommand::Ingress, 0),
             Self::ReceivedAps(_) => (NotificationCommand::ReceivedAps, 0),
             Self::SendConfirm(request_id, _) => (NotificationCommand::SendConfirm, *request_id),
             Self::ApsAckConfirm(request_id, _) => (NotificationCommand::ApsAckConfirm, *request_id),
@@ -1271,6 +1290,7 @@ impl Notification {
         let fits = match self {
             Self::Hello(payload) => append(&mut bytes, payload),
             Self::LastReset(payload) => append(&mut bytes, payload),
+            Self::Ingress(payload) => append(&mut bytes, payload),
             Self::ReceivedAps(payload) => append(&mut bytes, payload),
             Self::SendConfirm(_, payload) => append(&mut bytes, payload),
             Self::ApsAckConfirm(_, payload) => append(&mut bytes, payload),

@@ -2,6 +2,7 @@
 //! keys in cleartext. SHA-256 detects corruption. Replacement and rollback
 //! require a trust anchor outside this directory.
 mod codec;
+mod observation;
 pub(crate) mod pilot;
 mod replay;
 #[cfg(feature = "linux-ap")]
@@ -229,14 +230,18 @@ impl Storage {
         })
     }
 
-    pub(crate) fn ingress(&self) -> impl Fn(&[u8]) -> bool + Send + Sync + 'static {
+    pub(crate) fn ingress(
+        &self,
+        events: Option<tokio::sync::broadcast::Sender<fabric_wire::IngressPayload>>,
+    ) -> impl Fn(Option<ziggurat_ieee_802154::types::Eui64>, &[u8]) -> bool + Send + Sync + 'static
+    {
         let owner = Arc::downgrade(&self.inner);
-        move |psdu| {
+        move |peer, psdu| {
             let Some(store) = owner.upgrade() else {
                 return false;
             };
             let mut locked = store.lock().unwrap();
-            require_durable(locked.receive(psdu))
+            require_durable(locked.receive_from(psdu, peer.zip(events.as_ref())))
         }
     }
 }

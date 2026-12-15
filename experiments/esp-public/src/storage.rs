@@ -192,7 +192,7 @@ fn durable<T>(result: Result<T>) -> T {
 
 fn accept(state: &mut Restored, psdu: &[u8]) -> Result<bool> {
     use ingress::Frame;
-    let (sender, counter) = match ingress::check(psdu, &state.rows).ok_or(INVALID)? {
+    let (sender, counter) = match ingress::check(psdu, &state.rows, |_| {}).ok_or(INVALID)? {
         Frame::Pass => return Ok(true),
         Frame::Drop => return Ok(false),
         Frame::Authenticated {

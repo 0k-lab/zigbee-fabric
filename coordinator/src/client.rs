@@ -40,6 +40,7 @@ pub(crate) async fn serve(
     listener: TcpListener,
     stack: Arc<Stack>,
     mut events: Subscription,
+    ingress: broadcast::Sender<wire::IngressPayload>,
 ) -> Result<(), Error> {
     let mut clients = FuturesUnordered::new();
     let joins = Arc::new(Mutex::new(JoinRoutes::default()));
@@ -55,7 +56,7 @@ pub(crate) async fn serve(
             result = listener.accept() => {
                 let (tcp, _) = result?;
                 if clients.len() < 16 {
-                    clients.push(connection(tcp, stack.clone(), joins.clone(), frames.subscribe()));
+                    clients.push(connection(tcp, stack.clone(), joins.clone(), frames.subscribe(), &ingress));
                 }
             }
             Some(_) = clients.next(), if !clients.is_empty() => {
@@ -75,22 +76,34 @@ async fn connection(
     stack: Arc<Stack>,
     joins: Arc<Mutex<JoinRoutes>>,
     mut frames: broadcast::Receiver<Vec<u8>>,
+    ingress: &broadcast::Sender<wire::IngressPayload>,
 ) -> Result<(), Error> {
     tcp.set_nodelay(true)?;
     let host = tcp.local_addr()?.to_string();
     let config = WebSocketConfig::default()
         .max_message_size(Some(4096))
         .max_frame_size(Some(4096));
+    let mut arrivals = None;
     let mut socket = timeout(
         TIMEOUT,
         accept_hdr_async_with_config(
             tcp,
-            move |req: &Request, response: Response| {
+            |req: &Request, mut response: Response| {
                 if req.headers().contains_key("origin")
                     || req.headers().get("host").is_none_or(|v| v != host.as_str())
                     || req.uri() != "/"
                 {
                     return Err(Response::builder().status(403).body(None).unwrap());
+                }
+                if req
+                    .headers()
+                    .get("x-fabric-ingress")
+                    .is_some_and(|v| v == "1")
+                {
+                    arrivals = Some(ingress.subscribe());
+                    response
+                        .headers_mut()
+                        .insert("x-fabric-ingress", "1".parse().unwrap());
                 }
                 Ok(response)
             },
@@ -107,6 +120,12 @@ async fn connection(
     let wake = sends.wake();
     loop {
         tokio::select! {
+            // A lagged observer reconnects with an explicit gap. Its queue
+            // cannot suppress ordinary notifications to unrelated clients.
+            Some(event) = async { Some(arrivals.as_mut()?.recv().await) }, if arrivals.is_some() => {
+                let frame = wire::Notification::Ingress(event?).frame().ok_or("invalid ingress")?;
+                write(&mut socket, frame).await?;
+            }
             frame = frames.recv() => write(&mut socket, frame?).await?,
             _ = wake.notified() => {
                 while let Some(confirm) = sends.next_confirm() {

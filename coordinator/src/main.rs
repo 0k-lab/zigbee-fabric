@@ -151,6 +151,7 @@ fn application() -> Application {
 struct Coordinator {
     driver: Arc<Ziggurat<Host, TokioRuntime, Storage>>,
     task: JoinHandle<()>,
+    ingress: tokio::sync::broadcast::Sender<fabric_wire::IngressPayload>,
 }
 
 impl Coordinator {
@@ -185,7 +186,8 @@ impl Coordinator {
         let registered = host.managed_ap_ids().ok_or("missing AP registry")?;
         store.filter_routes(|hop| registered.iter().any(|p| p.0 == hop))?;
         let store = Storage::arm(store)?;
-        host.set_ingress_guard(store.ingress())?;
+        let (ingress, _) = tokio::sync::broadcast::channel(256);
+        host.set_ingress_guard(store.ingress(Some(ingress.clone())))?;
         host.set_extended_pan_id(pan.extended);
         let driver = Arc::new(Ziggurat::new(
             Arc::new(host),
@@ -195,7 +197,11 @@ impl Coordinator {
         ));
         let runner = driver.clone();
         let task = tokio::spawn(async move { runner.run().await });
-        let mut this = Self { driver, task };
+        let mut this = Self {
+            driver,
+            task,
+            ingress,
+        };
         tokio::select! {
             r = this.driver.start() => { r?; }
             _ = &mut this.task => return Err("driver stopped during startup".into()),
@@ -408,7 +414,7 @@ async fn run(
         } => Err("AP watcher stopped".into()),
         result = async {
             match listener {
-                Some(socket) => client::serve(socket,stack,events).await,
+                Some(socket) => client::serve(socket,stack,events,host.ingress.clone()).await,
                 None => std::future::pending().await,
             }
         } => result,

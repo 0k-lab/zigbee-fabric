@@ -56,7 +56,7 @@ fn public_rx_stays_closed_before_enrollment() {
     // no storage owner, even that frame must stay out of the RX queues.
     let ack = [2, 0, 37];
     assert!(matches!(
-        crate::ingress::check(&ack, &[]),
+        crate::ingress::check(&ack, &[], |_| {}),
         Some(crate::ingress::Frame::Pass)
     ));
     assert!(!crate::storage::receive(&ack));

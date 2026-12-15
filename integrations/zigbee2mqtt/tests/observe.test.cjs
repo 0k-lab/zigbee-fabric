@@ -54,6 +54,7 @@ test("live adapter decodes join parent, leave reason, LQI child and active route
     const {observer,events}=create();
     observer.attach(a);
     await a.start();
+    assert.equal(a.ingressEnabled,false); // an older coordinator ignores the subscription
     await observer.refreshPoints(a);
     lab.override=({ws,reply,confirm,nwk,cluster,data})=>{
         const entry=cluster===0x31 ? [...network.extendedPanID,128,112,96,80,64,48,32,16,225,50,18,0,1,183] :
@@ -272,4 +273,20 @@ test("a new owner of a short address cannot inherit an in-flight route",async()=
     const rows=events.filter(e=>e.event==="snapshot");
     assert.equal(rows.length,2);
     assert(rows.every(r=>!r.complete && r.hop==="unknown" && r.routeStatus==="unavailable"));
+});
+
+test("ingress is independent of APS delivery and never attributes a conflicting short address",()=>{
+    const {observer,events}=create();
+    const bus=new EventEmitter();
+    observer.attach(bus);
+    const ap="0x0404040404040404";
+    const row={ap,address:addr,sequence:7,kind:"report",endpoint:1,clusterID:6,observedAt:"2026-12-15T21:00:00.000Z"};
+    for (const source of [plug,null,"0x0505050505050505"]) bus.emit("fabricIngress",{...row,source});
+    assert.deepEqual(events.map(e=>[e.event,e.id,e.matchedBy]),[
+        ["ingress","sensor","ieee"],["ingress","sensor","nwk"],["ingress",null,null]]);
+    assert(events.every(e=>/^ap_[0-9a-f]{16}$/.test(e.point) && e.point===events[0].point));
+    assert(!JSON.stringify(events).includes("0x"));
+    assert.equal(observer.devices[0].frames,0);
+    bus.emit("zclPayload",{address:addr,endpoint:1,clusterID:6});
+    assert.deepEqual(events.at(-1),{event:"frame",id:"sensor",endpoint:1,clusterID:6,kind:"unknown"});
 });

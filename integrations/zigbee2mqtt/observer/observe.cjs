@@ -39,6 +39,10 @@ function frameKind(header) {
     }
 }
 
+function apName(ieee) {
+    return "ap_"+createHash("sha256").update(ieee).digest("hex").slice(0,16);
+}
+
 class Observer {
     constructor(write,aliases=new Map(),infrastructure=[],pan) {
         this.write=write;
@@ -66,7 +70,7 @@ class Observer {
         for (const [nwk,ieee] of inventory) {
             // Stable across address changes and process restarts, without
             // copying infrastructure EUIs to the event journal.
-            const name=adapter.legacyPilot?"slzb":"ap_"+createHash("sha256").update(ieee).digest("hex").slice(0,16);
+            const name=adapter.legacyPilot?"slzb":apName(ieee);
             assert(!names.has(name) && (adapter.legacyPilot || !this.ids.has(name)));
             names.add(name);
             points.set(nwk,name);
@@ -131,6 +135,13 @@ class Observer {
             this.devices.find(d=>d.nwk===nwk && d.router)?.id ?? "unknown";
     }
     attach(adapter) {
+        // A secured NWK arrival precedes APS deduplication. Never attach the
+        // last arrival to a later ZCL event, even if its address is identical.
+        adapter.on("fabricIngress",({ap,address,source,sequence,kind,endpoint,clusterID,observedAt})=>{
+            const d=this.devices.find(d=>d.nwk===address && (!source || d.ieee===source));
+            this.write("ingress",{point:apName(ap),id:d?.id ?? null,
+                matchedBy:d ? (source ? "ieee" : "nwk") : null,sequence,kind,endpoint,clusterID,observedAt});
+        });
         adapter.on("labJoin",({ieeeAddr,networkAddress,parent,type})=>{
             const router=type===1 ? true : type===2 ? false : null;
             const d=this.identify(ieeeAddr,networkAddress,router,"join");
@@ -299,10 +310,10 @@ async function observe({network,coordinator,slzb,seconds},write,aliases,local=fa
     process.once("SIGINT",cancel);
     adapter.once("disconnected",()=>{write("gap",{});cancel();});
     try {
+        monitor.attach(adapter);
         await adapter.start();
         await monitor.refreshPoints(adapter);
-        monitor.attach(adapter);
-        write("start",{});
+        write("start",{ingress:adapter.ingressEnabled===true});
         let last=Date.now();
         while (!controller.signal.aborted && Date.now()<stop) {
             const now=Date.now();

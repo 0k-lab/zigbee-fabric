@@ -651,3 +651,27 @@ test("ZB-DL01 only falls back after a matching unsupported command and a valid d
     await assert.rejects(configure(),/status 130/);
     assert.equal(reads,3);
 });
+
+test("ingress requires negotiation, fixed metadata and a valid AP, kind and timestamp",async()=>{
+    const a=await create("ws://127.0.0.1:9999");
+    a.hello=a.ready=true;
+    a.identity=expected;
+    const logged=[];
+    a.on("fabricIngress",e=>logged.push(e));
+    const frame=Buffer.alloc(34);
+    frame.set([0x15,3,0,1,2,3,4,5,6,7,9]);
+    frame.writeUInt16LE(addr,11);
+    frame.writeBigUInt64LE(BigInt(plug),13);
+    frame.set([9,3,2,6,0],21);
+    frame.writeBigUInt64LE(1001n,26);
+    assert.throws(()=>a.receive(frame));
+    a.ingressEnabled=true;
+    assert.throws(()=>a.receive(frame.subarray(0,33)));
+    assert.throws(()=>a.receive(Buffer.concat([frame,Buffer.from([0])])));
+    assert.throws(()=>a.receive(Buffer.from(frame).fill(0,3,11)));
+    assert.throws(()=>a.receive(Buffer.from(frame).fill(255,22,23)));
+    assert.throws(()=>a.receive(Buffer.from(frame).fill(255,26)));
+    a.receive(frame);
+    assert.deepEqual(logged,[{ap:"0x0907060504030201",address:addr,source:plug,sequence:9,kind:"read_response",
+        endpoint:2,clusterID:6,observedAt:"1970-01-01T00:00:01.001Z"}]);
+});

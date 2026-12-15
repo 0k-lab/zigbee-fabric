@@ -356,7 +356,7 @@ fn simultaneous_copies_only_advance_once() {
     let dir = fixture.path();
     crate::tests::create_pan(&dir);
     let db = storage(Store::open(&dir).unwrap());
-    let receive = db.ingress();
+    let receive = db.ingress(None);
     let frame = secured(2, 1, &ziggurat_sim::network::CREDENTIALS.network_key, 0);
     let gate = Barrier::new(8);
     let count = std::thread::scope(|scope| {
@@ -364,7 +364,7 @@ fn simultaneous_copies_only_advance_once() {
             .map(|_| {
                 scope.spawn(|| {
                     gate.wait();
-                    receive(&frame)
+                    receive(None, &frame)
                 })
             })
             .collect();
@@ -375,7 +375,7 @@ fn simultaneous_copies_only_advance_once() {
     });
     assert_eq!(count, 1);
     drop(db);
-    assert!(!receive(&frame));
+    assert!(!receive(None, &frame));
     assert!(!Store::open(&dir).unwrap().receive(&frame).unwrap());
 }
 
@@ -416,7 +416,7 @@ async fn stalled_aps_commit_stops_before_ccm_and_replay_survives_exit() {
         }
         let mut db = Storage::arm(store).unwrap();
         assert!(Limits::install(&db.load().await).is_err());
-        let receive = db.ingress();
+        let receive = db.ingress(None);
         let packet = secured(2, 17, &CREDENTIALS.network_key, 0);
         let key = Key([6; 16]);
         let mut aps = ApsSecurity::new(key.clone(), Eui64([1; 8]));
@@ -440,8 +440,8 @@ async fn stalled_aps_commit_stops_before_ccm_and_replay_survives_exit() {
                 .to_bytes()
         };
         if mode == "restart" {
-            assert!(!receive(&packet));
-            assert!(receive(&secured(2, 18, &CREDENTIALS.network_key, 0)));
+            assert!(!receive(None, &packet));
+            assert!(receive(None, &secured(2, 18, &CREDENTIALS.network_key, 0)));
             let rows = db.load().await;
             assert!(
                 rows.iter()
@@ -456,10 +456,10 @@ async fn stalled_aps_commit_stops_before_ccm_and_replay_survives_exit() {
             return;
         }
         if mode == "disk_error" {
-            receive(&packet);
+            receive(None, &packet);
             panic!("failed replay write returned");
         }
-        assert!(receive(&packet));
+        assert!(receive(None, &packet));
         db.commit(P::NwkFrameCounter(8192)).await;
         db.commit(P::ApsFrameCounter(4096)).await;
         aps.restore_outgoing_frame_counter(4094);
@@ -610,4 +610,37 @@ fn pilot_conversion_preserves_leases_and_rejects_ambiguous_state() {
         change(&mut bad);
         assert!(try_import(&encode(&bad)).is_err());
     }
+}
+
+#[test]
+fn ingress_only_publishes_durable_authenticated_arrivals() {
+    use tokio::sync::broadcast::{channel, error::TryRecvError};
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    crate::tests::create_pan(&dir);
+    let mut db = Store::open(&dir).unwrap();
+    let (tx, mut rx) = channel(2);
+    let ap = Eui64([3; 8]);
+    let tap = Some((ap, &tx));
+    let packet = |counter| {
+        secured(
+            2,
+            counter,
+            &ziggurat_sim::network::CREDENTIALS.network_key,
+            0,
+        )
+    };
+    let mut bad = packet(5);
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(!db.receive_from(&bad, tap).unwrap());
+    assert!(db.receive_from(&[2, 0, 37], tap).unwrap()); // unsecured MAC ACK
+    assert!(db.receive_from(&packet(4), None).unwrap()); // no Ethernet peer
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert!(db.receive_from(&packet(5), tap).unwrap());
+    let event = rx.try_recv().unwrap();
+    assert_eq!((event.ap, event.source, event.sequence), (ap, Nwk(2), 4));
+    assert!(!db.receive_from(&packet(5), tap).unwrap());
+    fs::rename(&dir, fixture.0.join("moved")).unwrap();
+    assert!(db.receive_from(&packet(6), tap).is_err());
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }

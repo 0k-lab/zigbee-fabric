@@ -350,7 +350,7 @@ struct Shared {
     #[cfg(public_phy)]
     observers: Vec<(mpsc::Sender<RxFrame>, u64)>,
     #[cfg(public_phy)]
-    ingress: Option<Box<dyn Fn(&[u8]) -> bool + Send + Sync>>,
+    ingress: Option<Box<dyn Fn(Option<Eui64>, &[u8]) -> bool + Send + Sync>>,
     mdns_fullname: Option<String>,
     /// Coordinators seen on the backbone (mDNS `role=coordinator`), kept even before
     /// we have an identity of our own: satellites bootstrap from them
@@ -376,11 +376,11 @@ impl Shared {
     // Reserve the driver's queue first, then validate once for every
     // listener. A lagging diagnostic client cannot stall a device poll.
     #[cfg(public_phy)]
-    fn accept(&mut self, frame: &RxFrame) -> bool {
+    fn accept(&mut self, peer: Option<Eui64>, frame: &RxFrame) -> bool {
         if self
             .ingress
             .as_ref()
-            .is_some_and(|accept| !accept(&frame.psdu))
+            .is_some_and(|accept| !accept(peer, &frame.psdu))
         {
             return false;
         }
@@ -684,10 +684,11 @@ impl<P: RadioPhy> ZloePhy<P> {
 
     /// Check managed frames in the blocking receive worker after reserving
     /// queue space and before delivery to either the driver or observers.
+    /// Managed Ethernet carries the session-bound peer EUI. Local RF has none.
     #[cfg(public_phy)]
     pub fn set_ingress_guard(
         &self,
-        check: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
+        check: impl Fn(Option<Eui64>, &[u8]) -> bool + Send + Sync + 'static,
     ) -> std::io::Result<()> {
         let mut state = self.shared.lock();
         if (!self.ethernet_only && self.router.is_none())
@@ -1381,7 +1382,7 @@ fn process_datagram(
             {
                 let state = &mut *shared;
                 let slot = state.rx_tx.as_ref()?.clone().try_reserve_owned().ok()?;
-                if !state.accept(&frame) {
+                if !state.accept(Some(header.eui64), &frame) {
                     return None;
                 }
                 slot.send(frame);
@@ -2489,7 +2490,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                 }
                 let Ok(slot) = tx.reserve().await else { break };
                 #[cfg(public_phy)]
-                if !shared.lock().accept(&frame) {
+                if !shared.lock().accept(None, &frame) {
                     continue;
                 }
                 slot.send(frame);
