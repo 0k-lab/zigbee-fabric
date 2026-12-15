@@ -16,7 +16,6 @@ use core::time::Duration;
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
-use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use ziggurat_ieee_802154::types::{Eui64, Nwk};
 use ziggurat_phy::{RadioConfig, RadioError, RadioPhy, Receiver, RxFrame, TxFrame, TxResult};
@@ -26,6 +25,8 @@ use ziggurat_zloe_core::{
 };
 
 use crate::platform;
+#[cfg(public_phy)]
+use fabric_wire as ziggurat_protocol;
 
 /// A peer's IPv6 address and UDP port.
 #[repr(C)]
@@ -65,7 +66,30 @@ unsafe extern "C" {
 }
 
 const BACKBONE_RX_DEPTH: usize = 16;
-static BACKBONE_RX: Channel<CriticalSectionRawMutex, RxFrame, BACKBONE_RX_DEPTH> = Channel::new();
+#[cfg(public_phy)]
+#[path = "zloe/public_rx.rs"]
+mod backbone;
+
+#[cfg(not(public_phy))]
+mod backbone {
+    use super::{CriticalSectionRawMutex, RxFrame, BACKBONE_RX_DEPTH};
+    use embassy_sync::channel::{Channel, Receiver};
+
+    static RX: Channel<CriticalSectionRawMutex, RxFrame, BACKBONE_RX_DEPTH> = Channel::new();
+    pub type Reader = Receiver<'static, CriticalSectionRawMutex, RxFrame, BACKBONE_RX_DEPTH>;
+
+    pub fn subscribe() -> Reader {
+        RX.receiver()
+    }
+
+    pub fn ready() -> bool {
+        !RX.is_full()
+    }
+
+    pub fn enqueue(frame: RxFrame) -> bool {
+        RX.try_send(frame).is_ok()
+    }
+}
 
 pub struct Lock(BlockingMutex<CriticalSectionRawMutex, RefCell<ZloeState>>);
 
@@ -236,12 +260,13 @@ impl<P: RadioPhy> ZloePhy<P> {
 /// The radio's and the backbone's received frames on one stream.
 pub struct ZloeRx<R> {
     inner: R,
+    backbone: backbone::Reader,
 }
 
 impl<R: Receiver<RxFrame>> Receiver<RxFrame> for ZloeRx<R> {
     async fn recv(&mut self) -> Option<RxFrame> {
         loop {
-            match select(self.inner.recv(), BACKBONE_RX.receive()).await {
+            match select(self.inner.recv(), self.backbone.receive()).await {
                 Either::First(None) => return None,
                 Either::First(Some(frame)) => {
                     if core_ref().is_none_or(|core| core.keep_air_frame(&frame.psdu)) {
@@ -258,6 +283,16 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     type Exclusive<'a> = P::Exclusive<'a>;
     type RxStream = ZloeRx<P::RxStream>;
     type ResetStream = P::ResetStream;
+
+    #[cfg(public_phy)]
+    async fn hw_eui64(&self) -> Result<Eui64, RadioError> {
+        self.inner.hw_eui64().await
+    }
+
+    #[cfg(public_phy)]
+    async fn set_tx_power(&self, dbm: i8) -> Result<(), RadioError> {
+        self.inner.set_tx_power(dbm).await
+    }
 
     async fn reset(&self) -> Result<(), RadioError> {
         self.inner.reset().await
@@ -313,6 +348,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
     fn subscribe_rx(&self) -> Self::RxStream {
         ZloeRx {
             inner: self.inner.subscribe_rx(),
+            backbone: backbone::subscribe(),
         }
     }
 
@@ -363,7 +399,7 @@ pub unsafe extern "C" fn ziggurat_zloe_datagram(
                 if header.flags & !FLAG_ACK_REQUEST == 0
                     && body.len() <= MAX_PHY_PACKET_SIZE - FCS_LENGTH
                     && MacHeader::parse(body).is_some()
-                    && !BACKBONE_RX.is_full() => {}
+                    && backbone::ready() => {}
             _ => return,
         }
     }
@@ -373,7 +409,7 @@ pub unsafe extern "C" fn ziggurat_zloe_datagram(
         },
         Inbound::Data { frame, reply } => {
             if let Some(frame) = frame {
-                if BACKBONE_RX.try_send(frame).is_err() {
+                if !backbone::enqueue(frame) {
                     return;
                 }
             }

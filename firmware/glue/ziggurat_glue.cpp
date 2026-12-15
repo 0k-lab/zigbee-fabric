@@ -129,8 +129,14 @@ void handleRxDone(otInstance *aInstance, otRadioFrame *aFrame, otError aError)
     }
 
     // OT frames include the 2-byte FCS; ziggurat PSDUs never do.
+#if defined(ZIGGURAT_PUBLIC_PHY)
+    ziggurat_public_radio_rx(aFrame->mPsdu, aFrame->mLength - 2, aFrame->mChannel,
+                             aFrame->mInfo.mRxInfo.mRssi, aFrame->mInfo.mRxInfo.mLqi,
+                             aFrame->mInfo.mRxInfo.mTimestamp, aFrame->mInfo.mRxInfo.mAckedWithFramePending);
+#else
     ziggurat_radio_rx(aFrame->mPsdu, aFrame->mLength - 2, aFrame->mChannel, aFrame->mInfo.mRxInfo.mRssi,
                       aFrame->mInfo.mRxInfo.mLqi, aFrame->mInfo.mRxInfo.mTimestamp);
+#endif
 }
 
 void handleTxDone(otInstance *aInstance, otRadioFrame *aFrame, otRadioFrame *aAckFrame, otError aError)
@@ -603,12 +609,27 @@ static otError enableRaw(otInstance *inst)
 #endif
 }
 
+#if defined(ZIGGURAT_PUBLIC_PHY)
+constexpr int8_t kApPowerDbm = -10;
+
+extern "C" int32_t ziggurat_platform_radio_set_tx_power(int8_t dbm)
+{
+    return dbm == kApPowerDbm ? status(otPlatRadioSetTransmitPower(instance(), dbm)) : -1;
+}
+#endif
+
 extern "C" int32_t ziggurat_platform_radio_configure(const ziggurat_radio_config_t *config)
 {
     otInstance  *inst = instance();
     otExtAddress ext;
     otError      error = OT_ERROR_NONE;
 
+#if defined(ZIGGURAT_PUBLIC_PHY)
+    if (config->tx_power_dbm != kApPowerDbm)
+    {
+        return -1;
+    }
+#endif
     memcpy(ext.m8, config->extended_address, sizeof(ext.m8));
 
     SuccessOrExit(error = enableRaw(inst));

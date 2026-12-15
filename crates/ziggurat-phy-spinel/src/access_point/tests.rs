@@ -40,9 +40,13 @@ async fn exercise(fault: Fault) {
     let factory = Eui64::from_be_bytes(FACTORY);
     let local = Eui64::from_be_bytes(AP);
     let pins = ApIdentity::new(factory, local).unwrap();
+    #[cfg(public_phy)]
+    let phy = SpinelPhy::<TokioRuntime>::access_point(pins, -10);
+    #[cfg(not(public_phy))]
     let phy = SpinelPhy::<TokioRuntime>::access_point(pins);
     let config = RadioConfig {
         channel: 25,
+        #[cfg(not(public_phy))]
         tx_power: -10,
         short_address: Nwk(0x1234),
         extended_address: if fault == Fault::WrongMac {
@@ -221,6 +225,12 @@ async fn exercise(fault: Fault) {
         assert!(phy.transmit(frame(None)).await.is_err());
         phy.reset().await.unwrap();
         resets.recv().await.unwrap();
+        #[cfg(public_phy)]
+        if fault == Fault::ChangedRadio {
+            assert!(phy.hw_eui64().await.is_err());
+        } else {
+            assert_eq!(phy.hw_eui64().await.unwrap(), factory);
+        }
         let started = phy.reconfigure(&config).await;
         if success {
             started.unwrap();
@@ -229,6 +239,11 @@ async fn exercise(fault: Fault) {
                 resets.recv().await.unwrap();
                 assert!(phy.transmit(frame(None)).await.is_err());
                 phy.reconfigure(&config).await.unwrap();
+            }
+            #[cfg(public_phy)]
+            {
+                phy.set_tx_power(-10).await.unwrap();
+                assert!(phy.set_tx_power(0).await.is_err());
             }
             assert!(phy.lock().await.set_channel(13).await.is_err());
             assert!(

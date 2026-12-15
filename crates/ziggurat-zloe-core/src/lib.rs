@@ -588,6 +588,9 @@ impl ZloeState {
                 psdu,
                 channel: identity.channel,
                 rssi: BACKBONE_RSSI,
+                // No over-the-air ACK was sent for an Ethernet frame.
+                #[cfg(public_phy)]
+                acked_frame_pending: false,
                 lqi,
                 timestamp_us: 0,
             })

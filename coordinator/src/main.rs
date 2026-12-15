@@ -1,5 +1,7 @@
 //! Standalone Fabric coordinator. Never load a historical pilot backup here.
 extern crate alloc;
+#[cfg(feature = "linux-ap")]
+mod ap;
 mod client;
 mod guard;
 mod lan;
@@ -243,6 +245,10 @@ impl Drop for Coordinator {
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "linux-ap")]
+    if args.first().is_some_and(|arg| arg == "ap") {
+        return ap::run(args).await;
+    }
     match args.as_slice() {
         [cmd, rest @ ..] if cmd == "check-pilot" => store::pilot::run(rest, false)?,
         [cmd, rest @ ..] if cmd == "archive-pilot" => store::pilot::run(rest, true)?,

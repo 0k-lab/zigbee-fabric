@@ -274,6 +274,34 @@ fn secured(sender: u8, counter: u32, key: &Key, seq: u8) -> Vec<u8> {
     mac
 }
 
+#[cfg(feature = "linux-ap")]
+#[test]
+fn router_replay_survives_import_and_reopen() {
+    let f = Fixture::new();
+    let dir = f.path();
+    let tc = Eui64([3; 8]);
+    let mut snapshot = router::fixture();
+    snapshot.replay.push(fabric_wire::NwkReplayEntry {
+        sender: tc,
+        frame_counter: 41,
+    });
+    let (rows, replay) = router::convert(&snapshot, tc).unwrap();
+    let mut db = Store::create_with_replay(&dir, rows, replay).unwrap();
+    let frame = |counter, dst: u16| {
+        let mut bytes = secured(3, counter, &snapshot.config.state.network_key, 0);
+        bytes[3..5].copy_from_slice(&snapshot.config.state.pan_id.0.to_le_bytes());
+        bytes[5..7].copy_from_slice(&dst.to_le_bytes());
+        bytes
+    };
+    assert!(!db.receive(&frame(41, 2)).unwrap());
+    assert!(!db.receive(&frame(42, 0)).unwrap());
+    assert!(db.receive(&frame(42, 2)).unwrap());
+    drop(db);
+    let mut db = Store::open(&dir).unwrap();
+    assert!(!db.receive(&frame(42, 2)).unwrap());
+    assert!(db.receive(&frame(43, 2)).unwrap());
+}
+
 #[test]
 fn replay_is_authenticated_and_scoped_to_sender_and_key() {
     use ziggurat_sim::network::CREDENTIALS;

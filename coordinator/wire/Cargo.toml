@@ -7,7 +7,7 @@ publish = false
 
 # Share the pilot wire format without pulling in its driver.
 [lib]
-path = "../../crates/ziggurat-protocol/src/wire.rs"
+path = "lib.rs"
 
 [features]
 default = ["managed-info"]

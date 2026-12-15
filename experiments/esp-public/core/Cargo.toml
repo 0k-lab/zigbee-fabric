@@ -1,0 +1,15 @@
+[package]
+name = "ziggurat-zloe-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+build = "../../../coordinator/build.rs"
+
+[lib]
+path = "../../../crates/ziggurat-zloe-core/src/lib.rs"
+
+[dependencies]
+ziggurat-ieee-802154.workspace = true
+ziggurat-phy.workspace = true
+tracing = { version = "0.1", default-features = false }

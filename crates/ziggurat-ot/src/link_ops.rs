@@ -10,6 +10,9 @@ use ziggurat_phy_otlink::LinkOps;
 
 use crate::platform::{self, ZigguratRadioConfig};
 
+#[cfg(all(feature = "esp-idf", feature = "zloe"))]
+const AP_POWER_DBM: i8 = -10;
+
 pub struct PlatformLinkOps;
 
 pub static LINK_OPS: PlatformLinkOps = PlatformLinkOps;
@@ -24,13 +27,17 @@ fn check(status: i32, what: &str) -> Result<(), RadioError> {
 
 impl LinkOps for PlatformLinkOps {
     fn configure(&self, config: &RadioConfig) -> Result<(), RadioError> {
+        #[cfg(not(public_phy))]
+        let tx_power_dbm = config.tx_power;
+        #[cfg(public_phy)]
+        let tx_power_dbm = AP_POWER_DBM;
         #[cfg(all(feature = "esp-idf", feature = "zloe"))]
-        if config.tx_power != -10 || !(11..=26).contains(&config.channel) {
+        if tx_power_dbm != AP_POWER_DBM || !(11..=26).contains(&config.channel) {
             return Err(RadioError::Other(String::from("outside lab RF limits")));
         }
         let raw = ZigguratRadioConfig {
             channel: config.channel,
-            tx_power_dbm: config.tx_power,
+            tx_power_dbm,
             short_address: config.short_address.as_u16(),
             pan_id: config.pan_id.0,
             extended_address: config.extended_address.to_be_bytes(),
@@ -40,6 +47,24 @@ impl LinkOps for PlatformLinkOps {
         check(
             unsafe { platform::ziggurat_platform_radio_configure(&raw) },
             "radio_configure failed",
+        )
+    }
+
+    #[cfg(public_phy)]
+    fn hw_eui64(&self) -> Eui64 {
+        let mut bytes = [0; 8];
+        unsafe { platform::ziggurat_platform_hw_eui64(bytes.as_mut_ptr()) };
+        Eui64::from_be_bytes(bytes)
+    }
+
+    #[cfg(public_phy)]
+    fn set_tx_power(&self, dbm: i8) -> Result<(), RadioError> {
+        if dbm != AP_POWER_DBM {
+            return Err(RadioError::Rejected(String::from("outside lab RF limits")));
+        }
+        check(
+            unsafe { platform::ziggurat_platform_radio_set_tx_power(dbm) },
+            "radio_set_tx_power failed",
         )
     }
 

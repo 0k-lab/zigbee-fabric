@@ -69,7 +69,7 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| AP dependencies | Both AP targets [build with the public runtime and MAC](evidence/upstream.md#ap-dependencies). Test RF delivery on those builds with approval. Preserve Spinel reply validation and router recovery when replacing more of the fork. |
+| AP dependencies | The [Linux AP](evidence/linux-ap.md) passed a simulated planned restart on the public driver. Verify Slot 2 supervision and physical delivery with approval. The [ESP32-S3 probe](evidence/esp-port.md) still needs durable storage, runtime counter and replay guards and full firmware integration. |
 | Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. Verify a supervised restart of the new host on hardware. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |

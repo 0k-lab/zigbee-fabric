@@ -373,6 +373,30 @@ struct Shared {
 }
 
 impl Shared {
+    // Reserve the driver's queue first, then validate once for every
+    // listener. A lagging diagnostic client cannot stall a device poll.
+    #[cfg(public_phy)]
+    fn accept(&mut self, frame: &RxFrame) -> bool {
+        if self
+            .ingress
+            .as_ref()
+            .is_some_and(|accept| !accept(&frame.psdu))
+        {
+            return false;
+        }
+        self.observers
+            .retain_mut(|(tx, dropped)| match tx.try_send(frame.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    *dropped = dropped.saturating_add(1);
+                    tracing::debug!(dropped = *dropped, "ZLOE observer lagged");
+                    true
+                }
+            });
+        true
+    }
+
     /// What frames from a backbone peer report: a datagram arrived, so the link works,
     /// at the configured cost. Unanswered sends do not lower it: a score kept from them
     /// would stick, as a costly link is no longer used and never earns a success back.
@@ -457,13 +481,13 @@ enum Enrollment {
     AccessPoints(Vec<Zls2Peer>),
     #[cfg(public_phy)]
     Lan(Vec<Zls2Peer>, Ipv4Addr, Eui64),
-    Coordinator(Zls2Peer, Eui64, Nwk),
+    Coordinator(Zls2Peer, Eui64, Nwk, #[cfg(public_phy)] Ipv4Addr),
 }
 
 #[cfg(public_phy)]
 fn public_bind(enrollment: Option<&Enrollment>) -> Ipv4Addr {
     match enrollment {
-        Some(Enrollment::Lan(_, local, _)) => *local,
+        Some(Enrollment::Lan(_, local, _) | Enrollment::Coordinator(_, _, _, local)) => *local,
         _ => Ipv4Addr::LOCALHOST,
     }
 }
@@ -666,7 +690,10 @@ impl<P: RadioPhy> ZloePhy<P> {
         check: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
     ) -> std::io::Result<()> {
         let mut state = self.shared.lock();
-        if !self.ethernet_only || state.rx_tx.is_some() || state.ingress.is_some() {
+        if (!self.ethernet_only && self.router.is_none())
+            || state.rx_tx.is_some()
+            || state.ingress.is_some()
+        {
             return Err(std::io::Error::other("guard requires an idle managed PHY"));
         }
         state.ingress = Some(Box::new(check));
@@ -719,10 +746,13 @@ impl<P: RadioPhy> ZloePhy<P> {
     /// owner must verify the PAN and reserve Zigbee counters separately.
     pub async fn new_router(
         inner: P,
+        #[cfg(public_phy)] local: Ipv4Addr,
         coordinator: Zls2Peer,
         router_eui: Eui64,
         router_nwk: Nwk,
     ) -> std::io::Result<Self> {
+        #[cfg(public_phy)]
+        Zls2Peer::check_lan(local, router_eui, std::slice::from_ref(&coordinator))?;
         const PORT: u16 = 19790;
         if !matches!(coordinator.addr, SocketAddr::V4(a) if a.port() == PORT
             && a.ip().is_private() && !matches!(a.ip().octets()[3], 0 | 255))
@@ -734,13 +764,18 @@ impl<P: RadioPhy> ZloePhy<P> {
         Self::build(
             inner,
             Self::router_config(PORT),
-            Some(Enrollment::Coordinator(coordinator, router_eui, router_nwk)),
+            Some(Enrollment::Coordinator(
+                coordinator,
+                router_eui,
+                router_nwk,
+                #[cfg(public_phy)]
+                local,
+            )),
         )
         .await
     }
 
     /// Exercise the Linux AP pin and session state with a loopback simulator.
-    #[cfg(not(public_phy))]
     #[cfg(feature = "loopback-test")]
     pub async fn loopback_router(
         inner: P,
@@ -755,7 +790,13 @@ impl<P: RadioPhy> ZloePhy<P> {
         Self::build(
             inner,
             Self::router_config(port),
-            Some(Enrollment::Coordinator(coordinator, router_eui, router_nwk)),
+            Some(Enrollment::Coordinator(
+                coordinator,
+                router_eui,
+                router_nwk,
+                #[cfg(public_phy)]
+                Ipv4Addr::LOCALHOST,
+            )),
         )
         .await
     }
@@ -855,13 +896,12 @@ impl<P: RadioPhy> ZloePhy<P> {
                     registry = psk::Registry::lan(local, eui)?;
                     registry.replace(peers, &shared)?;
                 }
-                Enrollment::Coordinator(peer, eui, nwk) => {
+                Enrollment::Coordinator(peer, eui, nwk, ..) => {
                     #[cfg(not(public_phy))]
-                    let valid_radio = inner.has_local_radio();
-                    #[cfg(public_phy)]
-                    let valid_radio = inner.hw_eui64().await.ok() == Some(eui);
-                    if !valid_radio
-                        || peer.eui64 == eui
+                    if !inner.has_local_radio() {
+                        return Err(std::io::Error::other("router needs a local radio"));
+                    }
+                    if peer.eui64 == eui
                         || eui.0 == [0; 8]
                         || eui.0 == [255; 8]
                         || !(1..0xfff8).contains(&nwk.0)
@@ -1340,25 +1380,10 @@ fn process_datagram(
             #[cfg(public_phy)]
             {
                 let state = &mut *shared;
-                let slot = state.rx_tx.as_ref()?.try_reserve().ok()?;
-                if state
-                    .ingress
-                    .as_ref()
-                    .is_some_and(|accept| !accept(&frame.psdu))
-                {
+                let slot = state.rx_tx.as_ref()?.clone().try_reserve_owned().ok()?;
+                if !state.accept(&frame) {
                     return None;
                 }
-                state
-                    .observers
-                    .retain_mut(|(tx, dropped)| match tx.try_send(frame.clone()) {
-                        Ok(()) => true,
-                        Err(mpsc::error::TrySendError::Closed(_)) => false,
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            *dropped = dropped.saturating_add(1);
-                            tracing::debug!(dropped = *dropped, "ZLOE observer lagged");
-                            true
-                        }
-                    });
                 slot.send(frame);
             }
             #[cfg(not(public_phy))]
@@ -2281,6 +2306,16 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         {
             return Err(RadioError::Rejected("invalid pinned AP identity".into()));
         }
+        // On SMHUB the coordinator retained the factory EUI. Wait for the
+        // serial reader to be running before asking the RCP for that pin.
+        #[cfg(public_phy)]
+        if let Some(pin) = self.router
+            && self.inner.hw_eui64().await? != pin.coordinator
+        {
+            return Err(RadioError::Rejected(
+                "unexpected AP factory identity".into(),
+            ));
+        }
         if self.ap_registry().is_none() {
             self.inner.reconfigure(config).await?;
         }
@@ -2409,7 +2444,7 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         {
             let mut state = self.shared.lock();
             #[cfg(public_phy)]
-            if self.ethernet_only && state.rx_tx.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            if state.rx_tx.as_ref().is_some_and(|tx| !tx.is_closed()) {
                 state.observers.retain(|(tx, _)| !tx.is_closed());
                 state.observers.push((tx, 0));
                 return ZloeRx(rx);
@@ -2452,9 +2487,12 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                         }
                     }
                 }
-                if tx.send(frame).await.is_err() {
-                    break;
+                let Ok(slot) = tx.reserve().await else { break };
+                #[cfg(public_phy)]
+                if !shared.lock().accept(&frame) {
+                    continue;
                 }
+                slot.send(frame);
             }
         });
 

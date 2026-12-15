@@ -14,7 +14,11 @@ enum Stage {
 }
 
 pub(super) struct AccessPoint {
-    pins: ApIdentity,
+    pub(super) pins: ApIdentity,
+    // The public driver sets power after reconfigure. Program and verify
+    // the enrolled value before enabling the raw stream, even on reset.
+    #[cfg(public_phy)]
+    pub(super) tx_power: i8,
     stage: Mutex<Stage>,
     stopped: Queue<SpinelStatus>,
 }
@@ -52,9 +56,11 @@ impl AccessPoint {
 impl<R: Runtime> SpinelPhy<R> {
     /// Use a separately provisioned short address and a distinct MAC on
     /// the former coordinator's RCP. Never run a second owner on this UART.
-    pub fn access_point(pins: ApIdentity) -> Self {
+    pub fn access_point(pins: ApIdentity, #[cfg(public_phy)] tx_power: i8) -> Self {
         let ap = AccessPoint {
             pins,
+            #[cfg(public_phy)]
+            tx_power,
             stage: Mutex::new(Stage::Idle),
             stopped: Queue::new("AP stop reset", 2),
         };
@@ -102,7 +108,11 @@ impl<R: Runtime> SpinelPhy<R> {
         }
         set_verified(c, PhyEnabled, &[1]).await?;
         set_verified(c, PhyChan, &[config.channel]).await?;
-        set_verified(c, PhyTxPower, &[config.tx_power as u8]).await?;
+        #[cfg(public_phy)]
+        let power = ap.tx_power;
+        #[cfg(not(public_phy))]
+        let power = config.tx_power;
+        set_verified(c, PhyTxPower, &[power as u8]).await?;
         set_verified(c, MacPromiscuousMode, &[0]).await?;
         set_verified(c, Mac154Laddr, &config.extended_address.to_be_bytes()).await?;
         set_verified(c, Mac154Saddr, &config.short_address.to_bytes()).await?;

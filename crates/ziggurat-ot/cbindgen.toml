@@ -21,6 +21,7 @@ header = """/*
 "ZigguratZloePeer" = "ziggurat_zloe_peer_t"
 
 [defines]
+public_phy = "ZIGGURAT_PUBLIC_PHY"
 "feature = zloe" = "ZIGGURAT_ZLOE"
 
 [enum]

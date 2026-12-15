@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -166,6 +166,9 @@ impl<T> Queue<T> {
     fn push(&self, item: T) {
         {
             let mut state = self.state.lock();
+            if state.closed {
+                return;
+            }
             if state.items.len() == self.capacity {
                 state.dropped += 1;
                 return;
@@ -225,11 +228,10 @@ impl<T: Send> Receiver<T> for QueueRx<T> {
     }
 }
 
-/// The queue of the currently-subscribed stream. `subscribe_*` swaps a fresh queue in
-/// here and closes the previous one.
+/// The public PHY fans out each event to every subscriber. The pilot PHY
+/// replaces the previous subscription when a new driver takes over.
 struct SlotState<T> {
-    queue: Option<Arc<Queue<T>>>,
-    /// The link ended. A later subscription gets a stream that has already ended.
+    queues: Vec<Weak<Queue<T>>>,
     closed: bool,
 }
 
@@ -237,33 +239,50 @@ type Slot<T> = Mutex<SlotState<T>>;
 
 const fn new_slot<T>() -> Slot<T> {
     Mutex::new(SlotState {
-        queue: None,
+        queues: Vec::new(),
         closed: false,
     })
 }
 
 fn subscribe<T>(slot: &Slot<T>, name: &'static str, capacity: usize) -> QueueRx<T> {
     let queue = Arc::new(Queue::new(name, capacity));
-    let (previous, closed) = {
-        let mut slot = slot.lock();
-        (slot.queue.replace(Arc::clone(&queue)), slot.closed)
-    };
+    let mut slot = slot.lock();
+    if slot.closed {
+        queue.close();
+        return QueueRx(queue);
+    }
+    #[cfg(not(public_phy))]
+    let previous = slot.queues.pop().and_then(|q| q.upgrade());
+    slot.queues.retain(|q| q.strong_count() != 0);
+    slot.queues.push(Arc::downgrade(&queue));
+    drop(slot);
+    #[cfg(not(public_phy))]
     if let Some(previous) = previous {
         previous.close();
-    }
-    if closed {
-        queue.close();
     }
     QueueRx(queue)
 }
 
+fn publish<T: Clone>(slot: &Slot<T>, item: T) {
+    // A notification may wake a subscriber. Release the slot lock first.
+    let queues: Vec<_> = slot
+        .lock()
+        .queues
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    for queue in queues {
+        queue.push(item.clone());
+    }
+}
+
 fn close_slot<T>(slot: &Slot<T>) {
-    let queue = {
+    let queues = {
         let mut slot = slot.lock();
         slot.closed = true;
-        slot.queue.clone()
+        core::mem::take(&mut slot.queues)
     };
-    if let Some(queue) = queue {
+    for queue in queues.iter().filter_map(Weak::upgrade) {
         queue.close();
     }
 }
@@ -297,14 +316,12 @@ impl Streams {
                 // scanned channel
                 property_id => tracing::debug!("Ignoring property update: {property_id:?}"),
             },
-            SpinelEvent::Reset(status) => {
-                let queue = self.reset.lock().queue.clone();
-                if let Some(queue) = queue {
-                    queue.push(ResetEvent {
-                        reason: format!("{status:?}"),
-                    });
-                }
-            }
+            SpinelEvent::Reset(status) => publish(
+                &self.reset,
+                ResetEvent {
+                    reason: format!("{status:?}"),
+                },
+            ),
             SpinelEvent::Response(_) | SpinelEvent::LateResponse(_) => {
                 unreachable!("responses stay inside the client")
             }
@@ -315,21 +332,25 @@ impl Streams {
         let Ok(frame) = SpinelRxFrame::from_bytes(value) else {
             return;
         };
-        if frame.psdu.len() < 2 {
+        if frame.psdu.len() < FCS_LENGTH || frame.receive_error != 0 {
             return;
         }
-        let queue = self.rx.lock().queue.clone();
-        if let Some(queue) = queue {
-            let mut psdu = frame.psdu;
-            psdu.truncate(psdu.len() - FCS_LENGTH);
-            queue.push(RxFrame {
+        #[cfg(public_phy)]
+        let acked_frame_pending = frame.acked_frame_pending();
+        let mut psdu = frame.psdu;
+        psdu.truncate(psdu.len() - FCS_LENGTH);
+        publish(
+            &self.rx,
+            RxFrame {
                 psdu,
                 channel: frame.channel,
                 rssi: frame.rssi,
                 lqi: frame.lqi,
                 timestamp_us: frame.timestamp_us,
-            });
-        }
+                #[cfg(public_phy)]
+                acked_frame_pending,
+            },
+        );
     }
 }
 
@@ -615,6 +636,7 @@ async fn apply_config<R: Runtime>(
 ) -> Result<(), RadioError> {
     set_spinel_prop(client, SpinelPropertyId::PhyEnabled, &[1]).await?;
     set_spinel_prop(client, SpinelPropertyId::PhyChan, &[config.channel]).await?;
+    #[cfg(not(public_phy))]
     set_spinel_prop(
         client,
         SpinelPropertyId::PhyTxPower,
@@ -712,6 +734,36 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
     type Exclusive<'a> = SpinelExclusive<'a, R>;
     type RxStream = QueueRx<RxFrame>;
     type ResetStream = QueueRx<ResetEvent>;
+
+    #[cfg(public_phy)]
+    async fn hw_eui64(&self) -> Result<Eui64, RadioError> {
+        let factory = self.hw_address().await?;
+        if self
+            .ap
+            .as_ref()
+            .is_some_and(|ap| ap.pins.factory != factory)
+        {
+            return Err(RadioError::Rejected("AP factory identity mismatch".into()));
+        }
+        Ok(factory)
+    }
+
+    #[cfg(public_phy)]
+    async fn set_tx_power(&self, dbm: i8) -> Result<(), RadioError> {
+        let _radio = self.client.lock_radio().await;
+        if self.diagnostics_only {
+            return Err(RadioError::Rejected("diagnostics-only PHY".into()));
+        }
+        if let Some(ap) = &self.ap {
+            ap.check_ready()?;
+            // The verified value is pinned across every AP reset.
+            if dbm != ap.tx_power {
+                return Err(RadioError::Rejected("AP transmit power is pinned".into()));
+            }
+            return Ok(());
+        }
+        probe::set_verified(&self.client, SpinelPropertyId::PhyTxPower, &[dbm as u8]).await
+    }
 
     async fn reset(&self) -> Result<(), RadioError> {
         if let Some(ap) = &self.ap {
@@ -853,6 +905,58 @@ impl<R: Runtime> RadioPhy for SpinelPhy<R> {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn raw_stream_delivers_valid_polls_and_reset_events_to_active_subscriptions() {
+        let phy = SpinelPhy::<ziggurat_runtime::runtime::TokioRuntime>::new();
+        let mut first = phy.subscribe_rx();
+        let mut first_reset = phy.subscribe_reset();
+        let mut second = phy.subscribe_rx();
+        let mut second_reset = phy.subscribe_reset();
+        // Data poll with FCS, ACKed frame pending, extended PHY and vendor structs.
+        let mut raw = [
+            12, 0, 0x63, 0x88, 0x66, 0x4b, 0x86, 0, 0, 0xe7, 0x4d, 4, 0x48, 0x65, // PSDU
+            195, 128, 0x10, 0, // RSSI, noise and flags
+            11, 0, 25, 211, 1, 0, 0, 0, 0, 0, 0, 0, 0xff, // PHY
+            2, 0, 0, 0xff, // vendor
+        ];
+        for n in 0..raw.len() {
+            phy.streams.deliver_rx(&raw[..n]);
+        }
+        raw[33] = 1; // Receive error, even though a PSDU was supplied.
+        phy.streams.deliver_rx(&raw);
+        raw[33] = 0;
+        phy.streams.deliver_rx(&raw);
+        raw[16] = 0;
+        phy.streams.deliver_rx(&raw);
+        phy.streams
+            .deliver(SpinelEvent::Reset(SpinelStatus::ResetPowerOn), &[]);
+        phy.streams.close();
+
+        for (index, (rx, reset)) in [
+            (&mut first, &mut first_reset),
+            (&mut second, &mut second_reset),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index != 0 || cfg!(public_phy) {
+                for _pending in [true, false] {
+                    let frame = rx.recv().await.unwrap();
+                    assert_eq!(frame.psdu.as_slice(), &raw[2..12]);
+                    assert_eq!((frame.channel, frame.lqi, frame.rssi), (25, 211, -61));
+                    assert_eq!(frame.timestamp_us, 1);
+                    #[cfg(public_phy)]
+                    assert_eq!(frame.acked_frame_pending, _pending);
+                }
+                assert!(reset.recv().await.is_some());
+            }
+            assert!(rx.recv().await.is_none());
+            assert!(reset.recv().await.is_none());
+        }
+        assert!(phy.subscribe_rx().recv().await.is_none());
+    }
 
     #[test]
     fn test_full_queue_counts_what_it_drops() {

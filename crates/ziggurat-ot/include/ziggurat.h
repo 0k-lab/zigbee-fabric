@@ -146,16 +146,6 @@ void ziggurat_radio_rx(const uint8_t *psdu,
                        uint64_t timestamp_us);
 
 /*
- The in-flight transmit finished.
- */
-void ziggurat_radio_tx_done(ziggurat_tx_status status);
-
-/*
- The energy scan finished with this peak RSSI.
- */
-void ziggurat_radio_energy_scan_done(int8_t max_rssi_dbm);
-
-/*
  Enter the ESP-IDF/FreeRTOS recursive cross-core critical section.
  */
 extern void ziggurat_platform_critical_enter(void);
@@ -225,6 +215,13 @@ extern bool ziggurat_platform_host_send(const uint8_t *data,
  Program the radio for ziggurat's interface (otLinkRaw*). Nonzero = failure.
  */
 extern int32_t ziggurat_platform_radio_configure(const struct ziggurat_radio_config_t *config);
+
+#if defined(ZIGGURAT_PUBLIC_PHY)
+/*
+ Set RF power after a reset. The public AP permits only its lab setting.
+ */
+extern int32_t ziggurat_platform_radio_set_tx_power(int8_t dbm);
+#endif
 
 /*
  Change the receive channel. Nonzero = failure.
@@ -317,6 +314,33 @@ extern size_t ziggurat_platform_state_read(uint8_t *buf,
  */
 extern bool ziggurat_platform_state_write(const uint8_t *data,
                                           size_t len);
+
+#if defined(ZIGGURAT_PUBLIC_PHY)
+/*
+ The public PHY needs the ACK's frame-pending bit for sleepy children.
+ Use a distinct symbol so a pilot object cannot silently drop the flag.
+
+ # Safety
+ `psdu` must point to `len` readable bytes without the FCS.
+ */
+void ziggurat_public_radio_rx(const uint8_t *psdu,
+                              size_t len,
+                              uint8_t channel,
+                              int8_t rssi,
+                              uint8_t lqi,
+                              uint64_t timestamp_us,
+                              bool acked_frame_pending);
+#endif
+
+/*
+ The in-flight transmit finished.
+ */
+void ziggurat_radio_tx_done(ziggurat_tx_status status);
+
+/*
+ The energy scan finished with this peak RSSI.
+ */
+void ziggurat_radio_energy_scan_done(int8_t max_rssi_dbm);
 
 /*
  Return the static startup blocker or NULL. The HTTP task may check the

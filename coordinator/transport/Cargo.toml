@@ -10,6 +10,9 @@ build = "../build.rs"
 [lib]
 path = "../../crates/ziggurat-phy-zloe/src/lib.rs"
 
+[features]
+loopback-test = []
+
 [dependencies]
 ziggurat-ieee-802154.workspace = true
 ziggurat-phy.workspace = true

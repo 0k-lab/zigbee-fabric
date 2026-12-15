@@ -42,6 +42,8 @@ impl SimMedium {
         SimRadio {
             medium: self.clone(),
             node,
+            #[cfg(public_phy)]
+            factory: None,
         }
     }
 
@@ -123,9 +125,17 @@ impl Node {
 pub struct SimRadio {
     medium: SimMedium,
     node: Arc<Node>,
+    #[cfg(public_phy)]
+    factory: Option<Eui64>,
 }
 
 impl SimRadio {
+    #[cfg(public_phy)]
+    pub fn with_factory(mut self, factory: Eui64) -> Self {
+        self.factory = Some(factory);
+        self
+    }
+
     pub fn id(&self) -> u64 {
         self.node.id
     }
@@ -234,7 +244,8 @@ impl RadioPhy for SimRadio {
 
     #[cfg(public_phy)]
     async fn hw_eui64(&self) -> Result<Eui64, RadioError> {
-        Err(RadioError::Rejected("simulated radio".into()))
+        self.factory
+            .ok_or_else(|| RadioError::Rejected("simulated radio".into()))
     }
 
     #[cfg(public_phy)]

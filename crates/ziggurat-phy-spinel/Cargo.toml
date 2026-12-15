@@ -25,3 +25,6 @@ embassy = ["ziggurat-runtime/embassy", "ziggurat-spinel/embassy"]
 [dev-dependencies]
 embedded-io-adapters = { version = "0.7", features = ["tokio-1"] }
 tokio = { version = "1.53.1", features = ["rt", "macros", "time", "io-util"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(public_phy)'] }

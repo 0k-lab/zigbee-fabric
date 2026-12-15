@@ -1,4 +1,4 @@
-//! Inspect only the coordinator's authenticated Ethernet ingress. A global
+//! Filter authenticated Ethernet and local router RF ingress. A global
 //! CCM decrypt hook also sees APS frames and every node in the simulator.
 use super::{Store, invalid};
 use ring::digest::{SHA256, digest};
@@ -37,11 +37,13 @@ impl Store {
         }
         let mut network = None;
         let mut local = None;
+        let mut address = None;
         let mut pan = None;
         for row in &self.entries {
             match row {
                 Persisted::NetworkKey { key, seq } => network = Some((key, *seq)),
                 Persisted::IeeeAddress(e) => local = Some(*e),
+                Persisted::NwkAddress(n) => address = Some(*n),
                 Persisted::PanId(id) => pan = Some(*id),
                 _ => {}
             }
@@ -49,7 +51,8 @@ impl Store {
         let (key, seq) = network.ok_or_else(invalid)?;
         let local = local.ok_or_else(invalid)?;
         if mac.header.dest_pan_id != Some(pan.ok_or_else(invalid)?)
-            || !(matches!(mac.header.dest_address, Some(Address::Nwk(Nwk(0 | 0xffff))))
+            || !(mac.header.dest_address == Some(Address::Nwk(address.ok_or_else(invalid)?))
+                || mac.header.dest_address == Some(Address::Nwk(Nwk(0xffff)))
                 || mac.header.dest_address == Some(Address::Eui64(local)))
             || sender == local
             || seq != aux.key_sequence_number

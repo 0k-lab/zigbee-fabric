@@ -29,6 +29,33 @@ pub struct Zls2Peer {
 }
 
 impl Zls2Peer {
+    /// Read-only check before retiring an AP. Never initialize or repair a
+    /// checkpoint here. The existing owner must resolve interrupted writes.
+    #[cfg(public_phy)]
+    pub fn check_router(&self) -> io::Result<()> {
+        let mut session = Session::load_locked(&self.state, self.addr)?;
+        session.pin_sender(self)?;
+        if self.nwk != Nwk(0) || session.sent.checked_add(LEASE).is_none() {
+            return Err(invalid());
+        }
+        let floor = session.floor_path();
+        match fs::symlink_metadata(&floor) {
+            Ok(m)
+                if m.is_file()
+                    && m.nlink() == 1
+                    && m.mode() & 0o077 == 0
+                    && m.len() == 32
+                    && fs::read(floor)? == floor_tag(&session.state, self.eui64).as_ref() =>
+            {
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && session.state[40..] == [0; 24] => {
+                Ok(())
+            }
+            _ => Err(invalid()),
+        }
+    }
+
     /// Check a stopped peer's committed checkpoint without claiming or
     /// repairing the session. Recovery of a pending write needs its owner.
     #[cfg(public_phy)]
@@ -354,19 +381,24 @@ impl Session {
         self.path.with_added_extension("floor")
     }
 
-    fn load_managed(peer: &Zls2Peer) -> io::Result<Self> {
-        let mut s = Self::load_locked(&peer.state, peer.addr)?;
+    fn pin_sender(&mut self, peer: &Zls2Peer) -> io::Result<()> {
         if peer.nwk == Nwk(0) {
             // The Linux AP kit issues two sender domains under one key.
             // Pin the coordinator even before the first replay checkpoint.
-            let local = number(&s.state[32..40]);
+            let local = number(&self.state[32..40]);
             let coordinator = local ^ (1 << 63);
-            let remote = number(&s.state[48..56]);
+            let remote = number(&self.state[48..56]);
             if local >> 63 != 1 || coordinator == 0 || (remote != 0 && remote != coordinator) {
                 return Err(invalid());
             }
-            s.pinned_sender = Some(coordinator);
+            self.pinned_sender = Some(coordinator);
         }
+        Ok(())
+    }
+
+    fn load_managed(peer: &Zls2Peer) -> io::Result<Self> {
+        let mut s = Self::load_locked(&peer.state, peer.addr)?;
+        s.pin_sender(peer)?;
         s.binding = Some(peer.eui64);
         let floor = s.floor_path();
         let tag = floor_tag(&s.state, peer.eui64);

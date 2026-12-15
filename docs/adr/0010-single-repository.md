@@ -32,6 +32,13 @@ pass. Use the coordinator's pinned runtime and MAC codec. Keep AP key
 redaction in [Fabric](../../crates/fabric-mac/src/lib.rs). Firmware
 deployment requires separate approval.
 
+**2026-12-15.** Build the [Linux router](../evidence/linux-ap.md)
+as an optional role in the standalone workspace. Keep one role per
+process because the crypto provider is global. Share the pilot snapshot
+importer with the [ESP32-S3 probe](../evidence/esp-port.md). Keep the
+installed APs on the pilot driver until each replacement can preserve
+its own durable state and pass hardware tests.
+
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store
 sensitive records and retired prototypes privately. Record the next step

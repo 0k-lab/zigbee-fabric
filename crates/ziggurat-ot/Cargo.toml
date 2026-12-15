@@ -63,3 +63,6 @@ codegen-units = 1
 # radium 0.7.0 predates Rust's Xtensa targets and incorrectly enables 64-bit
 # atomics there. This vendored MIT-licensed copy adds that target classification.
 radium = { path = "../../third_party/radium-0.7.0" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(public_phy)'] }

@@ -1,0 +1,37 @@
+[workspace]
+members = ["core"]
+resolver = "2"
+
+[workspace.dependencies]
+ziggurat-ieee-802154 = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+ziggurat-phy = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+
+[package]
+name = "esp-public"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+build = "../../coordinator/build.rs"
+
+[features]
+default = ["esp-idf", "zloe"]
+esp-idf = []
+zloe = []
+
+[dependencies]
+ziggurat-ieee-802154.workspace = true
+ziggurat-phy.workspace = true
+ziggurat-driver = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b", default-features = false, features = ["embassy"] }
+ziggurat-phy-otlink = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
+fabric-wire = { path = "../../coordinator/wire", default-features = false }
+ziggurat-zloe-core = { path = "core" }
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+embassy-time = "0.5"
+
+[dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+
+[patch.crates-io]
+radium = { path = "../../third_party/radium-0.7.0" }

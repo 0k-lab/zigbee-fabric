@@ -81,6 +81,10 @@ unsafe extern "C" {
     /// Program the radio for ziggurat's interface (otLinkRaw*). Nonzero = failure.
     pub fn ziggurat_platform_radio_configure(config: *const ZigguratRadioConfig) -> i32;
 
+    /// Set RF power after a reset. The public AP permits only its lab setting.
+    #[cfg(public_phy)]
+    pub fn ziggurat_platform_radio_set_tx_power(dbm: i8) -> i32;
+
     /// Change the receive channel. Nonzero = failure.
     pub fn ziggurat_platform_radio_set_channel(channel: u8) -> i32;
 
@@ -145,4 +149,48 @@ unsafe extern "C" {
     /// committed snapshot intact.
     #[cfg(feature = "esp-idf")]
     pub fn ziggurat_platform_state_write(data: *const u8, len: usize) -> bool;
+}
+
+/// The public PHY needs the ACK's frame-pending bit for sleepy children.
+/// Use a distinct symbol so a pilot object cannot silently drop the flag.
+///
+/// # Safety
+/// `psdu` must point to `len` readable bytes without the FCS.
+#[cfg(public_phy)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ziggurat_public_radio_rx(
+    psdu: *const u8,
+    len: usize,
+    channel: u8,
+    rssi: i8,
+    lqi: u8,
+    timestamp_us: u64,
+    acked_frame_pending: bool,
+) {
+    use ziggurat_ieee_802154::{FCS_LENGTH, MAX_PHY_PACKET_SIZE};
+    if psdu.is_null() || len > MAX_PHY_PACKET_SIZE - FCS_LENGTH {
+        return;
+    }
+    let psdu = unsafe { core::slice::from_raw_parts(psdu, len) };
+    ziggurat_phy_otlink::deliver_rx(psdu, channel, rssi, lqi, timestamp_us, acked_frame_pending);
+}
+
+/// The in-flight transmit finished.
+#[unsafe(no_mangle)]
+pub extern "C" fn ziggurat_radio_tx_done(status: ZigguratTxStatus) {
+    use ziggurat_phy::TxResult;
+    let result = match status {
+        ZigguratTxStatus::Acked => TxResult::Acked,
+        ZigguratTxStatus::NoAck => TxResult::NoAck,
+        ZigguratTxStatus::ChannelAccessFailure => TxResult::ChannelAccessFailure,
+        ZigguratTxStatus::Aborted => TxResult::Aborted,
+        ZigguratTxStatus::Failed => TxResult::Failed,
+    };
+    ziggurat_phy_otlink::deliver_tx_result(result);
+}
+
+/// The energy scan finished with this peak RSSI.
+#[unsafe(no_mangle)]
+pub extern "C" fn ziggurat_radio_energy_scan_done(max_rssi_dbm: i8) {
+    ziggurat_phy_otlink::deliver_energy_result(max_rssi_dbm);
 }

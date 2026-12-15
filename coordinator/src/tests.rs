@@ -2,6 +2,8 @@
 //! Provisioning and endpoint adapted from zigpy/ziggurat's simulator at 86662bd.
 //! Modified for Zigbee Fabric by kricha in 2026 (Apache-2.0).
 mod compat;
+#[cfg(feature = "linux-ap")]
+mod router;
 #[allow(dead_code)]
 #[path = "../../crates/ziggurat-sim/src/lib.rs"]
 mod medium;

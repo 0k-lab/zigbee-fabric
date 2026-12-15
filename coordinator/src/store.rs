@@ -4,6 +4,8 @@
 mod codec;
 pub(crate) mod pilot;
 mod replay;
+#[cfg(feature = "linux-ap")]
+pub(crate) mod router;
 pub(crate) mod transfer;
 
 use crate::guard::Limits;

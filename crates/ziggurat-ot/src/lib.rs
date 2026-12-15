@@ -68,6 +68,7 @@ use target::PLATFORM_INFO;
 mod crypto;
 mod link_ops;
 mod platform;
+pub use platform::{ziggurat_radio_energy_scan_done, ziggurat_radio_tx_done};
 #[cfg(feature = "esp-idf")]
 mod recovery;
 mod time_driver;
@@ -87,7 +88,6 @@ use embassy_sync::signal::Signal;
 use ziggurat_driver::runtime::{install_random_source, EmbassySpawner};
 use ziggurat_ieee_802154::types::Eui64;
 use ziggurat_ncp_api::{self as api, App, Platform, OUTBOUND};
-use ziggurat_phy::TxResult;
 use ziggurat_phy_otlink::OtLinkPhy;
 #[cfg(feature = "esp-idf")]
 use ziggurat_protocol as protocol;
@@ -645,23 +645,4 @@ pub unsafe extern "C" fn ziggurat_radio_rx(
 ) {
     let psdu = unsafe { core::slice::from_raw_parts(psdu, len) };
     ziggurat_phy_otlink::deliver_rx(psdu, channel, rssi, lqi, timestamp_us);
-}
-
-/// The in-flight transmit finished.
-#[unsafe(no_mangle)]
-pub extern "C" fn ziggurat_radio_tx_done(status: platform::ZigguratTxStatus) {
-    let result = match status {
-        platform::ZigguratTxStatus::Acked => TxResult::Acked,
-        platform::ZigguratTxStatus::NoAck => TxResult::NoAck,
-        platform::ZigguratTxStatus::ChannelAccessFailure => TxResult::ChannelAccessFailure,
-        platform::ZigguratTxStatus::Aborted => TxResult::Aborted,
-        platform::ZigguratTxStatus::Failed => TxResult::Failed,
-    };
-    ziggurat_phy_otlink::deliver_tx_result(result);
-}
-
-/// The energy scan finished with this peak RSSI.
-#[unsafe(no_mangle)]
-pub extern "C" fn ziggurat_radio_energy_scan_done(max_rssi_dbm: i8) {
-    ziggurat_phy_otlink::deliver_energy_result(max_rssi_dbm);
 }

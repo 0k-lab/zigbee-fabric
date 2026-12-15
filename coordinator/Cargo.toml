@@ -1,7 +1,8 @@
 [workspace]
-members = ["transport", "wire"]
+members = ["transport", "wire", "rcp"]
 
 [workspace.dependencies]
+ziggurat-runtime = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b", default-features = false }
 ziggurat-driver = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
 ziggurat-phy = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
 ziggurat-ieee-802154 = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b" }
@@ -15,7 +16,13 @@ rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
 
+[features]
+linux-ap = ["dep:fabric-rcp", "dep:clap", "dep:embedded-io-async"]
+
 [dependencies]
+fabric-rcp = { path = "rcp", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+embedded-io-async = { version = "0.7", features = ["std"], optional = true }
 fabric-wire = { path = "wire" }
 fabric-transport = { path = "transport" }
 ziggurat-driver.workspace = true
@@ -28,6 +35,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
+fabric-transport = { path = "transport", features = ["loopback-test"] }
 ziggurat-sim.workspace = true
 parking_lot = "0.12.5"
 

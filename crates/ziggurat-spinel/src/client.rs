@@ -115,94 +115,64 @@ pub struct SpinelRxFrame {
     pub psdu: Psdu,
     pub rssi: i8,
     pub noise_floor: i8,
-    pub flags: u32,
+    pub flags: u16,
     pub channel: u8,
     pub lqi: u8,
     pub timestamp_us: u64,
-    pub receive_error: u8,
+    pub receive_error: u32,
 }
 
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum SpinelRxFrameError {
-    #[error("frame too short, expected at least {expected} bytes, got {got}")]
-    TooShort { expected: usize, got: usize },
+    #[error("incomplete Spinel radio frame")]
+    TooShort,
     #[error("PSDU too long to fit its frame bound, got {got} bytes")]
     PsduTooLong { got: usize },
+    #[error("invalid receive error code")]
+    InvalidReceiveError,
 }
 
 impl SpinelRxFrame {
+    /// OpenThread NcpBase::PackRadioFrame prefixes the PSDU, PHY and
+    /// vendor structures independently. Extensions may follow each field.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SpinelRxFrameError> {
-        let mut offset = 0;
+        use SpinelRxFrameError::TooShort;
 
-        // The 2-byte PSDU length prefix must be present before it can be read
-        if bytes.len() < 2 {
-            return Err(SpinelRxFrameError::TooShort {
-                expected: 2,
-                got: bytes.len(),
-            });
-        }
-        let psdu_len = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as usize;
-        offset += 2;
-
-        // The PSDU is followed by a fixed metadata trailer: rssi, noise floor, flags,
-        // channel, lqi, timestamp, and receive error
-        let expected = offset + psdu_len + (1 + 1 + 4 + 1 + 1 + 8 + 1);
-        if expected > bytes.len() {
-            return Err(SpinelRxFrameError::TooShort {
-                expected,
-                got: bytes.len(),
-            });
+        fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), SpinelRxFrameError> {
+            let (len, rest) = bytes.split_first_chunk::<2>().ok_or(TooShort)?;
+            rest.split_at_checked(usize::from(u16::from_le_bytes(*len)))
+                .ok_or(TooShort)
         }
 
-        let psdu = Psdu::from_slice(&bytes[offset..offset + psdu_len])
-            .map_err(|_| SpinelRxFrameError::PsduTooLong { got: psdu_len })?;
-        offset += psdu_len;
-
-        let rssi = bytes[offset] as i8;
-        offset += 1;
-
-        let noise_floor = bytes[offset] as i8;
-        offset += 1;
-
-        let flags = u32::from_le_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]);
-        offset += 4;
-
-        let channel = bytes[offset];
-        offset += 1;
-
-        let lqi = bytes[offset];
-        offset += 1;
-
-        let timestamp_us = u64::from_le_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-            bytes[offset + 4],
-            bytes[offset + 5],
-            bytes[offset + 6],
-            bytes[offset + 7],
-        ]);
-        offset += 8;
-
-        // Any vendor-specific bytes after it are not read
-        let receive_error = bytes[offset];
+        let (psdu, rest) = field(bytes)?;
+        let psdu = Psdu::from_slice(psdu)
+            .map_err(|_| SpinelRxFrameError::PsduTooLong { got: psdu.len() })?;
+        let [rssi, noise_floor, low, high, rest @ ..] = rest else {
+            return Err(TooShort);
+        };
+        let (phy, rest) = field(rest)?;
+        let [channel, lqi, timestamp @ ..] = phy else {
+            return Err(TooShort);
+        };
+        let (vendor, _) = field(rest)?;
+        let (receive_error, _) = packed_uint21_deserialize(vendor)
+            .map_err(|_| SpinelRxFrameError::InvalidReceiveError)?;
 
         Ok(Self {
             psdu,
-            rssi,
-            noise_floor,
-            flags,
-            channel,
-            lqi,
-            timestamp_us,
+            rssi: *rssi as i8,
+            noise_floor: *noise_floor as i8,
+            flags: u16::from_le_bytes([*low, *high]),
+            channel: *channel,
+            lqi: *lqi,
+            timestamp_us: u64::from_le_bytes(*timestamp.first_chunk().ok_or(TooShort)?),
             receive_error,
         })
+    }
+
+    pub const fn acked_frame_pending(&self) -> bool {
+        const SPINEL_MD_FLAG_ACKED_FP: u16 = 0x0010;
+        self.flags & SPINEL_MD_FLAG_ACKED_FP != 0
     }
 }
 
