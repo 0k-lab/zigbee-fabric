@@ -1,8 +1,9 @@
 # Fabric coordinator on public Ziggurat
 
-Experimental Unix binary for loopback tests and isolated LAN rehearsals.
-The [pilot](../tools/README.md#build-the-coordinator) still uses the root
-workspace. Never start this binary with live pilot state. The [v2 check](../docs/evidence/upstream.md#pilot-state-transfer) converts in memory without starting the stack.
+Experimental Unix host used by the [two-AP pilot](../docs/evidence/lan.md#physical-transfer).
+The root workspace still builds the original coordinator and AP tooling.
+Never start a second copy of an existing PAN. The [v2 check](../docs/evidence/upstream.md#pilot-state-transfer)
+converts in memory without starting the stack.
 
 The [manifest](Cargo.toml) pins the public driver and its Zigbee stack.
 Fabric supplies the [host](src/main.rs), [virtual radio](src/radio.rs),
@@ -62,7 +63,7 @@ private directory in place. Never restore an earlier copy.
 
 EUI is the pinned 16-digit coordinator IEEE address. Stop pairing and
 client writes, prevent automatic restarts and require a successful sealed
-exit before transfer. The installed pilot lacks this stop contract.
+exit before transfer. Legacy builds including `0990070` lack this stop contract.
 A valid read-only check alone never authorizes transfer.
 
 If interrupted after `coordinator.snapshot` became `coordinator.retired`,

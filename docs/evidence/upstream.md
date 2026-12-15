@@ -309,14 +309,15 @@ Four service PIDs stayed unchanged. Binary SHA-256
 See `build/ct-lan-link.log`. The deployed adapter matched the checkout.
 The deployed observer pins its local port. No live client was redirected.
 
-**Cutover remains blocked.** The installed pilot at `0990070` writes
+**Initial cutover constraint.** The former pilot at `0990070` writes
 periodically in `satellite.rs::spawn_persistence`. It cannot certify
 a [final checkpoint](final-sync.md). With separate downtime approval,
 quiesce pairing, client writes and AP ingress, verify the last durable
 state and test forward recovery before upgrading to the sealing pilot.
 Keep automatic restarts fenced. Never manufacture a seal from a running
 checkpoint. Backup, issuance and counter tools still need transferred
-state support before routine use.
+state support before routine use. The [physical transfer](lan.md#physical-transfer)
+used a one-time intermediate build.
 
 ## Reproduce
 

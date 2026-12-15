@@ -1,6 +1,12 @@
 # Managing a test PAN
 
-For a new private lab only. Build both binaries with the [host instructions](../tools/README.md#build-the-coordinator). The following CLI examples show the format
+These procedures target the root workspace and a new private lab.
+For a [transferred PAN](../coordinator/README.md#lan-transfer-rehearsal),
+only the standalone coordinator owns `pan.state`. The legacy floor,
+backup and registry tools cannot manage that state. Never put a retired
+snapshot back in service.
+
+Build both binaries with the [host instructions](../tools/README.md#build-the-coordinator). The following CLI examples show the format
 used by the harness inside an isolated environment. The identities are
 synthetic. Use an empty directory tree and one unique coordinator EUI.
 Never start another coordinator with the identity or state of the live PAN.

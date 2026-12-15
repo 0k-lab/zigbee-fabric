@@ -75,4 +75,70 @@ sh tools/test-transfer.sh
 
 These peers check transport and process behavior. The [mixed test](upstream.md#managed-clients)
 covers actual Zigbee stacks in simulation. Physical Ethernet, RF, disk
-power loss and the installed pre-seal pilot remain outside this rehearsal.
+power loss and the original pre-seal pilot were outside this first rehearsal.
+
+## Physical transfer
+
+**Hardware observation, 2026-12-15 UTC.** The [overlapping two-AP
+pilot](stability.md) moved from `0990070` to the standalone host built
+from the changes in `7ab84b7`. Same Debian 13.8 amd64 guest, channel 25,
+Zigbee2MQTT 2.14.3, managed adapter, observer and AP firmware. The
+[public driver](upstream.md) is pinned at `86662bd`. No AP or production
+radio was reconfigured. A second disconnected rehearsal above added a
+stop of the exact legacy executable before starting the sealing build.
+It passed the interrupted conversion and forward restart checks.
+
+| Linux binary | SHA-256 |
+| --- | --- |
+| Legacy | `ceb27484a7c1af55fdfa7de169110fc882cc70048800578922794ae3bfa31403` |
+| Intermediate | `3cbcf87a1df7f912826f9f217d4aabb06f9e77df6993dba50fba2cb43f00edd1` |
+| Standalone | `c4cf7fb27151ae30bace7d2e6cc0b4950308f7771963216c6da30970838c679a` |
+
+With pairing closed, the operator stopped both clients at 15:52:07,
+temporarily blocked only the two APs' UDP 19790 traffic and waited for
+stable files across periodic writes. The snapshot, floors and transport
+sessions were unchanged across the legacy stop. The intermediate server
+started under the service user, reached readiness, then [sealed](final-sync.md)
+on SIGTERM. Two cold archives passed AES-GCM round trips and tamper checks.
+Both checkpoints are historical and cannot be replayed.
+
+[Transfer](../../coordinator/README.md#lan-transfer-rehearsal) produced the
+exact bytes of the in-memory conversion. The two session files matched
+their pre-transfer contents. The temporary network rules were removed.
+The new host bound the private IP and local WebSocket, retaining one
+PAN, one TC, five device keys, eight address mappings, two replay floors
+and all six device identities. NWK/APS reservations progressed from
+184573952/184549396 to 184639489/184614932 to 184643585/184619028.
+The legacy floor is frozen. Live counters reside in `pan.state`.
+
+Zigbee2MQTT logged startup at 15:52:24, about 17 s after client shutdown.
+The first survey completed for all six devices. ZCL OnOff reads took
+95/142/216 ms for plug, Zbeacon and LED. MQTT GET returned both plugs,
+both channels of the double switch, the single switch and LED in
+88/164/1178/678/213/153 ms. These are reads, with no physical actuation.
+
+The TS0201 sent temperature and humidity at 15:56:23.922 and
+15:56:24.104. MQTT published both with matching timestamps. Its
+observed parent was Zbeacon and its active next hop was the hub.
+All six devices sent frames. Through 15:56:29 the observer recorded
+no join, rejoin or leave. The three restarted services reported zero
+automatic restarts. The rolling day still includes the previous build.
+
+The same [20-round procedure](stability.md#coordinator-restart-and-normal-load)
+returned [60/60 replies](standalone-reads.csv) with no duplicate matches.
+SLZB, hub and SLZB remained the active next hops before and after.
+Nearest-rank milliseconds for the two short runs are below.
+
+| Read target | Previous p50 / p95 | Standalone p50 / p95 |
+| --- | ---: | ---: |
+| Plug | 100 / 127 | 89 / 105 |
+| Zbeacon | 131 / 145 | 123 / 163 |
+| LED | 151 / 200 | 216 / 288 |
+| Combined | 131 / 191 | 123 / 249 |
+
+The LED reads were slower in this sample. The trials ran a day apart
+with overlapping coverage. They cannot isolate the effect of the driver.
+Private run records under `public-7ab84b7` include the environment,
+exact commands, guards, `result.log`, `probe.log`, `mqtt.log`, `parallel.log` and
+`report.log`. Do not replay the site migration. Use the disconnected
+rehearsal for reproduction.

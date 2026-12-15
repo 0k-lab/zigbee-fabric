@@ -10,7 +10,7 @@ covered six devices. Keep production and lab identities separate.
 | When | Work and acceptance criteria |
 | --- | --- |
 | Now | [Counter monitoring](evidence/counter-status.md) and [ESP recovery diagnostics](evidence/esp-recovery.md#startup-diagnostics). Limit restart loops and plan APS exhaustion separately. Extend [offline rotation](evidence/rotation.md#cold-rotation) to authenticated peer reports and sleepy devices before enabling automatic changes on a running PAN. |
-| In parallel | [Standalone host on public Ziggurat](../coordinator/) passed [managed client tests](evidence/upstream.md#managed-clients) and a [Linux transfer rehearsal](evidence/lan.md#linux-rehearsal). Verify the upgrade from the installed unsealed build before any cutover. |
+| In parallel | The [standalone host](../coordinator/) now runs the [two-AP pilot](evidence/lan.md#physical-transfer). Compare the next 24 hours with the previous window. Adapt counter checks, encrypted backups and AP issuance for the new storage format. |
 | In parallel | Walk through the [Fabric panel scenarios](#fabric-panel-scenarios) with pilot observations and simulated failures. Validate operator decisions before building controls. |
 | Before publication | [Independent coordinator](adr/0007-managed-zigbee2mqtt.md). Demonstrate attach, join, command, report and reconnect without exposing keys or transferring PAN ownership. |
 | Once the repository is ready to demonstrate | Propose `fabric` to zigbee-herdsman, then propose external adapters separately. Verify with a stock client once supported. |
@@ -69,7 +69,7 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. The installed pilot lacks a [synchronous final checkpoint](evidence/final-sync.md). Keep it active pending a supervised upgrade. The old backup, provisioning and counter tools cannot manage transferred PAN state. |
+| Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. Verify a supervised restart of the new host on hardware. Legacy tools cannot manage transferred state. Keep the old owner fenced. |
 | Recovery | [Coordinator restart and encrypted export](evidence/recovery.md#bounded-coordinator-restarts) and [SLZB slot checks](evidence/esp-recovery.md) passed in software. Verify real power failure and independent rollback protection. Restoring every file can defeat local checks. |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
 | Key rotation | [Two simulated APs](evidence/rotation.md#cold-rotation) switched from sequence 255 to 0 offline. Live distribution, proof of durable acceptance, independent rollback protection and standard device recovery remain open. |

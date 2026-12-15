@@ -15,7 +15,7 @@
 | Can the Trust Center rotate the network key? | [Counter checks](counter-status.md) · [Key update tests](rotation.md) |
 | Can stock Zigbee2MQTT or ZHA attach? | [Client compatibility](clients.md) |
 | How many synthetic reports reached the adapter? | [Concurrent load](load.md) |
-| Can Fabric run on unmodified Ziggurat? | [Two-zone upstream trial](upstream.md) · [Final stop](final-sync.md) · [LAN transfer](lan.md#linux-rehearsal) |
+| Can Fabric run on unmodified Ziggurat? | [Physical transfer](lan.md#physical-transfer) · [Two-zone simulation](upstream.md) · [Final stop](final-sync.md) |
 | Can the shared source build and run without pilot files? | [Repository checks](monorepo.md) |
 | What still needs physical verification? | [Acceptance plan](../hardware.md#next-hardware-test) |
 

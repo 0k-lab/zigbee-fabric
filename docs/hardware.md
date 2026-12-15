@@ -1,13 +1,13 @@
 # Hardware and physical tests
 
-**Experimental as of 2026-12-14.** A Linux guest now runs the coordinator,
+**Experimental as of 2026-12-15.** A Linux guest now runs the coordinator,
 Trust Center and Zigbee2MQTT. The pilot kept its existing PAN through a
 [physical handover](evidence/handover.md#physical-handover). Both physical APs
 answered neighbor queries on that PAN.
 
 | Hardware | Role in the pilot |
 | --- | --- |
-| Linux guest | Radio-free coordinator and Trust Center. |
+| Linux guest | [Standalone coordinator](evidence/lan.md#physical-transfer) and Trust Center on unmodified public Ziggurat. |
 | SMLIGHT SMHUB Essential | Second AP. Linux runs the router locally on the hub with its Slot 2 MG21 RCP. |
 | SMLIGHT SLZB-06Mg24U | Remote Zigbee router running on the ESP32-S3 with an MG24 radio and W5500 Ethernet. |
 | TS011F plug and LUMI wall switch | Standard devices used for command, readback and recovery tests. |
@@ -29,6 +29,7 @@ remote AP and the sleepy switch remained paired.
 | [Guest cutover](evidence/handover.md#physical-handover) | Five state reads succeeded through the same AP with the hub tunnel stopped. |
 | [Second AP](evidence/hub-ap.md#first-device-seen-through-slot-2) | A sixth device joined or rejoined through the hub. The next survey showed an active route via the hub while the plug and dimmer still routed through the SLZB. |
 | [Overlapping coverage](evidence/stability.md) | The plugs and dimmer recovered after initial failures when either path was interrupted. With both paths up, 60 parallel state reads succeeded in 20 rounds. |
+| [Standalone host](evidence/lan.md#physical-transfer) | All six devices sent frames without re-pairing. Both APs responded and 60/60 parallel reads succeeded. |
 
 ## Using the available hardware
 
