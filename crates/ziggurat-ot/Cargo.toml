@@ -13,7 +13,7 @@ crate-type = ["staticlib"]
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }
 ziggurat-phy-otlink = { path = "../ziggurat-phy-otlink" }
-ziggurat-ieee-802154 = { path = "../ziggurat-ieee-802154" }
+ziggurat-ieee-802154 = { package = "fabric-mac", path = "../fabric-mac" }
 ziggurat-zigbee = { path = "../ziggurat-zigbee" }
 ziggurat-driver = { path = "../ziggurat-driver", default-features = false, features = ["embassy"] }
 ziggurat-ncp-api = { path = "../ziggurat-ncp-api" }
@@ -56,8 +56,7 @@ debug = false
 lto = "fat"
 codegen-units = 1
 
-# Standalone workspace: only builds for thumbv8m.main-none-eabihf; excluded from the host
-# workspace.
+# Keep the MCU's Embassy runtime separate from the host's Tokio features.
 [workspace]
 
 [patch.crates-io]

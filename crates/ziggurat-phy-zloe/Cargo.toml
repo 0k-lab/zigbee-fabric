@@ -32,6 +32,6 @@ ziggurat-zloe-core = { path = "../ziggurat-zloe-core" }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-# Only the separate coordinator workspace builds this source against zigpy.
+# Only the separate coordinator workspace uses the public RadioPhy interface.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(public_phy)'] }

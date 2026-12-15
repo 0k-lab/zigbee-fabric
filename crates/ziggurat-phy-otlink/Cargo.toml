@@ -9,8 +9,8 @@ authors = ["Ziggurat contributors", "kricha"]
 
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }
-ziggurat-ieee-802154 = { path = "../ziggurat-ieee-802154" }
-ziggurat-runtime = { path = "../ziggurat-runtime", default-features = false }
+ziggurat-ieee-802154 = { package = "fabric-mac", path = "../fabric-mac" }
+ziggurat-runtime = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b", default-features = false }
 embassy-sync = "0.8"
 
 # Standalone workspace, like the other MCU crates.

@@ -10,7 +10,8 @@ Fabric supplies the [host](src/main.rs), [virtual radio](src/radio.rs),
 [disk state](src/store.rs) and [Ethernet transport](transport/Cargo.toml).
 The two workspaces compile the same Fabric transport, wire codec and test radio
 against their respective PHY interfaces. Only this workspace sets
-`public_phy`. The separate lockfile keeps upgrades out of pilot builds.
+`public_phy`. Separate lockfiles allow independent upgrades. The APs use
+the [same runtime and MAC revision](../docs/evidence/upstream.md#ap-dependencies).
 
 From the repository root with Git and Rust 1.98+ run the [two-zone
 test](src/tests.rs) and [process restart test](tests/restart.rs).

@@ -13,7 +13,7 @@ managed-info = []
 
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }
-ziggurat-ieee-802154 = { path = "../ziggurat-ieee-802154" }
+ziggurat-ieee-802154.workspace = true
 ziggurat-zigbee = { path = "../ziggurat-zigbee" }
 # Types only (ZigbeeNotification, NetworkConfig, ZigbeeStack, …); the runtime seam is
 # left to whichever workspace consumes this crate (tokio on the host, embassy on the MCU).

@@ -34,5 +34,6 @@ MQTT broker or Node.js installation is required.
 ## License
 
 Created by [kricha](https://github.com/kricha) using
-[Ziggurat](https://github.com/t3hk0d3/ziggurat).
+[Ziggurat](https://github.com/zigpy/ziggurat) and the
+[ZLOE branch](docs/evidence/upstream.md#source-history).
 [Apache 2.0](LICENSE) · [Attribution](NOTICE) · [Third-party licenses](docs/licenses.md)

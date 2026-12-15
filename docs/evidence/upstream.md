@@ -6,7 +6,8 @@ ran two isolated zones using the public [zigpy/ziggurat driver at
 The [standalone coordinator](../../coordinator/) takes all eight Ziggurat
 packages, including test dependencies, from that Git revision. Cargo
 compiles Fabric's transport and test medium against the public PHY.
-There is no patch step. The root workspace still builds the pilot.
+There is no patch step. The root workspace builds the original server
+and [AP tools](#ap-dependencies).
 
 ## Source history
 
@@ -22,6 +23,56 @@ Comparing paths and Git blob IDs from `git ls-tree -r REV crates` for
 23 added and zero deleted files relative to `e961a37`. The public driver
 has since separated joining, the Trust Center, storage and simulation.
 ZLOE remains a dependency to supply on the Fabric side.
+
+## AP dependencies
+
+**Source review and software tests, 2026-12-15.** Base `ecfc1d8` plus
+this change. [Public Ziggurat at 86662bd](https://github.com/zigpy/ziggurat/tree/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates)
+now supplies `ziggurat-runtime` and `ziggurat-ieee-802154` for both AP
+builds. The public decoder rejects MAC payloads over 118 bytes. Its
+`types::Key::fmt` prints key bytes. The [AP wrapper](../../crates/fabric-mac/src/lib.rs)
+keeps the existing wire layout and redacts debug output. The standalone
+coordinator still uses upstream types directly.
+
+- [SMHUB](../../crates/ziggurat-server/src/bin/ziggurat-ap.rs) uses Tokio,
+  local router state and Spinel. The public `prop_value_get_once` lacks
+  the [property check](../../crates/ziggurat-spinel/src/client.rs) that
+  prevents interpreting `LAST_STATUS(OK)` as a disabled radio.
+- [SLZB](../../crates/ziggurat-ot/src/lib.rs) uses Embassy, OtLink and the
+  [NCP restore path](../../crates/ziggurat-ncp-api/src/protocol.rs).
+  Both targets still need the local driver, Zigbee stack and PHY.
+  Preserve router snapshots and counter reservations in any replacement.
+
+Darwin 27.2 arm64, Rust 1.100.1, Node 24.13.0, cargo-zigbuild 0.24.1,
+Zig 0.17.1, RISC-V musl target, Xtensa Rust 1.100.0-nightly
+(`860c29730`), ESP-IDF 5.5.6 (`880a203`). From the root use the
+[host prerequisites](../../tools/README.md#integration-tests) and
+[ESP setup](../../firmware/esp32-slzb/README.md#reproducible-build).
+Set `up` to a clean checkout of the public revision above.
+
+```sh
+cargo test --offline --locked --manifest-path "$up/Cargo.toml" --target-dir "$PWD/build/mac-public" -p ziggurat-runtime -p ziggurat-ieee-802154 --lib
+sh tools/test-host.sh
+cargo test --offline --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml
+sh tools/test-compat.sh
+ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000 cargo-zigbuild build --offline --locked --release --target riscv64gc-unknown-linux-musl -p ziggurat-server --bin ziggurat-ap
+unset FABRIC_OWNER_KEY
+sh firmware/esp32-slzb/build.sh u
+```
+
+15 upstream, 372 host (excluding mDNS), 55 standalone and 12
+[registry tests](../../tools/README.md#integration-tests) passed. Upstream
+unit tests now run separately. The mixed test passed fresh and migrated
+PANs with two simulated APs. The SLZB codec verified 121 and 111 packets
+and rejected bad tags. The [amd64 transfer rehearsal](lan.md#linux-rehearsal)
+advanced NWK/APS limits from (65538, 65536) to (69634, 69632).
+Local logs are in `build/mac-*.log`.
+
+Both AP targets linked. Recorded SHA-256 for the RISC-V binary
+`0fcd3232b7f63736a5a81540c60a78e8b7646e436139f37335fc127f220b892b9`
+and ESP32-S3 application
+`267faa1e8b92711861113c504f35177caf8c968604113bf2b0077240f5fac0de`.
+These are build checks only. No hardware changed or RF behavior tested.
 
 ## What ran
 

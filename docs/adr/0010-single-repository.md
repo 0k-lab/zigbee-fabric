@@ -26,6 +26,12 @@ before conversion. The new host keeps the AP sessions and the existing
 [managed client protocol](../evidence/upstream.md#managed-clients).
 It cannot downgrade to the retired snapshot after spending counters.
 
+**2026-12-15.** Replace fork components independently when both AP
+targets build and the [compatibility checks](../evidence/upstream.md#ap-dependencies)
+pass. Use the coordinator's pinned runtime and MAC codec. Keep AP key
+redaction in [Fabric](../../crates/fabric-mac/src/lib.rs). Firmware
+deployment requires separate approval.
+
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store
 sensitive records and retired prototypes privately. Record the next step

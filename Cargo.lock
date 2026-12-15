@@ -625,6 +625,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabric-mac"
+version = "0.1.0"
+dependencies = [
+ "abstract-bits",
+ "ziggurat-ieee-802154",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2038,10 +2046,10 @@ version = "0.1.0"
 dependencies = [
  "abstract-bits",
  "arbitrary-int",
+ "fabric-mac",
  "futures",
  "thiserror",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-runtime",
  "ziggurat-zigbee",
@@ -2050,12 +2058,12 @@ dependencies = [
 [[package]]
 name = "ziggurat-ieee-802154"
 version = "0.1.0"
+source = "git+https://github.com/zigpy/ziggurat.git?rev=86662bd97e0c3bee7b78306281dbdbe928edd01b#86662bd97e0c3bee7b78306281dbdbe928edd01b"
 dependencies = [
  "abstract-bits",
  "educe",
  "heapless",
  "hex",
- "hex-literal",
  "num_enum",
  "thiserror",
 ]
@@ -2064,8 +2072,8 @@ dependencies = [
 name = "ziggurat-phy"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "thiserror",
- "ziggurat-ieee-802154",
 ]
 
 [[package]]
@@ -2074,9 +2082,9 @@ version = "0.1.0"
 dependencies = [
  "embedded-io-adapters",
  "embedded-io-async",
+ "fabric-mac",
  "tokio",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-runtime",
  "ziggurat-spinel",
@@ -2086,6 +2094,7 @@ dependencies = [
 name = "ziggurat-phy-zloe"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "if-addrs",
  "mdns-sd",
  "parking_lot",
@@ -2098,7 +2107,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-zloe-core",
 ]
@@ -2110,10 +2118,10 @@ dependencies = [
  "abstract-bits",
  "arbitrary-int",
  "chrono",
+ "fabric-mac",
  "num_enum",
  "tracing",
  "ziggurat-driver",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-zigbee",
 ]
@@ -2121,6 +2129,7 @@ dependencies = [
 [[package]]
 name = "ziggurat-runtime"
 version = "0.1.0"
+source = "git+https://github.com/zigpy/ziggurat.git?rev=86662bd97e0c3bee7b78306281dbdbe928edd01b#86662bd97e0c3bee7b78306281dbdbe928edd01b"
 dependencies = [
  "critical-section",
  "embassy-executor",
@@ -2162,10 +2171,10 @@ dependencies = [
 name = "ziggurat-sim"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "parking_lot",
  "tokio",
  "ziggurat-driver",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-phy-zloe",
  "ziggurat-protocol",
@@ -2180,6 +2189,7 @@ dependencies = [
  "crc_all",
  "embedded-io-adapters",
  "embedded-io-async",
+ "fabric-mac",
  "futures",
  "hex-literal",
  "num_enum",
@@ -2187,7 +2197,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-runtime",
 ]
 
@@ -2200,6 +2209,7 @@ dependencies = [
  "arbitrary-int",
  "ccm",
  "educe",
+ "fabric-mac",
  "heapless",
  "hex",
  "hex-literal",
@@ -2208,14 +2218,13 @@ dependencies = [
  "subtle",
  "thiserror",
  "tracing",
- "ziggurat-ieee-802154",
 ]
 
 [[package]]
 name = "ziggurat-zloe-core"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
 ]

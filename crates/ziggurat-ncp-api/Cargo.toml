@@ -9,7 +9,6 @@ authors = ["Ziggurat contributors", "kricha"]
 
 [dependencies]
 ziggurat-phy = { path = "../ziggurat-phy" }
-ziggurat-ieee-802154 = { path = "../ziggurat-ieee-802154" }
 ziggurat-driver = { path = "../ziggurat-driver", default-features = false, features = ["embassy"] }
 ziggurat-zigbee = { path = "../ziggurat-zigbee" }
 ziggurat-protocol = { path = "../ziggurat-protocol" }

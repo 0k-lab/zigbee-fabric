@@ -20,10 +20,10 @@ authors = ["Ziggurat contributors", "kricha"]
 
 
 [workspace.dependencies]
-ziggurat-ieee-802154 = { path = "crates/ziggurat-ieee-802154", version = "0.1.0" }
+ziggurat-ieee-802154 = { package = "fabric-mac", path = "crates/fabric-mac" }
 ziggurat-phy = { path = "crates/ziggurat-phy", version = "0.1.0" }
 ziggurat-phy-spinel = { path = "crates/ziggurat-phy-spinel", version = "0.1.0", default-features = false }
-ziggurat-runtime = { path = "crates/ziggurat-runtime", version = "0.1.0", default-features = false }
+ziggurat-runtime = { git = "https://github.com/zigpy/ziggurat.git", rev = "86662bd97e0c3bee7b78306281dbdbe928edd01b", default-features = false }
 ziggurat-spinel = { path = "crates/ziggurat-spinel", version = "0.1.0", default-features = false }
 ziggurat-zigbee = { path = "crates/ziggurat-zigbee", version = "0.1.0" }
 ziggurat-driver = { path = "crates/ziggurat-driver", version = "0.1.0" }

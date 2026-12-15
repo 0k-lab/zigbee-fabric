@@ -590,6 +590,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabric-mac"
+version = "0.1.0"
+dependencies = [
+ "abstract-bits",
+ "ziggurat-ieee-802154",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1410,10 +1418,10 @@ version = "0.1.0"
 dependencies = [
  "abstract-bits",
  "arbitrary-int",
+ "fabric-mac",
  "futures",
  "thiserror",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-runtime",
  "ziggurat-zigbee",
@@ -1422,6 +1430,7 @@ dependencies = [
 [[package]]
 name = "ziggurat-ieee-802154"
 version = "0.1.0"
+source = "git+https://github.com/zigpy/ziggurat.git?rev=86662bd97e0c3bee7b78306281dbdbe928edd01b#86662bd97e0c3bee7b78306281dbdbe928edd01b"
 dependencies = [
  "abstract-bits",
  "educe",
@@ -1441,7 +1450,6 @@ dependencies = [
  "num_enum",
  "tracing",
  "ziggurat-driver",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-protocol",
  "ziggurat-zigbee",
@@ -1461,8 +1469,8 @@ dependencies = [
  "embassy-time-driver",
  "embassy-time-queue-utils",
  "embedded-alloc",
+ "fabric-mac",
  "ziggurat-driver",
- "ziggurat-ieee-802154",
  "ziggurat-ncp-api",
  "ziggurat-phy",
  "ziggurat-phy-otlink",
@@ -1475,8 +1483,8 @@ dependencies = [
 name = "ziggurat-phy"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "thiserror",
- "ziggurat-ieee-802154",
 ]
 
 [[package]]
@@ -1484,7 +1492,7 @@ name = "ziggurat-phy-otlink"
 version = "0.1.0"
 dependencies = [
  "embassy-sync",
- "ziggurat-ieee-802154",
+ "fabric-mac",
  "ziggurat-phy",
  "ziggurat-runtime",
 ]
@@ -1496,10 +1504,10 @@ dependencies = [
  "abstract-bits",
  "arbitrary-int",
  "chrono",
+ "fabric-mac",
  "num_enum",
  "tracing",
  "ziggurat-driver",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
  "ziggurat-zigbee",
 ]
@@ -1507,6 +1515,7 @@ dependencies = [
 [[package]]
 name = "ziggurat-runtime"
 version = "0.1.0"
+source = "git+https://github.com/zigpy/ziggurat.git?rev=86662bd97e0c3bee7b78306281dbdbe928edd01b#86662bd97e0c3bee7b78306281dbdbe928edd01b"
 dependencies = [
  "critical-section",
  "embassy-executor",
@@ -1526,6 +1535,7 @@ dependencies = [
  "arbitrary-int",
  "ccm",
  "educe",
+ "fabric-mac",
  "heapless",
  "hex",
  "num_enum",
@@ -1533,15 +1543,14 @@ dependencies = [
  "subtle",
  "thiserror",
  "tracing",
- "ziggurat-ieee-802154",
 ]
 
 [[package]]
 name = "ziggurat-zloe-core"
 version = "0.1.0"
 dependencies = [
+ "fabric-mac",
  "tracing",
- "ziggurat-ieee-802154",
  "ziggurat-phy",
 ]
 

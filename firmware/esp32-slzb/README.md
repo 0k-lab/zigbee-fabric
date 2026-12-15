@@ -20,6 +20,7 @@ Use the Python version used to install the IDF tools. The build uses the
 offline Cargo cache in `CARGO_HOME` or `~/.cargo`.
 
 ```sh
+cargo fetch --locked --manifest-path crates/ziggurat-ot/Cargo.toml
 sh firmware/esp32-slzb/test-host.sh
 sh firmware/esp32-slzb/build.sh u
 sh firmware/esp32-slzb/build.sh non-u
