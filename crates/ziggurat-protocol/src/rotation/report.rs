@@ -1,6 +1,6 @@
 //! Fabric-only evidence for an offline decision. Never sent as a Zigbee
 //! command. Each AP reports from a trusted readback of durable state.
-use super::{Checkpoint, Eui64, Key, NodeRole, RESET_THRESHOLD};
+use super::{Checkpoint, CounterFloor, Credential, Eui64, Key, NodeRole, RESET_THRESHOLD};
 use crate::{NetworkState, ROUTER_COUNTER_RESERVATION};
 use alloc::vec::Vec;
 use subtle::ConstantTimeEq;
@@ -27,6 +27,7 @@ pub(super) enum Position {
 
 pub(super) struct Peer {
     pub id: Eui64,
+    pub key: Key,
     pub position: Position,
     pub due: bool,
 }
@@ -56,16 +57,17 @@ fn tag(
     keyed_hash(pin, &input)
 }
 
-impl Checkpoint {
+impl CounterFloor {
     /// The caller must read the latest authenticated record from durable
     /// storage after sync and reject rollback. No checkpoint leaves the AP.
     pub fn report(
+        &self,
         tc: Eui64,
         pin: &Key,
         challenge: &[u8; 16],
         read: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Report> {
-        let ap = Self::decode(&read()?)?;
+        let ap = self.restore(&read()?)?;
         if ap.saved.config.role != NodeRole::Router {
             return None;
         }
@@ -91,25 +93,34 @@ impl Checkpoint {
         out[26..].copy_from_slice(&mac);
         Some(out)
     }
+}
 
+impl Checkpoint {
     pub(super) fn verify(
         &self,
         round: Round,
-        lookup: impl Fn(Eui64) -> Option<Key>,
+        lookup: impl Fn(Eui64) -> Option<Credential>,
     ) -> Option<Vec<Peer>> {
         let roster = &self.saved.keys;
-        if roster.is_empty() || round.reports.len() != roster.len() || round.challenge == [0; 16] {
+        if round.reports.is_empty()
+            || round.reports.len() > roster.len()
+            || round.challenge == [0; 16]
+        {
             return None;
         }
         let n = &self.saved.config.state;
         let mut peers = Vec::new();
-        for r in round.reports {
-            let id = Eui64(r[..8].try_into().ok()?);
-            if peers.iter().any(|p: &Peer| p.id == id) {
-                return None;
-            }
-            let pin = lookup(id)?;
+        for entry in roster {
+            let id = entry.partner_ieee;
+            let pin = match lookup(id)? {
+                Credential::AccessPoint(key) => key,
+                Credential::SleepyChild(key) => {
+                    self.link(id, &key)?;
+                    continue;
+                }
+            };
             let link = self.link(id, &pin)?;
+            let r = round.reports.iter().find(|r| r[..8] == id.to_bytes())?;
             let (position, active, pending) = match (r[8], r[9]) {
                 (seq, 0) if seq == n.network_key_seq => (Position::Original, &n.network_key, None),
                 (seq, 1) if seq == n.network_key_seq => (
@@ -149,7 +160,15 @@ impl Checkpoint {
             if !due {
                 nwk.checked_add(ROUTER_COUNTER_RESERVATION)?;
             }
-            peers.push(Peer { id, position, due });
+            peers.push(Peer {
+                id,
+                key: pin,
+                position,
+                due,
+            });
+        }
+        if peers.len() != round.reports.len() {
+            return None;
         }
         // No TC can legitimately start switching while an AP still lacks
         // the pending key. Require manual review of inconsistent storage.

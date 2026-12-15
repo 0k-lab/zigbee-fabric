@@ -157,3 +157,83 @@ about a commit. The installed public driver and firmware have no live
 rotation path. Verified enrollment, power-loss tests, a key-aware floor,
 delivery to sleepy devices and rejoin remain open. Keep joining closed
 during recovery. An Ethernet ACK alone proves no key installation.
+
+## Counter floors and a missed update
+
+**Host simulation, 2026-12-15.** Fabric `124be7d` plus these changes.
+The [two-AP fixture](../../crates/ziggurat-server/src/rotation_test.rs)
+kept an independent [counter floor](../../crates/ziggurat-protocol/src/rotation/floor.rs)
+in memory for each stopped node. Each witness holds the latest secret
+record and fingerprints of retired NWK keys. Only an authorized commit
+can advance it. Reload and AP reporting require an exact match.
+
+- Replacing **all three files** with their valid pre-rotation copies
+  blocked TC restore and both AP reports, even with new challenges.
+  The witnesses rejected reduced reservations, observed and replay
+  counters, identity or key substitution, reuse of a retired key and
+  a reset at exactly `0x80000000`. An NWK reset requires the previously
+  staged key, successor sequence and an observed counter above that
+  threshold. Link-key counters continue across the switch.
+- A synthetic sleeping child missed the 255 → 0 change. Its old key
+  failed both at sequence 255 and when claiming sequence 0. The
+  [TC](../../crates/ziggurat-protocol/src/rotation.rs) reserved one
+  recovery attempt per registered child through activation. It refused
+  delivery during staging, to an AP, without an independent individual
+  link key or after a failed commit. Losing the first Transport Key
+  spent APS counter 206. The retry after reload used 207. The child
+  rejected corruption and replay, then sent an encrypted NWK payload
+  accepted once with the recovered key. Neither an AP's link key nor
+  the well-known key decrypted that transport.
+
+Repeat the three commands under [authenticated AP reports](#authenticated-ap-reports)
+from the same environment. Six tests and both checks passed. Local logs
+are `build/rotation-safety{,-ncp,-ot}.log`.
+
+**Limits.** The experiment exchanges the inner encrypted APS command
+directly. It does not test polls, an AP tunnel, physical rejoin, persistent
+child state or real power failure. In the [research driver](../../crates/ziggurat-driver/src/zigbee_stack/joining.rs),
+`handle_rejoin_request` checks local credentials and calls
+`deliver_key_and_announce` for an unsecured rejoin. The TC can handle
+`StandardDeviceTrustCenterRejoin` in `handle_update_device`, but this
+router path does not send it. See the [public driver test](#public-driver-rejoin).
+Before live use, establish verified role and link-key enrollment, protect
+the witness and its history across power loss independently of snapshots,
+and test the entire child recovery path. Losing both copies still defeats
+rollback detection. Keep live rotation disabled.
+
+## Public driver rejoin
+
+**Host simulation, 2026-12-15.** Same host and Rust as above. Fabric
+`124be7d` with the [AP restart fixture](../../coordinator/src/tests/router.rs)
+and [sleepy actor](../../coordinator/src/tests/rejoin.rs). Inspected the
+public Zigbee stack at `86662bd97e0c3bee7b78306281dbdbe928edd01b` on
+the test date. Its [parent](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/parent.rs#L398-L422)
+reports a Trust Center rejoin to the remote coordinator. The [TC](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/trust_center.rs#L498-L523)
+tunnels the child's APS-encrypted Transport Key inside NWK security.
+The [AP](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/authorization.rs#L43-L156)
+forwards the inner frame without holding the child's individual key.
+The local authorization limitation above applies to the research driver.
+
+Run from the root with the coordinator dependencies cached.
+
+```sh
+cargo test --manifest-path coordinator/Cargo.toml --locked --offline \
+  --features linux-ap tests::router::durable_ap_restart -- --exact --nocapture
+```
+
+Passed. A known sleeping child could hear only the AP. The TC had no
+local radio and used loopback ZLS2. Before opening joins, the actor
+sent a stale sequence-255 report, requested rejoin and polled for a
+successful response and Transport Key. Only its own link key decrypted
+the transport. Both the global and AP keys failed. The first report
+observed at the coordinator from that address was the new sequence-0
+OnOff Report Attributes payload `18 08 0a 00 00 10 01`. The AP retained
+the child's replay entry after restart. The focused test needed four
+MAC polls (`build/rotation-public-report.log`) and the concurrent suite
+needed seven (`build/ingress-final-host.log`). These counts establish
+no timing or poll bound. An earlier fixed two-poll test timed out.
+The actor now retries within a bounded window.
+
+The TC and AP started with the replacement key already installed.
+This verifies the recovery path with synthetic credentials. Live key
+switching, physical devices and power loss remain untested.

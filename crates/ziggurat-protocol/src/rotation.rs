@@ -30,9 +30,24 @@ pub enum Phase {
     Switched,
 }
 
+mod floor;
+pub use floor::CounterFloor;
 mod report;
 use report::Position;
 pub use report::{Report, Round};
+
+/// Independently verified registry data. Never infer a role from a
+/// missing report. A child cannot satisfy an AP's activation barrier.
+pub enum Credential {
+    AccessPoint(Key),
+    SleepyChild(Key),
+}
+
+enum Delivery {
+    Stage,
+    Switch,
+    Recover,
+}
 
 impl Checkpoint {
     /// Use the last observed NWK counter from the stopped stack, never a
@@ -104,7 +119,7 @@ impl Checkpoint {
     pub fn prepare_if_due(
         &mut self,
         round: Round,
-        pin: impl Fn(Eui64) -> Option<Key>,
+        pin: impl Fn(Eui64) -> Option<Credential>,
         generate: impl FnOnce() -> Option<Key>,
     ) -> Option<bool> {
         if self.saved.config.role != NodeRole::Coordinator || self.saved.aps_seq.is_none() {
@@ -117,9 +132,10 @@ impl Checkpoint {
         if self.observed <= RESET_THRESHOLD && !peers.iter().any(|p| p.due) {
             return Some(false);
         }
-        // Budget a transport and switch per participant, plus the next boot.
-        let commands = u32::try_from(peers.len()).ok()?.checked_mul(2)?;
-        self.check_budget(commands)?;
+        // One transport per node (including a recovery for every sleeping
+        // child), one switch per AP and the next boot.
+        let commands = self.saved.keys.len().checked_add(peers.len())?;
+        self.check_budget(u32::try_from(commands).ok()?)?;
         self.stage(generate()?)?;
         Some(true)
     }
@@ -178,28 +194,33 @@ impl Checkpoint {
     pub fn advance(
         &mut self,
         round: Round,
-        pin: impl Fn(Eui64) -> Option<Key>,
+        pin: impl Fn(Eui64) -> Option<Credential>,
         commit: impl FnOnce(&Self) -> Option<()>,
     ) -> Option<Step> {
         if self.saved.config.role != NodeRole::Coordinator || self.pending.is_none() {
             return None;
         }
-        let peers = self.verify(round, &pin)?;
-        // A retry may not spend a counter needed for a remaining switch.
+        let peers = self.verify(round, pin)?;
+        // Preserve at least one recovery attempt per child until activation.
+        let children = self.saved.keys.len().checked_sub(peers.len())?;
         let transports = peers.iter().filter(|p| p.position == Position::Original);
         let switches = peers.iter().filter(|p| p.position != Position::Switched);
         let remaining = transports
             .clone()
             .count()
-            .checked_add(switches.clone().count())?;
+            .checked_add(switches.clone().count())?
+            .checked_add(children)?;
         self.check_budget(u32::try_from(remaining).ok()?)?;
         let send = transports
-            .map(|p| (p.id, Phase::Prepared))
+            .map(|p| (p, Delivery::Stage))
             .next()
-            .or_else(|| switches.map(|p| (p.id, Phase::Switched)).next());
+            .or_else(|| switches.map(|p| (p, Delivery::Switch)).next());
         let step = if let Some((peer, phase)) = send {
-            let wire = self.command(peer, &pin(peer)?, phase)?;
-            Step::Send { peer, wire }
+            let wire = self.command(peer.id, &peer.key, phase)?;
+            Step::Send {
+                peer: peer.id,
+                wire,
+            }
         } else {
             self.activate()?;
             Step::Complete
@@ -208,21 +229,49 @@ impl Checkpoint {
         Some(step)
     }
 
+    /// Model only the encrypted inner Transport Key of a Trust Center
+    /// rejoin. Use a verified registry entry, never a key from the request.
+    /// Do not deliver stale material while a transition is in progress.
+    pub fn recover_child(
+        &mut self,
+        child: Eui64,
+        lookup: impl Fn(Eui64) -> Option<Credential>,
+        commit: impl FnOnce(&Self) -> Option<()>,
+    ) -> Option<Nsdu> {
+        let Credential::SleepyChild(pin) = lookup(child)? else {
+            return None;
+        };
+        if self.pending.is_some() || self.saved.config.role != NodeRole::Coordinator {
+            return None;
+        }
+        self.check_budget(1)?;
+        self.saved
+            .config
+            .state
+            .network_key_tx_counter
+            .checked_add(crate::COORDINATOR_COUNTER_RESERVATION)?;
+        let wire = self.command(child, &pin, Delivery::Recover)?;
+        commit(self)?;
+        Some(wire)
+    }
+
     /// Sender advances its APS floor even when delivery fails. A caller must
     /// commit it before releasing the ciphertext to the transport.
-    fn command(&mut self, peer: Eui64, pin: &Key, phase: Phase) -> Option<Nsdu> {
+    fn command(&mut self, peer: Eui64, pin: &Key, phase: Delivery) -> Option<Nsdu> {
         if self.saved.config.role != NodeRole::Coordinator {
             return None;
         }
         let n = &self.saved.config.state;
-        let key = self.pending.as_ref()?;
-        let sequence_number = n.network_key_seq.wrapping_add(1);
+        let (key, sequence_number) = match phase {
+            Delivery::Recover => (&n.network_key, n.network_key_seq),
+            _ => (self.pending.as_ref()?, n.network_key_seq.wrapping_add(1)),
+        };
         let mut aps = self.security(peer, pin)?;
         if n.aps_frame_counter >= u32::MAX - 1 {
             return None;
         }
         let (id, command) = match phase {
-            Phase::Prepared => (
+            Delivery::Stage | Delivery::Recover => (
                 KeyId::KeyTransportKey,
                 Command::TransportKey(ApsTransportKeyCommandFrame {
                     standard_key_type: ApsStandardKeyType::StandardNetworkKey,
@@ -236,7 +285,7 @@ impl Checkpoint {
                     ),
                 }),
             ),
-            Phase::Switched => (
+            Delivery::Switch => (
                 KeyId::DataKey,
                 Command::SwitchKey(ApsSwitchKeyCommandFrame { sequence_number }),
             ),

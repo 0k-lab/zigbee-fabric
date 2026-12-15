@@ -1,5 +1,7 @@
 //! Exercise the AP as the sole owner of the guarded crypto backend.
 use super::*;
+#[path = "rejoin.rs"]
+mod rejoin;
 use crate::{ap, radio::EthernetOnly, store::router};
 use ziggurat_driver::zigbee_stack::Tunables;
 
@@ -33,14 +35,21 @@ async fn trial(f: &Fixture) {
     let mut snapshot = router::fixture();
     // Steering joins a full-function router. Only sleepy children need
     // to be available before the first link status after a reboot.
-    let sleepy = Eui64([0x18; 8]);
+    let sleepy = rejoin::CHILD;
     snapshot.children.push(fabric_wire::ChildEntry {
         ieee: sleepy,
-        nwk: Nwk(0x4567),
+        nwk: rejoin::ADDRESS,
         flags: fabric_wire::ChildFlags {
             device_type: fabric_wire::ChildDeviceType::EndDevice,
             rx_on_when_idle: false,
         },
+    });
+    snapshot.keys.push(fabric_wire::KeyEntry {
+        key: rejoin::AP_TCLK,
+        partner_ieee: tc,
+        rx_counter: 0,
+        tx_counter: 0,
+        seq: 0,
     });
     let s = &mut snapshot.config.state;
     s.ieee_address = ap_id;
@@ -78,6 +87,16 @@ async fn trial(f: &Fixture) {
         Persisted::TxPower(0),
         Persisted::Concentrator(true),
         Persisted::ApsFrameCounter(0),
+        Persisted::LinkKey {
+            ieee: ap_id,
+            key: rejoin::AP_TCLK,
+            rx_counter: 0,
+        },
+        Persisted::LinkKey {
+            ieee: sleepy,
+            key: rejoin::TCLK,
+            rx_counter: 0,
+        },
     ] {
         coordinator.write(row).await.unwrap();
     }
@@ -106,6 +125,7 @@ async fn trial(f: &Fixture) {
             assert!(db.entries().iter().any(|r| matches!(r, Persisted::Route {destination,next_hop,..} if *destination==nwk && *next_hop == nwk)));
             assert!(db.saw_relayer(tc.0));
             assert!(db.saw_relayer(end.0));
+            assert!(db.saw_relayer(sleepy.0));
             assert!(
                 db.entries()
                     .iter()
@@ -128,7 +148,7 @@ async fn trial(f: &Fixture) {
             let core = stack.state.core.lock();
             assert!(core.trust_center.is_none());
             assert_eq!(
-                core.nib.neighbors.sleepy_child_eui64(Nwk(0x4567)),
+                core.nib.neighbors.sleepy_child_eui64(rejoin::ADDRESS),
                 Some(sleepy)
             );
             let now = (
@@ -145,6 +165,15 @@ async fn trial(f: &Fixture) {
         if boot == 0 {
             send(&router, &coordinator, 80).await;
             send(&coordinator, &router, 82).await;
+            assert!(stack.state.core.lock().has_unique_link_key(tc));
+            assert!(!stack.state.core.lock().has_unique_link_key(sleepy));
+            rejoin::recover(
+                &medium,
+                stack.radio.inner(),
+                &snapshot.config.state,
+                &coordinator,
+            )
+            .await;
             coordinator.stack().unwrap().permit_joins(60, false);
             stack.permit_joins(60, true);
             let joined = child
