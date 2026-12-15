@@ -13,7 +13,6 @@ const ieee = bytes => "0x" + Buffer.from(bytes).reverse().toString("hex");
 // other replies retain the smaller managed frame bound.
 const AP_LIST = 0x7d;
 const AP_FRAME_BYTES = 5 + 10 * 0xfff7;
-const PILOT_REVISION = "ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00";
 // Pinned modernExtend setupAttributes, direction 0, attribute 0 only.
 // Boolean OnOff (0..65000 s) and uint8 CurrentLevel (5..65000 s, delta 1).
 const onOffReporting = Buffer.from([0,0,0,16,0,0,232,253]);
@@ -94,13 +93,8 @@ class Ziggurat extends Adapter {
         this.lighting = process.env.ZIGGURAT_LIGHTING === "1";
         if (this.lighting) check(process.env.ZIGGURAT_PILOT !== "1", "Conflicting lighting and pilot policies");
         this.pilot = this.lighting || process.env.ZIGGURAT_PILOT === "1";
-        if (this.pilot) check(this.readOnly && !process.env.ZIGGURAT_BENCH_TARGETS, "Conflicting pilot policies");
-        if (process.env.ZIGGURAT_BENCH_TARGETS) {
-            check(this.readOnly, "Conflicting bench policies");
-            this.targets = JSON.parse(process.env.ZIGGURAT_BENCH_TARGETS);
-            const {plug, rocker} = this.targets;
-            check([plug,rocker].every(v => typeof v === "string" && /^0x[0-9a-f]{16}$/.test(v)) && plug !== rocker);
-        }
+        check(!process.env.ZIGGURAT_BENCH_TARGETS, "Conflicting policy: bench mode was retired");
+        if (this.pilot) check(this.readOnly, "Conflicting pilot policies");
         this.expected = process.env.ZIGGURAT_EXPECTED_IEEE;
         check(/^0x[0-9a-f]{16}$/.test(this.expected), "Pin the expected coordinator IEEE");
     }
@@ -143,11 +137,7 @@ class Ziggurat extends Adapter {
             this.version = {type: "Ziggurat", meta: {revision: fw.toString("utf8", 3), protocol: 2}};
             if (this.lighting) check(/^ziggurat\/[^;]+; POSIX-fabric; [^;]+$/.test(this.version.meta.revision),
                 "Lighting requires a Linux fabric coordinator");
-            this.legacyPilot = this.version.meta.revision === PILOT_REVISION;
-            // The original Slot 2 build predates the AP inventory command.
-            // Never fall back to the historical address on a registry error.
-            if (this.legacyPilot) this.accessPoints.set(0x1111,null);
-            else if (this.pilot) {
+            if (this.pilot) {
                 await this.refreshAccessPoints();
                 this.inventoryTimer = setInterval(() => {
                     this.refreshAccessPoints().catch(() => this.fail());
@@ -354,7 +344,6 @@ class Ziggurat extends Adapter {
     }
 
     async refreshAccessPoints() {
-        if (this.legacyPilot) return this.accessPoints;
         if (this.inventoryRequest) return this.inventoryRequest;
         this.inventoryRequest = this.request(AP_LIST).then(data => {
             check(data[0] === 1 && (data.length - 1) % 10 === 0, "Invalid AP inventory");
@@ -380,20 +369,12 @@ class Ziggurat extends Adapter {
         return this.inventoryRequest;
     }
 
-    async pilotRouters(neighbors,existing) {
+    async pilotRouters(existing) {
         const inventory = await this.refreshAccessPoints();
         const routers = [];
         const usedAddresses = new Set(existing.map(n=>n.networkAddress));
         const usedIds = new Set(existing.map(n=>n.ieeeAddr));
-        for (let [address,id] of inventory) {
-            if (this.legacyPilot) {
-                const matches = neighbors.filter(r=>r.nwkAddress === address && r.deviceType === 1 &&
-                    r.relationship <= 2 && /^0x[0-9a-f]{16}$/.test(r.eui64) &&
-                    ![this.identity,"0x0000000000000000","0xffffffffffffffff"].includes(r.eui64) &&
-                    this.networkOptions.extendedPanID.every((v,i)=>v===r.extendedPanId?.[i]));
-                if (matches.length !== 1) continue;
-                id = matches[0].eui64;
-            }
+        for (const [address,id] of inventory) {
             if (usedAddresses.has(address) || usedIds.has(id)) continue;
             routers.push(await this.pilotRouter(address,id));
         }
@@ -403,10 +384,8 @@ class Ziggurat extends Adapter {
 
     async pilotRouter(address,id) {
         const node = {ieeeAddr:id, networkAddress:address, type:"Router",failed:[],
-            friendlyName:this.legacyPilot ? "SLZB · Ethernet" : "AP " + id + " · Ethernet",
-            definition:this.legacyPilot ? {vendor:"SMLIGHT",model:"SLZB-06Mg24U",
-                description:"MG24 router · Ethernet to coordinator",supports:""} :
-                {vendor:"Zigbee Fabric",model:"AP",description:"Ethernet router",supports:""}};
+            friendlyName:"AP " + id + " · Ethernet",
+            definition:{vendor:"Zigbee Fabric",model:"AP",description:"Ethernet router",supports:""}};
         let index=0, total;
         const rows=[];
         try {
@@ -459,9 +438,6 @@ class Ziggurat extends Adapter {
             let header;
             try { header = Zcl.Header.fromBuffer(data); } catch { return; }
             if (!header) return;
-            if (this.targets && address === 0xf0c1 && header.isGlobal && header.commandIdentifier === 10) {
-                process.send?.({kind:"report", endpoint, clusterID, tsn:header.transactionSequenceNumber});
-            }
             const msg = {address, clusterID, endpoint, destinationEndpoint, header, data,
                 linkquality: b[13], groupID: b[4] & 1 ? b.readUInt16LE(5) : 0, wasBroadcast: dst >= 0xfff8};
             if (dst === 0 && !(b[4] & 1)) {
@@ -511,18 +487,6 @@ class Ziggurat extends Adapter {
         const result = await this.request(0x34, Buffer.from([seconds, 0, 0]));
         check(!result.length);
         this.joining = seconds > 0;
-    }
-
-    benchAction(ieeeAddr, nwk, cluster, dst, data) {
-        if (!this.targets || dst !== 1) return;
-        // Ignore only the transaction byte and the disable-default-response bit.
-        if (nwk === 0x32e1 && ieeeAddr === this.targets.plug && cluster === 6 &&
-            data.length === 3 && [1,17].includes(data[0]) && data[2] <= 1) {
-            return data[2] ? "plug-on" : "plug-off";
-        }
-        if (nwk === 0xf0c1 && ieeeAddr === this.targets.rocker && cluster === 0xfcc0 &&
-            data.length === 9 && [4,20].includes(data[0]) && data.readUInt16LE(1) === 0x115f &&
-            data.subarray(4).equals(Buffer.from([2,9,0,0x20,1]))) return "event-mode";
     }
 
     // Release the queue while waiting for a report.
@@ -593,7 +557,7 @@ class Ziggurat extends Adapter {
     async unicast(nwk, cluster, src, dst, data, timeout, waiter, ieeeAddr) {
         try {
             check(this.ready && Number.isInteger(nwk) && nwk >= 0 && nwk < 0xfff8, "Unicast unavailable");
-            const action = src === 1 && this.benchAction(ieeeAddr,nwk,cluster,dst,data);
+
             // Standard HA On/Off commands have no payload or manufacturer code.
             const pilotDevice = this.pilot && nwk > 0 && !this.accessPoints.has(nwk) && /^0x[0-9a-f]{16}$/.test(ieeeAddr) &&
                 (!this.lighting || !this.accessPointIds.has(ieeeAddr)) &&
@@ -620,7 +584,7 @@ class Ziggurat extends Adapter {
                 data.length === 5 && data[2] === 0 && data.readUInt16LE(3) === 0;
             const timeReply = this.pilot && cluster === 10 && src === 1 && this.consumeTimeReply(nwk,dst,data);
             const light = this.lighting && pilotEndpoint && lightingRequest(cluster,data,waiter);
-            if (this.readOnly && !action && !relay && !timeReply && !bind && !meter && !reporting && !readLevel && !light) {
+            if (this.readOnly && !relay && !timeReply && !bind && !meter && !reporting && !readLevel && !light) {
                 if (src === 0) {
                     check([2,4,5,0x31].includes(cluster) || (cluster===0x32 && data.length===2), "Read-only session");
                 } else {
@@ -662,12 +626,6 @@ class Ziggurat extends Adapter {
                 throw Object.assign(Error("ZCL Default Response status " + reply.data.at(-1)), {
                     defaultResponseStatus:reply.data.at(-1),
                 });
-            }
-            if (action) process.send?.({kind:"confirmed",action,response:reply?.header.commandIdentifier});
-            if (this.targets && src && cluster === 6 && data[2] === 0 && reply?.header.isGlobal &&
-                reply.header.commandIdentifier === 1 && reply.data.length === 8 &&
-                reply.data.subarray(3,7).equals(Buffer.from([0,0,0,16])) && reply.data[7] <= 1) {
-                process.send?.({kind:"read",nwk,endpoint:dst,value:reply.data[7]});
             }
             if (light && cluster === 4) check(reply?.data.length === 6 && reply.data.readUInt16LE(4) === data.readUInt16LE(3),
                 "Unexpected Groups response");

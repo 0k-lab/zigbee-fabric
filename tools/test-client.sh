@@ -8,7 +8,7 @@ node -e 'if (process.versions.node.split(".")[0] !== "24") throw Error("Use Node
 mkdir -p "$out"
 cp "$src"/package*.json "$src"/tests/*.cjs "$src"/observer/observe.cjs "$out/"
 cd "$out"
-npm ci --ignore-scripts --no-audit --no-fund
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
 node "$src/stage.cjs" --test
 node --test adapter.test.cjs mqtt.test.cjs observe.test.cjs
 node --test frontend.test.cjs

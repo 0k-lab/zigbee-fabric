@@ -9,7 +9,7 @@ database. See the [controller contract](../../docs/adr/0007-managed-zigbee2mqtt.
 Run `sh tools/test-client.sh` from the repository root. It stages the
 [adapter](ziggurat.cjs) and [pinned dependency patches](stage.cjs)
 in `build/zigbee2mqtt/`. The [tests](tests/) use synthetic configuration,
-a loopback coordinator and a temporary MQTT broker. See the
+a loopback coordinator and a temporary Aedes MQTT broker. See the
 [prerequisites](../../tools/README.md).
 
 ## Home Assistant deployment options
@@ -24,7 +24,7 @@ can attach to the managed pilot today.
 For Zigbee2MQTT, use the existing Mosquitto broker when HA already has one.
 The [MQTT integration](https://github.com/home-assistant/core/blob/2026.12.0/homeassistant/components/mqtt/manifest.json)
 declares `single_config_entry` in Core 2026.12.0. The [lab installer](../systemd/README.md)
-still bundles the patched client and a local broker for testing.
+bundles the patched client and installs Mosquitto on the guest.
 
 An existing Zigbee2MQTT instance may keep its own coordinator and PAN.
 Give Fabric a distinct [MQTT base topic](https://www.zigbee2mqtt.io/guide/configuration/mqtt.html)
@@ -38,9 +38,10 @@ The [Linux coordinator](../../docs/adr/0009-coordinator-placement.md)
 owns the AP registry. Request `0x7d` has an empty body. Success carries
 version 1 and zero or more little-endian pairs of a 16-bit unicast
 address and a 64-bit EUI. Malformed or duplicate entries invalidate
-the entire response. A mixed coordinator learns its single AP from authenticated ZLS2 traffic.
-The inventory is empty until that AP sends a valid frame. The original
-pilot binary predates this request and uses a separate compatibility check.
+the entire response. The mixed coordinator learns its single AP from
+authenticated ZLS2 traffic. The inventory stays empty until that AP sends
+a valid frame. Pilot control and observation require inventory support.
+The retired Slot 2 server predates this command.
 
 Pilot mode refreshes the inventory at startup, every 30 seconds and
 around map scans. The [observer](observer/observe.cjs) tracks each
@@ -91,7 +92,8 @@ Private deployments, the hub launcher and viewer live with site operations.
 
 For an isolated [Path 1](../../docs/operations.md) PAN, set
 `ZIGGURAT_EXPECTED_IEEE` to the coordinator EUI and `ZIGGURAT_LIGHTING=1`
-in the Zigbee2MQTT process. Keep pilot, bench and test-write flags unset.
+in the Zigbee2MQTT process. Keep pilot and test-write flags unset.
+Remove any retired `ZIGGURAT_BENCH_TARGETS` setting before startup.
 Startup requires the `POSIX-fabric` platform marker and AP inventory.
 The marker checks compatibility. The loopback socket still requires
 trusted local clients. The mixed pilot retains its existing policy.

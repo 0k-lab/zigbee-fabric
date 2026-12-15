@@ -3,21 +3,23 @@
 ## Build the coordinator
 
 Start with the [hardware-free test](../README.md#try-it-without-hardware).
-From the repository root, build the coordinator and AP provisioning tool.
+Build both workspaces from the repository root.
 
 ```sh
 cargo build --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
 cargo build --locked --manifest-path coordinator/Cargo.toml -p fabric-coordinator
 ```
 
-The root binaries are in `target/debug/`. The [transferred PAN](../docs/operations.md#transferred-pan)
-tools also use `coordinator/target/debug/fabric-coordinator`.
-Use [a new test PAN](../docs/operations.md)
-to try them with isolated state.
+- [Fresh lab provisioning](../docs/operations.md#new-lab) and the
+  [guest package](../integrations/systemd/README.md) use the original
+  `ziggurat` and `zloe-provision`. Debug binaries are in `target/debug/`.
+- The [transferred PAN](../docs/operations.md#transferred-pan) runs on
+  `coordinator/target/debug/fabric-coordinator`. Pass that binary as
+  `--importer` to the registry and provisioning tools. Never restart
+  the retired coordinator or reuse its snapshot.
 
 Use [ap-registry.py](../docs/operations.md#ap-registry) for issued APs and
 [backup verification](../docs/operations.md#verify-a-transferred-backup).
-Use the [guest packager](../integrations/systemd/README.md) for a fresh Debian LXC.
 Site-specific migrations and dashboards stay outside Git.
 
 ## Integration tests
@@ -26,7 +28,7 @@ Run from the repository root. These checks use simulated endpoints.
 
 | Command | What it runs | Prerequisites |
 | --- | --- | --- |
-| `cargo test --locked --workspace --all-targets --manifest-path coordinator/Cargo.toml` | [Experimental coordinator](../coordinator/) on public Ziggurat, two zones and process restart | Unix, Rust 1.98+, Git |
+| `cargo test --locked --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml` | [Standalone coordinator](../coordinator/) on public Ziggurat, Linux AP, two zones and restart | Unix, Rust 1.98+, Git |
 | `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
 | `python3 -B tools/test_ap_registry.py` | AP registry checks on private temporary files | Python 3.11+ |
 | `python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer` | Pilot timing summaries | Python 3.11+ |

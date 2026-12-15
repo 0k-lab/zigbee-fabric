@@ -55,6 +55,7 @@ async function fixture() {
     const server = new WebSocketServer({host:"127.0.0.1", port:0});
     await once(server, "listening");
     const lab = {url:"ws://127.0.0.1:" + server.address().port, history:[], state:0,
+        inventory:Buffer.from([1,17,17,...Array(8).fill(1)]),
         close() { for (const ws of server.clients) ws.terminate(); server.close(); },
         join() { lab.ws.send(Buffer.from([32,3,0,225,50,128,112,96,80,64,48,32,16,17,17,0])); },
         report(value) { lab.ws.send(aps(addr,6,1,1,[24,122,10,0,0,16,value])); },
@@ -72,7 +73,7 @@ async function fixture() {
                 case 126: return reply(1,25,52,18,...ext,0,...identity);
                 case 2: return reply(...identity);
                 case 1: {
-                    const revision = Buffer.from(lab.revision ?? "ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00");
+                    const revision = Buffer.from(lab.revision ?? "ziggurat/0.1.0+fixture; POSIX; Dec 15 2026 00:00:00");
                     return reply(2,revision.length,0,...revision);
                 }
                 case 0x7d:
@@ -100,7 +101,7 @@ async function fixture() {
             }
             const nwk = body.readUInt16LE(1), cluster = body.readUInt16LE(13);
             const src = body[15], dst = body[16], data = body.subarray(23);
-            assert([0,addr].includes(nwk) || ((nwk===0x1111 || lab.inventory) && cluster===0x31));
+            assert([0,addr].includes(nwk) || (lab.inventory && cluster===0x31));
             assert.equal(body[20],0);
             assert.equal(data.length,body.readUInt16LE(21));
             assert.equal(body.readUInt16LE(11),src ? 260 : 0);

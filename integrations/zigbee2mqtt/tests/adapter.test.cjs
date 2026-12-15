@@ -55,7 +55,6 @@ async function lighting(t) {
     process.env.ZIGGURAT_LIGHTING = "1";
     t.after(()=>delete process.env.ZIGGURAT_LIGHTING);
     lab.revision = fabric;
-    lab.inventory = Buffer.from([1,17,17,...Array(8).fill(1)]);
     const adapter = await create(lab.url);
     t.after(()=>adapter.stop());
     await adapter.start();
@@ -137,7 +136,7 @@ test("pilot permits bounded admission and only standard individual On/Off comman
         await assert.rejects(a.unicast(nwk,cluster,1,ep,Buffer.from(data),100,undefined,plug),/Read-only/);
     await assert.rejects(a.sendZclFrameToGroup());
     await assert.rejects(a.sendZclFrameToAll());
-    assert.deepEqual(lab.history,[126,2,1]);
+    assert.deepEqual(lab.history,[126,2,1,125]);
     await send("on");
     assert.equal(lab.state,1);
     await send("toggle");
@@ -266,28 +265,16 @@ test("disconnect fails outstanding commands without replay",async t=>{
     assert.equal(lab.history.filter(cmd=>cmd===48).length,1);
 });
 
-test("bench allowlist pins both identities, endpoints and complete command bytes",async t=>{
-    const rocker="0x1020304050607081";
-    process.env.ZIGGURAT_BENCH_TARGETS=JSON.stringify({plug,rocker});
-    t.after(()=>delete process.env.ZIGGURAT_BENCH_TARGETS);
-    const {adapter:a,lab,send}=await setup(t,false);
-    await assert.rejects(a.permitJoin(30),/Read-only/);
-    const mode=[20,95,17,12,2,9,0,32,1];
-    assert.equal(a.benchAction(rocker,0xf0c1,0xfcc0,1,Buffer.from(mode)),"event-mode");
-    const denied = (ieee,nwk,cluster,ep,bytes)=>assert.rejects(
-        a.unicast(nwk,cluster,1,ep,Buffer.from(bytes),100,undefined,ieee),/Read-only/);
-    for (const bytes of [mode.slice(0,1),mode.slice(0,8),[...mode,0],...([0,1,2,4,5,6,7,8].map(i=>mode.with(i,mode[i]^1)))])
-        await denied(rocker,0xf0c1,0xfcc0,1,bytes);
-    await denied(plug,0xf0c1,0xfcc0,1,mode);
-    await denied(rocker,0xf0c1,0xfcc0,2,mode);
-    for (const [id,nwk,cluster,ep,cmd] of [[rocker,addr,6,1,1],[plug,0xf0c1,6,1,1],[plug,addr,6,2,1],
-        [plug,addr,8,1,1],[plug,addr,6,1,2],[rocker,0xf0c1,6,1,1]])
-        await denied(id,nwk,cluster,ep,[1,22,cmd]);
-    assert.deepEqual(lab.history,[126,2,1]);
-    await send("on");
-    await send("off");
-    process.env.ZIGGURAT_TEST_WRITES="1";
-    await assert.rejects(create(lab.url),/Conflicting/);
+test("retired bench configuration fails closed even with test writes",async t=>{
+    process.env.ZIGGURAT_BENCH_TARGETS=JSON.stringify({plug,rocker:"0x1020304050607081"});
+    t.after(()=>{
+        delete process.env.ZIGGURAT_BENCH_TARGETS;
+        delete process.env.ZIGGURAT_TEST_WRITES;
+    });
+    for (const value of ["0","1"]) {
+        process.env.ZIGGURAT_TEST_WRITES=value;
+        await assert.rejects(create("ws://127.0.0.1:9999"),/bench mode was retired/);
+    }
 });
 
 test("pilot ignores pre-send, wrong endpoint, group and contradictory reports",async t=>{
@@ -450,7 +437,7 @@ test("pilot only allows unicast OnOff and Level binds to coordinator EP1 and pin
         const invalid=Buffer.from(report); invalid[index]^=1;
         await assert.rejects(a.unicast(addr,6,1,1,invalid,200,a.watch(()=>false,200),plug),/Read-only/);
     }
-    assert.deepEqual(lab.history,[126,2,1]);
+    assert.deepEqual(lab.history,[126,2,1,125]);
     assert.equal((await a.sendZdo(plug,addr,0x21,bind,false))[0],0);
 });
 
@@ -544,7 +531,7 @@ test("pilot LQI follows a unique parent, expires and excludes foreign, partial a
     assert.equal(a.pilotLqi(device),null);
     sample(0x1111,{deviceType:1,relationship:2,lqi:223});
     assert.equal(a.pilotLqi(device),223);
-    assert.deepEqual(await a.pilotRouters([],[]),[]);
+    assert.deepEqual(await a.pilotRouters([{networkAddress:0x1111}]),[]);
 });
 
 test("managed inventory updates map and LQI without a restart or a fixed AP address",async t=>{
@@ -569,7 +556,7 @@ test("managed inventory updates map and LQI without a restart or a fixed AP addr
     sample(33,82);
     assert.equal(a.pilotLqi(device),82);
     lab.inventory=Buffer.from([1,...first,...second]);
-    const nodes=await a.pilotRouters([],[]);
+    const nodes=await a.pilotRouters([]);
     assert.deepEqual(nodes.map(({node})=>node.networkAddress),[33,44]);
     assert(nodes.every(({node})=>node.failed.length===0));
     sample(33,82);
@@ -578,7 +565,7 @@ test("managed inventory updates map and LQI without a restart or a fixed AP addr
     lab.inventory=Buffer.from([1,...second,...first]);
     const old=a.accessPoints;
     assert.equal(await a.refreshAccessPoints(),old);
-    assert.equal((await a.pilotRouters([],[nodes[0].node])).length,1);
+    assert.equal((await a.pilotRouters([nodes[0].node])).length,1);
     sample(44,144);
     lab.inventory=Buffer.from([1,44,0,...first.slice(2)]);
     await a.refreshAccessPoints();
@@ -586,8 +573,23 @@ test("managed inventory updates map and LQI without a restart or a fixed AP addr
     sample(44,201);
     assert.equal(a.pilotLqi(device),201);
     lab.inventory=Buffer.from([1]);
-    assert.deepEqual(await a.pilotRouters([],[]),[]);
+    assert.deepEqual(await a.pilotRouters([]),[]);
     assert.equal(a.pilotLqi(device),null);
+});
+
+test("pilot start requires inventory even on the retired Slot 2 revision",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    process.env.ZIGGURAT_TEST_WRITES="0";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const lab=await fixture();
+    t.after(()=>lab.close());
+    lab.revision="ziggurat/0.1.0+phase3-pilot; POSIX; Dec 13 2026 00:00:00";
+    lab.status=2;
+    const a=await create(lab.url);
+    t.after(()=>a.stop());
+    await assert.rejects(a.start(),/status 2/);
+    assert.equal(a.accessPoints.size,0);
+    assert.deepEqual(lab.history,[126,2,1,125]);
 });
 
 test("managed inventory rejects malformed or conflicting records atomically and never downgrades",async t=>{

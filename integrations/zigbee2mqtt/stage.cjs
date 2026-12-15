@@ -139,11 +139,11 @@ edit("zigbee2mqtt/dist/extension/networkMap.js", "6b0c9a01f77704f9bc61eb0527f341
             const coordinator = [...failed.keys()].find(d => d.zh.type === "Coordinator");
             if (coordinator) {
                 const adapter = coordinator.zh.constructor.adapter;
-                for (const {node,rows} of await adapter.pilotRouters(lqis.get(coordinator) ?? [],topology.nodes)) {
+                for (const {node,rows} of await adapter.pilotRouters(topology.nodes)) {
                     topology.nodes.push(node);
                     lqis.set({ieeeAddr:node.ieeeAddr,zh:node},rows);
                 }
-                if (!adapter.legacyPilot) fabricNodes = new Map(topology.nodes.map(n=>[n.networkAddress,n.ieeeAddr]));
+                fabricNodes = new Map(topology.nodes.map(n=>[n.networkAddress,n.ieeeAddr]));
             }
         }
 ${links}`],

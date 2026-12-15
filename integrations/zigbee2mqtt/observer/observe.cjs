@@ -65,16 +65,16 @@ class Observer {
     async refreshPoints(adapter) {
         const inventory=await adapter.refreshAccessPoints();
         if (this.inventory===inventory) return;
-        const points=new Map([[0,adapter.legacyPilot?"smhub":"coordinator"]]);
+        const points=new Map([[0,"coordinator"]]);
         const names=new Set();
         for (const [nwk,ieee] of inventory) {
             // Stable across address changes and process restarts, without
             // copying infrastructure EUIs to the event journal.
-            const name=adapter.legacyPilot?"slzb":apName(ieee);
-            assert(!names.has(name) && (adapter.legacyPilot || !this.ids.has(name)));
+            const name=apName(ieee);
+            assert(!names.has(name) && !this.ids.has(name));
             names.add(name);
             points.set(nwk,name);
-            if (ieee) this.infrastructure.add(ieee);
+            this.infrastructure.add(ieee);
         }
         for (const d of this.devices) {
             if (points.has(d.nwk) || this.infrastructure.has(d.ieee)) {

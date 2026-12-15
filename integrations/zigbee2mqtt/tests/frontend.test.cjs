@@ -15,10 +15,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
     lab.rocker=rocker;
     lab.dimmer=model==="ZB-DL01" || model==="multiple APs";
     if (model==="5110.40") lab.color={mode:1,3:0x4000,4:0x8000,7:300,0x400a:24,0x400b:160,0x400c:450};
-    if (model==="multiple APs" || lab.color) {
-        lab.revision=fabric;
-        lab.inventory=Buffer.from([1,17,17,...Array(8).fill(1)]);
-    }
+    if (model==="multiple APs" || lab.color) lab.revision=fabric;
     const broker=require("aedes")();const server=net.createServer(broker.handle);
     const discovery=[];
     broker.on("publish",(packet,client)=>{
@@ -170,22 +167,22 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
             assert.notEqual(packets[1][2],packets[2][2]);
             lab.override=null;
         }
-        if (lab.inventory) lab.inventory=Buffer.from([...lab.inventory,34,34,...Array(8).fill(2)]);
+        if (model==="multiple APs") lab.inventory=Buffer.from([...lab.inventory,34,34,...Array(8).fill(2)]);
         good.send(JSON.stringify({topic:"bridge/request/networkmap",payload:{type:"raw",routes:false}}));
         await wait("bridge/response/networkmap",x=>x.status==="ok");
         const map=seen.find(m=>m.topic==="bridge/response/networkmap").payload.data.value;
         const hub=map.nodes.find(n=>n.networkAddress===0x1111);
-        if (lab.inventory) {
+        if (model==="multiple APs") {
             const other=map.nodes.find(n=>n.networkAddress===0x2222);
             assert.equal(other.ieeeAddr,"0x0202020202020202");
             assert.notEqual(other.friendlyName,hub.friendlyName);
             assert.deepEqual(other.failed,[]);
             assert(lab.history.includes("zdo-8738-49"));
-        } else assert.equal(hub.friendlyName,"SLZB · Ethernet");
+        } else assert.equal(hub.friendlyName,"AP 0x0101010101010101 · Ethernet");
         assert(map.links.some(l=>l.source.ieeeAddr===hub.ieeeAddr && l.target.ieeeAddr===expected));
         assert(map.links.some(l=>l.source.ieeeAddr===plug && l.target.ieeeAddr===hub.ieeeAddr));
         await wait(plug,x=>x.linkquality===137);
-        if (lab.inventory) {
+        if (model==="multiple APs") {
             // Keep the old coordinator neighbor row in the fixture. Its AP
             // has been removed and must not survive as a dangling edge.
             lab.inventory=Buffer.from([1,34,34,...Array(8).fill(2)]);

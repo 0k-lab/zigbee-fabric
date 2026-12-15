@@ -6,8 +6,9 @@ const {Observer,table}=require("./observe.cjs");
 const {Adapter}=require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
 const {fixture,expected,network,plug,addr,aps}=require("./fixture.cjs");
 const targets=[{id:"sensor",nwk:addr,ieee:plug,router:false}];
-const pilotInventory=new Map([[0x1111,null]]);
-const pilot={legacyPilot:true,async refreshAccessPoints(){return pilotInventory;}};
+const pilotInventory=new Map([[0x1111,"0x0101010101010101"]]);
+const point="ap_1022fbca81a70493";
+const pilot={async refreshAccessPoints(){return pilotInventory;}};
 function create(devices=targets) {
     const events=[];
     const observer=new Observer((event,data)=>events.push({event,...data}),new Map(devices.map(d=>[d.ieee,d.id])));
@@ -36,8 +37,8 @@ test("quiet endpoint, ambiguous/missing tables and router next hop are not leave
     entries.set(0x1111,[{...child,relationship:4}]);
     await observer.sample(adapter);
     observer.summary();
-    assert.deepEqual(events.filter(e=>e.event==="snapshot" && e.id==="sensor").map(e=>e.parent),["slzb",null,null,"plug"]);
-    assert(events.some(e=>e.event==="snapshot" && e.id==="plug" && e.hop==="slzb" && e.parent===null));
+    assert.deepEqual(events.filter(e=>e.event==="snapshot" && e.id==="sensor").map(e=>e.parent),[point,null,null,"plug"]);
+    assert(events.some(e=>e.event==="snapshot" && e.id==="plug" && e.hop===point && e.parent===null));
     assert.equal(events.filter(e=>e.event==="parent_change").length,1);
     assert.equal(events.filter(e=>e.event==="table_unavailable").length,1);
     assert(events.filter(e=>e.event==="summary").every(e=>e.frames===0 && e.leaves===0));
@@ -73,9 +74,9 @@ test("live adapter decodes join parent, leave reason, LQI child and active route
     assert.deepEqual(events.map(e=>e.event),["leave","address_update","join_or_rejoin","first_frame_after_leave","frame"]);
     assert.equal(events[0].reason,1);
     assert.equal(events[0].rejoin,true);
-    assert.equal(events[2].via,"slzb");
+    assert.equal(events[2].via,point);
     assert.equal(events.at(-1).kind,"report");
-    assert.deepEqual(lab.history,[126,2,1,48,48]);
+    assert.deepEqual(lab.history,[126,2,1,125,48,48]);
 });
 
 test("reject inconsistent pages and stop attribution after address reuse",async()=>{
@@ -134,11 +135,11 @@ test("two complete misses count one absence, observer failure interrupts a strea
     assert.equal(events.at(-1).leaves,0);
 });
 
-test("empty inventory follows same-PAN routers recursively and excludes infrastructure and foreign rows",async()=>{
+test("AP inventory follows same-PAN routers recursively and excludes infrastructure and foreign rows",async()=>{
     const events=[],seen=[];
     const pan=network.extendedPanID;
     const observer=new Observer((event,data)=>events.push({event,...data}),new Map(),[expected],pan);
-    const sensor="0x0101010101010101";
+    const sensor="0x0404040404040404";
     const row=(nwkAddress,eui64,deviceType=1)=>({nwkAddress,eui64,deviceType,relationship:1,extendedPanId:pan});
     const rows=new Map([[0,[row(0x1111,expected)]],[0x1111,[row(addr,plug),row(7,expected),
         {...row(5,"0x1212121212121212"),extendedPanId:Array(8).fill(0)},
@@ -254,9 +255,9 @@ test("routing failures and an empty table preserve independent child evidence",a
     }};
     for (hop of [0x1111,null,0,123]) await observer.sample(a);
     const rows=events.filter(e=>e.event==="snapshot");
-    assert(rows.every(r=>r.complete && r.parent==="slzb"));
+    assert(rows.every(r=>r.complete && r.parent===point));
     assert.deepEqual(rows.map(r=>r.routeStatus),["active","unavailable","no_active_route","unknown_hop"]);
-    assert.deepEqual(rows.map(r=>r.hop),["slzb","unknown","unknown","unknown"]);
+    assert.deepEqual(rows.map(r=>r.hop),[point,"unknown","unknown","unknown"]);
     assert.equal(events.filter(e=>e.event==="routes_unavailable").length,1);
     assert(!events.some(e=>["child_missing","leave","parent_change","route_change"].includes(e.event)));
 });

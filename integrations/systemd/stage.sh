@@ -10,6 +10,7 @@ cd "$(dirname "$0")/../.."
 src=integrations/systemd
 client=build/zigbee2mqtt
 bin=target/x86_64-unknown-linux-musl/release
+cmp integrations/zigbee2mqtt/package.json "$client/package.json"
 cmp integrations/zigbee2mqtt/package-lock.json "$client/package-lock.json"
 cmp integrations/zigbee2mqtt/ziggurat.cjs "$client/node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs"
 cp "$src/install.py" "$out/"
@@ -23,10 +24,16 @@ mkdir -p "$out/stage/$client"
 for script in observe.cjs watch.cjs; do
     cp "integrations/zigbee2mqtt/observer/$script" "$out/stage/$client/"
 done
-COPYFILE_DISABLE=1 tar --exclude=.bin -cf "$out/payload.tar" -C "$out/stage" bin ziggurat@.service ziggurat-z2m@.service \
+# Keep the tested, patched runtime intact. Drop only dev-only packages and npm metadata.
+node -e '
+    const client = process.argv[1];
+    const {packages} = require("./" + client + "/package-lock.json");
+    for (const [path, pkg] of Object.entries(packages)) if (pkg.dev) console.log(client + "/" + path);
+' "$client" > "$out/stage/dev-only"
+COPYFILE_DISABLE=1 tar -X "$out/stage/dev-only" --exclude=.bin --exclude=.package-lock.json -cf "$out/payload.tar" -C "$out/stage" bin ziggurat@.service ziggurat-z2m@.service \
     ziggurat-observer@.service "$client/observe.cjs" "$client/watch.cjs" \
     -C "$PWD" "$client/node_modules" "$client/package.json" "$client/package-lock.json"
-rm "$out/stage/bin/"* "$out/stage/"*.service
+rm "$out/stage/dev-only" "$out/stage/bin/"* "$out/stage/"*.service
 rm "$out/stage/$client/"*.cjs
 rmdir "$out/stage/$client" "$out/stage/build" "$out/stage/bin" "$out/stage"
 (cd "$out" && shasum -a 256 payload.tar > SHA256SUMS)

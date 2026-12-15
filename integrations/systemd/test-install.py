@@ -24,10 +24,17 @@ with tempfile.TemporaryDirectory() as tmp:
     stage = root / "release"
     stage.mkdir()
     app.unpack(stage)
+    client = stage / "build/zigbee2mqtt"
+    packages = json.loads((client / "package-lock.json").read_text())["packages"]
+    for path, package in packages.items():
+        if package.get("dev"):
+            assert not (client / path).exists(), path
     node = stage / "bin/node"
     assert subprocess.check_output([node, "--version"]).strip() == b"v24.24.0"
-    subprocess.run([node, "-e", "require('./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs')"],
-                   cwd=stage / "build/zigbee2mqtt", check=True)
+    subprocess.run([node, "-e", """
+require("mqtt");
+require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
+"""], cwd=client, check=True)
     pan = root / "pan"
     args = SimpleNamespace(eui="0200000000000001", coordinator_ip="10.2.3.4",
                            router_eui="0200000000000002", router_ip="10.2.3.5", router_nwk="3141")
@@ -66,7 +73,6 @@ with tempfile.TemporaryDirectory() as tmp:
 
     observer = root / "observer"
     observer.mkdir()
-    client = stage / "build/zigbee2mqtt"
     ident = app.observer_config(config, args.eui)
     assert set(ident) == {"coordinator", "network"}
     assert set(ident["network"]) == {"channelList", "panID", "extendedPanID"}

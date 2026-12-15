@@ -3,8 +3,11 @@
 Use a dedicated unprivileged Debian 13 amd64 systemd guest with Python 3,
 a stable private IPv4 address, durable storage and trusted local users.
 Restrict UDP 19790 to the test AP network. Reserve TCP 9999 and 1883
-for loopback. This creates a **new** test PAN. Never run it on the pilot,
-an existing broker, or a host with saved Zigbee state.
+for loopback. The package provisions a **new** test PAN with the original
+`ziggurat` coordinator. Never install it over an existing broker or saved
+Zigbee state. The [transferred pilot](../../docs/operations.md#transferred-pan)
+runs on standalone `fabric-coordinator`. Never restart its retired owner
+or replay the old snapshot.
 
 ## Prepare the package
 
@@ -20,6 +23,9 @@ sh tools/build-linux.sh --amd64
 export NODE_LINUX_X64=/path/to/node-v24.24.0-linux-x64/bin/node
 sh integrations/systemd/stage.sh build/guest
 ```
+
+Staging copies the tested client without the test broker or its
+development-only dependencies. The guest uses Mosquitto.
 
 Copy the complete `build/guest` directory to the guest over an
 authenticated channel. The included checksum detects transfer errors.
