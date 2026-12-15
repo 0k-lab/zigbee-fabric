@@ -2,7 +2,7 @@
 
 ## Start a session
 
-- Read [development status](docs/development.md) and [ADR 0009](docs/adr/0009-coordinator-placement.md) first. Path 1 is active. The operating pilot has a different topology.
+- Read [development status](docs/development.md) and [ADR 0009](docs/adr/0009-coordinator-placement.md) first. The pilot uses Path 1 with a standalone Linux coordinator and two Ethernet APs.
 - Edit [Rust](crates/README.md), [firmware](firmware/README.md) and [Zigbee2MQTT](integrations/zigbee2mqtt/README.md) in this checkout. Run [shared checks](tools/README.md) from the root.
 - Keep reusable changes and their tests together. Store site procedures, recovery helpers, network details, SDK locations and machine-specific setup under ignored `.local/`. On the lab Mac read `.local/README.md` first. A fresh checkout must work without that directory. Never clean ignored paths indiscriminately.
 - Keep one repository. See the [documentation index](docs/README.md) for the original brief and supporting evidence. Record lasting findings in the current documentation. Retire superseded prototypes once their results are recorded.

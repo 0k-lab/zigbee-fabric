@@ -3,7 +3,8 @@
 **Accepted for the 2026-12-13 mixed trial.** The [physical results](../hardware.md#physical-results)
 cover a Linux SMHUB with Slot 2 MG21 and a separate SLZB router with
 ESP32-S3 and MG24. Slot 1 stays outside the pilot. The test covers
-mixed hardware and one remote radio.
+mixed hardware and one remote radio. [ADR 0009](0009-coordinator-placement.md)
+moved the coordinator to Linux on a separate guest. The hub now runs an AP.
 
 Both sides carry the same inner ZL version 2 frame.
 Use one pinned IPv4 endpoint per side and one fresh, independent 256-bit

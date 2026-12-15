@@ -166,3 +166,63 @@ rejected altered tags. Local logs are `build/panel-client.log` and
 tests were repeated after the heartbeat gap fix. No radio or live PAN
 participated. The [rotation fixture](rotation.md#authenticated-ap-reports)
 runs separately from the handover scenario.
+
+## Repository cleanup
+
+2026-12-15, base `2137834`, changes `ee9edcf` and `922133d`. Tracked
+files only, Darwin 27.2 arm64, [toolchains above](#environment) and
+Python 3.15.2. Run the [offline suites](#offline-integration-checkpoint)
+from the export root, then run
+
+```sh
+cargo test --offline --locked --manifest-path experiments/esp-public/Cargo.toml --workspace --lib
+python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer
+FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" \
+  FABRIC_PROVISIONER="$PWD/target/debug/zloe-provision" python3 -B tools/test_ap_registry.py -v
+```
+
+| Check | Result |
+| --- | --- |
+| Host and standalone | 380 root tests and 73 standalone workspace tests passed on the final runs. The host suite skips LAN mDNS discovery. |
+| Interoperability | Both simulated APs delivered authenticated reports before and after transfer. Both unicasts got APS ACKs. The C codec rejected an altered tag. |
+| Client and tools | 43 Node, 5 TLS, 2 observer and 14 registry tests passed. Pilot control refused a server without inventory support. |
+| Embedded | 31 Rust tests passed. All three ESP profiles linked. The vendored radium and GNU stack warnings remain. |
+
+**Intermittent failure.** The first standalone run hit `ApsAckTimeout`
+on message 85 from a simulated router immediately after AP restart. The
+unchanged suite passed on repeat. The following test passed three times
+each on the base and candidate. The [cause remains open](linux-ap.md#what-passed).
+Local logs are in `build/cleanup.iNZZ8I/` including `standalone{,-repeat}.log`
+and `{baseline,candidate}-{1,2,3}.log`.
+
+```sh
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap \
+  --bin fabric-coordinator tests::router::durable_ap_restart -- --exact --nocapture
+```
+
+The [guest check](install.md) passed on isolated Linux amd64 using
+prebuilt server binaries after the packaging change. Docker was stopped
+for the subsequent inventory change. The final archive retained all 117
+runtime packages and excluded all 27 development packages. With the
+archive extracted, copy `{adapter.test,observe.test,fixture}.cjs` from
+the client tests into its `build/zigbee2mqtt/` and run
+`node --test adapter.test.cjs observe.test.cjs` there. All 42 passed on
+Darwin. See `packaged-node.log`. No pilot services or radios were used.
+
+For the [firmware builds](../../firmware/esp32-slzb/README.md#reproducible-build)
+use ESP-IDF 5.5.6 at `880a203a` and Xtensa GCC 14.2.0 in separate exports.
+The images predate the final comment edits. The regenerated C header
+changed only in comments. Local logs use `build/fw-clean.{Mxkfjz,2JqsDz}/`.
+
+```sh
+unset FABRIC_OWNER_KEY CARGO_TARGET_DIR
+export IDF_COMPONENT_MANAGER=0 CARGO_NET_OFFLINE=true
+export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+sh firmware/esp32-slzb/build.sh "$profile"
+```
+
+| Profile | App bytes | SHA-256 |
+| --- | ---: | --- |
+| u-public | 1,229,744 | `5268c9a7b606f2cf0ef453dcb9e4d8f46932bd58f957ba23bdeebd0faf215520` |
+| u | 1,183,472 | `3c03946eb57319fd92e087b2df32ad01bf541424f098739ccb53a1cc10dad393` |
+| non-u | 1,140,528 | `7abb25c8e0d7dc35d2e8b9412f0e9b5c7a21f313ce8053ac15454413453eff38` |

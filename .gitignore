@@ -37,7 +37,7 @@ configuration.yaml
 *.a
 *.map.gz
 *.db
-/research/experiments/*/artifacts/
+/experiments/*/artifacts/
 
 # Site-specific deployment, recovery and developer environment
 /.local/

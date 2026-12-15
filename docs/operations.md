@@ -56,10 +56,11 @@ detect rollback to a complete, internally consistent older copy.
 
 ## New lab
 
-Build both binaries with the [host instructions](../tools/README.md#build-the-coordinator). The following CLI examples show the format
-used by the harness inside an isolated environment. The identities are
-synthetic. Use an empty directory tree and one unique coordinator EUI.
-Never start another coordinator with the identity or state of the live PAN.
+This example uses the [root binaries](../tools/README.md#build-the-coordinator).
+`zloe-provision` creates a fresh PAN and the original `ziggurat` server
+owns it. Use an empty directory and synthetic identities in isolation.
+For a [transferred PAN](#transferred-pan), only `fabric-coordinator` can
+resume service. Never restart the retired owner.
 
 ```sh
 umask 077

@@ -14,9 +14,10 @@ answered neighbor queries on that PAN.
 
 ## Physical results
 
-With both infrastructure radios active, the RF coverage of both zones
-overlapped, allowing fallback. With coordinator RF disabled, the plug joined through the
-remote AP and the sleepy switch remained paired.
+In the [original trial](adr/0006-mixed-zloe.md) the RF coverage of both zones
+overlapped, allowing fallback. With the hub coordinator’s radio disabled, the plug joined
+through the remote AP and the sleepy switch remained paired. The
+[current coordinator](adr/0009-coordinator-placement.md) has no radio.
 
 | Check | Observation |
 | --- | --- |

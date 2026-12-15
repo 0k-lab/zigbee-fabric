@@ -5,6 +5,15 @@ is the active design. The [hardware pilot](hardware.md) runs on a Linux guest
 with two Ethernet APs. The [rolling day](evidence/stability.md#rolling-day-ending-2026-12-15-151945-utc)
 covered six devices. Keep production and lab identities separate.
 
+## Source and deployment
+
+The [standalone host](../coordinator/) and both pilot APs use public
+Ziggurat at `86662bd`. The [root workspace](../crates/README.md) still
+supports new labs and transfer tests. Never resume a retired snapshot.
+The [cleanup checks](evidence/monorepo.md#repository-cleanup) cover source
+changes since `2137834`. TLS enrollment, key rotation and packet observation
+remain offline experiments. The guest observer is configured for regular surveys.
+
 ## Roadmap
 
 | When | Work and acceptance criteria |
@@ -62,7 +71,7 @@ Keep failed traces and report the exact revision and workload.
 
 | Area | What remains to verify |
 | --- | --- |
-| AP dependencies | Both [Slot 2](evidence/linux-ap.md#physical-transfer) and the [SLZB](evidence/esp-port.md#physical-update) now use the public driver. Migration is one-way. Verify a further supervised restart, sleepy polls, NVS latency and fault recovery. Track SLZB transport drops and heap under load. |
+| AP dependencies | Both [Slot 2](evidence/linux-ap.md#physical-transfer) and the [SLZB](evidence/esp-port.md#physical-update) now use the public driver. Migration is one-way. [One simulated AP restart](evidence/monorepo.md#repository-cleanup) timed out waiting for an APS acknowledgement. Check the first message on restart, sleepy polls, NVS latency, SLZB drops and heap under load. |
 | Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. Verify a supervised restart of the new host on hardware. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
 | Recovery | [Backup verification](evidence/recovery.md#transferred-backup-verification) rejects stale archives against current stopped records. A simultaneous rollback defeats this check. Verify independent freshness and [SLZB power recovery](evidence/esp-recovery.md#startup-diagnostics). |
 | Capacity | [64 simulated APs](evidence/load.md#guest-resource-limits) delivered 2,032 reports under a shared two-CPU quota. A one-CPU quota exhausted retry budgets. Measure on native hardware. |
