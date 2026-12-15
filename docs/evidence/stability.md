@@ -110,3 +110,27 @@ from the repository root, all six passed in `build/stability-sim.log`.
 ```sh
 cargo test --locked --offline -p ziggurat-sim --test distributed -- --test-threads=1
 ```
+
+### Rolling day ending 2026-12-15 15:19:45 UTC
+
+**Physical pilot, read-only.** Same deployment as above. From the lab
+Mac at Fabric `7ab84b7` run
+`(cd .local/observer && python3 -B -c 'from viewer import summary; print(summary())')`
+with the pinned guest certificate and private bearer. Preserve the original
+window privately as `pilot-summary-20261215T151945Z.json`.
+
+All six devices had 290 complete surveys each. The observer counted
+1,779 ZCL frames, two joins or rejoins, two parent changes and no leaves,
+missing periods, failed tables or late polls. The single switch moved
+from the original plug to the SLZB at 15:59:44 UTC on December 14.
+After the TS0201 moved to Zbeacon at 16:29:44, the observer recorded
+275 samples there (LQI 125–178, latest 172). Its last report was at
+15:13:19 UTC on December 15. The coordinator's next hop was the hub.
+
+The 12 logged commands had a 131 ms median and 1,557 ms p95.
+No publish failures or state mismatches were counted. Five configuration
+errors lack timestamps in the summary. The [setup fixes](dimmer.md)
+and planned interruptions fall inside this window. Five-minute polls
+missed short disruptions. The LED controller answered the table survey,
+but its last ZCL frame was at 22:34:15 UTC on December 14. Verify with
+a fresh read. This window covers the existing pilot only.

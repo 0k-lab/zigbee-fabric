@@ -2,7 +2,8 @@
 
 Updated 2026-12-15. The [Linux coordinator](adr/0009-coordinator-placement.md)
 is the active design. The [hardware pilot](hardware.md) runs on a Linux guest
-with two Ethernet APs. Keep production and lab identities separate.
+with two Ethernet APs. The [rolling day](evidence/stability.md#rolling-day-ending-2026-12-15-151945-utc)
+covered six devices. Keep production and lab identities separate.
 
 ## Roadmap
 
