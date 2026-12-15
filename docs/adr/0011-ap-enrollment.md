@@ -18,10 +18,10 @@ own UDP socket. Discovery cannot add peers or open Zigbee joining.
 
 The installer obtains the setup ID, AP public key digest and a random
 single-use 256-bit secret privately from a trusted console or QR code.
-The coordinator verifies the AP key pin in TLS 1.3 before sending the
-secret. The AP requires proof of possession of a coordinator client
-certificate key on that connection. After checking the secret, atomically
-consume it and persist the coordinator pin and transaction ID. Disable
+The coordinator verifies the AP key pin in TLS 1.3 before proving
+knowledge of the secret. On the same connection the AP verifies that the
+coordinator holds the client certificate key. Atomically consume the
+secret and persist the coordinator pin and transaction ID. Disable
 early data, redirects and plaintext fallback. Limit attempts and close
 the window on expiry or reboot. A prior binding survives a reboot.
 This establishes possession without attesting the manufacturer.
@@ -82,7 +82,8 @@ Eight tests passed (`build/ap-enrollment-checks.log` locally). The
 reject discovery in managed mode and exercise live membership and
 recovery. The [issuance test](../../crates/ziggurat-server/src/bin/zloe-provision.rs)
 keeps both identifiers spent after kit loss and accepts a fresh pair.
-Standalone tests check inventory and transport bindings. Still test
-forged discovery, expired proofs, power cuts and lost replies at every
-transition, then measure TLS resource use and replacement under traffic
-on each supported board.
+Standalone tests check inventory and transport bindings. The later
+[TLS simulation](../evidence/enrollment.md) covers expired and replayed
+proofs, redirected discovery, lost replies and replacement. Still test
+power loss at each transition, TLS resource use and replacement under
+traffic on each supported board.
