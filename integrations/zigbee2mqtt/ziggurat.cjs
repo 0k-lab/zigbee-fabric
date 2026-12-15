@@ -509,7 +509,7 @@ class Ziggurat extends Adapter {
             data.subarray(4).equals(Buffer.from([2,9,0,0x20,1]))) return "event-mode";
     }
 
-    // Do not occupy Herdsman's per-device queue while waiting for a report.
+    // Release the queue while waiting for a report.
     // A newer click supersedes only the verification of this same relay.
     async pilotControl(endpoint, command, send) {
         check(this.pilot && this.ready, "Pilot unavailable");
@@ -729,6 +729,10 @@ class Ziggurat extends Adapter {
     sendZclFrameToEndpoint(ieeeAddr, nwk, endpoint, frame, timeout, disableResponse, _recovery, src = 1, profile = 0x104) {
         const control = this.relayContext.getStore();
         const queued = control && performance.now();
+        // Pilot switches have independently addressed relays. Serialize OnOff
+        // commands and reads together per endpoint. Lighting converters may
+        // combine OnOff and Level, so keep their device-wide ordering.
+        const key = this.pilot && !this.lighting && frame.cluster.ID === 6 ? nwk + ":" + endpoint : nwk;
         return this.queue.execute(async () => {
             if (control && frame.header.frameControl.frameType === 1)
                 control.queueMs = Math.round(performance.now() - queued);
@@ -742,7 +746,7 @@ class Ziggurat extends Adapter {
                 explicit ? fc.frameType : 0, 1 - fc.direction, h.transactionSequenceNumber,
                 frame.cluster.ID, response, h.commandIdentifier, timeout, src);
             return this.unicast(nwk, frame.cluster.ID, src, endpoint, data, timeout, waiter, ieeeAddr);
-        }, nwk);
+        }, key);
     }
 }
 

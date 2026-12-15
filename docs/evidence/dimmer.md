@@ -105,3 +105,35 @@ Six MQTT reads returned fresh states in 146 and 309 ms (plugs), 595 and
 682 ms (two channels), 208 ms (single switch) and 219 ms (LED). No relay
 was switched by these checks. The retry path was exercised in simulation
 only. The radio path of the original timeout remains unknown.
+
+## Two-channel queue
+
+**Source and simulation, 2026-12-15.** In Fabric `66dd0f6`,
+[Herdsman 11.2.0 Queue](https://unpkg.com/zigbee-herdsman@11.2.0/dist/utils/queue.js)
+serialized jobs with the same network address until both delivery and
+the requested reply completed. The [adapter](../../integrations/zigbee2mqtt/ziggurat.cjs)
+now keys pilot OnOff work by network address and endpoint. Each relay
+keeps its order. The global four-job limit and the lighting profile's
+device-wide ordering are unchanged.
+
+From the root on Darwin arm64 with Node 24.13.0 and the pinned cache,
+`npm_config_offline=true sh tools/test-client.sh` passed 37 client and
+five frontend tests. The [regression test](../../integrations/zigbee2mqtt/tests/adapter.test.cjs)
+holds the first endpoint's response while the second replies with the
+same transaction number. A queued On and read stay behind the first Off.
+
+**Physical reads, 2026-12-15 UTC.** On the Linux pilot (Node 24.24.0,
+Zigbee2MQTT 2.14.3), subscribe to the two-channel QBKG39LM's state and
+publish two consecutive non-retained MQTT `/get` requests with
+`{"state_left":""}` and `{"state_right":""}`. Measure until the second
+distinct fresh `last_seen`. Cross-check one inbound cluster 6 frame
+per endpoint in the observer. Wait about 790 ms between pairs.
+
+| Client | Six pairs in order (ms) | Median (ms) |
+| --- | --- | ---: |
+| 20:54:25, per device | 1720, 967, 966, 926, 967, 938 | 966.5 |
+| 20:54:51, per endpoint | 1301, 532, 611, 626, 624, 344 | 617.5 |
+
+Only Zigbee2MQTT restarted between runs. All 24 responses arrived.
+This small sample measures paired reads. It does not measure actuation
+or change how often a sleepy end device polls its parent.

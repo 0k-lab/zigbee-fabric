@@ -297,7 +297,7 @@ test("pilot ignores pre-send, wrong endpoint, group and contradictory reports",a
     let reads=0;
     const endpoint={deviceNetworkAddress:addr,ID:1,getDevice:()=>({type:"EndDevice"}),read:async()=>{reads++;return {onOff:0};}};
     const blocker=Promise.withResolvers();
-    const held=a.queue.execute(()=>blocker.promise,addr);
+    const held=a.queue.execute(()=>blocker.promise,addr+":1");
     const op=a.pilotControl(endpoint,"ON",()=>send("on"));
     const arrived=once(a,"zclPayload");
     lab.report(1);
@@ -320,6 +320,44 @@ test("pilot ignores pre-send, wrong endpoint, group and contradictory reports",a
     assert.equal(result.state,"OFF");
     assert(result.queue_ms>=20 && result.command_ms>=result.queue_ms);
     assert.equal(a.controls.size,0);
+});
+
+test("pilot overlaps switch channels but preserves each relay's command and read order",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab}=await setup(t,false);
+    const sent=[];
+    const send=(ep,cmd,seq)=>a.sendZclFrameToEndpoint(plug,addr,ep,cmd==="read" ?
+        Zcl.Frame.create(0,0,true,undefined,seq,cmd,6,[{attrId:0}],{}) :
+        Zcl.Frame.create(1,0,false,undefined,seq,cmd,6,{},{}),1000,false,false);
+    let release;
+    lab.override=({ws,reply,confirm,dst,data})=>{
+        const [fc,seq,id]=data;
+        sent.push([dst,seq]);
+        const complete=()=>{
+            reply(1);confirm(17);confirm(18);
+            ws.send(aps(addr,6,dst,1,fc&1?[24,seq,11,id,0]:[24,seq,1,0,0,0,16,1]));
+        };
+        if (dst===1 && seq===42) release=complete;
+        else complete();
+    };
+    const left=send(1,"off",42);
+    const next=send(1,"on",43);
+    const read=send(1,"read",44);
+    // Even with the same transaction number, EP2 must not complete EP1.
+    try {
+        const right=await send(2,"off",42);
+        assert.equal(right.endpoint,2);
+        assert.deepEqual(sent,[[1,42],[2,42]]);
+    } finally {
+        release?.();
+        await Promise.allSettled([left,next,read]);
+    }
+    assert.equal((await left).endpoint,1);
+    assert.equal((await next).data.at(-2),1);
+    assert.equal((await read).data.at(-1),1);
+    assert.deepEqual(sent,[[1,42],[2,42],[1,43],[1,44]]);
+    assert.equal(a.waiters.size,0);
 });
 
 test("rapid clicks supersede verification only, both commands still reach the relay",async t=>{
