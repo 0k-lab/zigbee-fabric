@@ -16,7 +16,7 @@ Separate lockfiles allow independent upgrades.
 The optional `linux-ap` feature adds a separate [AP process](src/ap.rs)
 on the same public driver. See the [restart test and ownership rules](../docs/evidence/linux-ap.md)
 before using `fabric-coordinator ap`. Adoption permanently retires the
-pilot AP snapshot. The deployed APs still run the original stack.
+pilot AP snapshot. Both pilot APs now run the pinned public driver.
 
 From the repository root with Git and Rust 1.98+ run the [two-zone
 test](src/tests.rs) and [process restart test](tests/restart.rs).

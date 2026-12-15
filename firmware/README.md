@@ -1,7 +1,8 @@
 # Access point firmware
 
 The [ESP32-S3 host](esp32-slzb/README.md) runs the Ethernet router and
-the [embedded Zigbee stack](../crates/ziggurat-ot/) using
+either the [original stack](../crates/ziggurat-ot/) or the enrolled
+[public driver build](../docs/evidence/esp-port.md) using
 [OpenThread glue](glue/). The MG24 runs a radio coprocessor image.
 The [Silicon Labs guide](silabs-rcp/README.md) covers staging the radio
 project and checking application images.

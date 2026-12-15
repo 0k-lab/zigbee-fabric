@@ -14,9 +14,10 @@ board.
 
 The experimental [`u-public` build](../../docs/evidence/esp-port.md) runs
 the public driver as a router on an already enrolled U board. Its first
-boot converts the snapshot **one way**. The pilot cannot resume that
-record. It supports status and Shutdown for maintenance. It cannot
-provision a new AP. Keep this candidate off the live pilot.
+boot converts the snapshot **one way**. The earlier `u` firmware cannot
+resume the new record. The [updated pilot](../../docs/evidence/esp-port.md#physical-update)
+supports status and Shutdown for maintenance. Use `u-public` only on an
+enrolled router. It cannot provision a new AP.
 
 ## Reproducible build
 

@@ -40,9 +40,10 @@ coordinator still uses upstream types directly.
   prevents interpreting `LAST_STATUS(OK)` as a disabled radio.
 - [SLZB](../../crates/ziggurat-ot/src/lib.rs) uses Embassy, OtLink and the
   [NCP restore path](../../crates/ziggurat-ncp-api/src/protocol.rs).
-  The installed APs still use the local driver, Zigbee stack and PHY.
-  The [Linux candidate](linux-ap.md) and [ESP32-S3 firmware](esp-port.md)
-  now build against the public driver.
+
+These were the original AP builds. The [Linux router](linux-ap.md#physical-transfer)
+and [ESP32-S3 firmware](esp-port.md#physical-update) subsequently moved
+both physical APs to the public driver.
 
 Darwin 27.2 arm64, Rust 1.100.1, Node 24.13.0, cargo-zigbuild 0.24.1,
 Zig 0.17.1, RISC-V musl target, Xtensa Rust 1.100.0-nightly

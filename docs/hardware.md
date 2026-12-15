@@ -30,6 +30,7 @@ remote AP and the sleepy switch remained paired.
 | [Second AP](evidence/hub-ap.md#first-device-seen-through-slot-2) | A sixth device joined or rejoined through the hub. The next survey showed an active route via the hub while the plug and dimmer still routed through the SLZB. |
 | [Overlapping coverage](evidence/stability.md) | The plugs and dimmer recovered after initial failures when either path was interrupted. With both paths up, 60 parallel state reads succeeded in 20 rounds. |
 | [Standalone host](evidence/lan.md#physical-transfer) | All six devices sent frames without re-pairing. Both APs responded and 60/60 parallel reads succeeded. |
+| [Public driver on both APs](evidence/esp-port.md#physical-update) | After the [Slot 2 transfer](evidence/linux-ap.md#physical-transfer) and signed Ethernet update, both APs answered the same survey. Two of six devices sent fresh frames in the first four minutes. |
 
 ## Using the available hardware
 

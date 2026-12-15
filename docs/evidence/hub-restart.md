@@ -4,6 +4,11 @@
 and its external supervisor protocol. No hardware, live credentials, init
 system or UART was used in this simulation.
 
+The [subsequent physical transfer](linux-ap.md#physical-transfer) changed
+the restart check. It now covers the six records with the original snapshot
+retired in place of the active snapshot, plus `router.upstream/pan.state`.
+Only the new AP binary may resume that state.
+
 ## When restart is safe
 
 The hub uses OpenRC. Order the AP after the production services without

@@ -35,9 +35,11 @@ deployment requires separate approval.
 **2026-12-15.** Build the [Linux router](../evidence/linux-ap.md)
 as an optional role in the standalone workspace. Keep one role per
 process because the crypto provider is global. Share the pilot snapshot
-importer with the [ESP32-S3 firmware](../evidence/esp-port.md). Keep the
-installed APs on the pilot driver until each replacement can preserve
-its own durable state and pass hardware tests.
+importer with the [ESP32-S3 firmware](../evidence/esp-port.md).
+The [Slot 2 transfer](../evidence/linux-ap.md#physical-transfer) and
+[signed SLZB update](../evidence/esp-port.md#physical-update) moved the
+two enrolled APs in sequence. Keep each AP’s new state authoritative.
+The earlier driver cannot resume it.
 
 **2026-12-15.** The [enrolled ESP router](../evidence/esp-port.md)
 uses the existing alternating NVS snapshots for network state and

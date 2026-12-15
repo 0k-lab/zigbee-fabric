@@ -5,7 +5,7 @@
 runs the same unmodified [driver and Zigbee stack](https://github.com/zigpy/ziggurat/tree/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates)
 as the standalone coordinator, in a separate process. Fabric retains its
 [Spinel checks](hub-source-match.md), Ethernet transport and durable state.
-No hardware changed.
+The [physical transfer](#physical-transfer) followed the simulation.
 
 ## What passed
 
@@ -48,10 +48,25 @@ in place for review. Never recreate the old snapshot. Rolling back an
 entire directory still needs independent detection.
 
 The new process requires the supervised Slot 2 UART and an explicit
-private IPv4 address. Before any deployment, verify the supervisor,
-clean shutdown, hardware identity, RF delivery, sleepy polls, write
-latency and abrupt power loss separately. The test did not exercise
-either physical AP or the [ESP candidate](esp-port.md).
+private IPv4 address.
+
+## Physical transfer
+
+**Observed on SMHUB Essential, 2026-12-15 UTC.** Built Fabric
+`0fbf263` with the RISC-V command below. SHA-256
+`37a9945df7b2299ade434a8dfce93d1adcbbdffa70dc154e4a4786d5a7965b4a`.
+On Linux 6.18.17 riscv64, two offline rehearsals in tmpfs passed
+`ap --check`, `ap --adopt` and a second check. Neither started a router.
+
+OpenRC confirmed a clean stop at 19:54:03. The migration checked the
+stop ticket, retained the original snapshot bytes, seal and transport
+files, and included the new database in the next startup check. The
+supervised process reported `AP_STARTED` and `AP_HEALTH` by 19:56:25.
+The authenticated receive high-water mark rose from 32100 to 32133.
+The guest read the AP neighbor table in 234 ms at 19:57:23 while the
+[SLZB](esp-port.md) still ran its earlier firmware. This establishes a
+round trip to the AP. RF isolation, sleepy polling, a subsequent clean
+restart and abrupt power loss need separate tests.
 
 ## Reproduce
 
