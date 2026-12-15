@@ -52,6 +52,12 @@ The observer logs router `route_change` events for distinct known next
 hops in consecutive complete samples with stable membership. These
 events are independent of child `parent_change` events.
 
+In new journals, `frame.kind` classifies ZCL headers without storing
+attribute values. A `snapshot` marks neighbor coverage with `complete`
+and the route separately with `routeStatus` (`active`, `no_active_route`,
+`unknown_hop` or `unavailable`). Missing fields in older records mean
+unknown. Neither table proves [which AP forwarded a frame](../../docs/adr/0012-fabric-panel.md#verification).
+
 ## Access and state
 
 In the staged client, select `fabric` and a trusted loopback WebSocket.

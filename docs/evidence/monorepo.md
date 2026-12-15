@@ -143,3 +143,26 @@ for path in crates/ziggurat-protocol/src/rotation.rs crates/ziggurat-server/src/
 done
 (cd "$out" && ZIGGURAT_GIT_VERSION=c1cb525 cargo test --offline --locked --lib)
 ```
+
+## Offline integration checkpoint
+
+2026-12-15, base `3fbb165` with the rotation, recovery, enrollment and
+observer changes. Darwin arm64 with the versions above, pinned offline
+caches and the [test prerequisites](../../tools/README.md#integration-tests).
+From the repository root run
+
+```sh
+npm_config_offline=true sh tools/test-client.sh
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --workspace --all-targets --features linux-ap
+sh tools/test-host.sh
+sh tools/test-compat.sh
+```
+
+All four suites passed. The compatibility test ran the otherwise ignored
+two-AP scenario. The observer completed both surveys and both simulated
+children exchanged messages before and after the transfer. The C codec
+rejected altered tags. Local logs are `build/panel-client.log` and
+`build/combined-{standalone,host,compat}.log`. Client and compatibility
+tests were repeated after the heartbeat gap fix. No radio or live PAN
+participated. The [rotation fixture](rotation.md#authenticated-ap-reports)
+runs separately from the handover scenario.

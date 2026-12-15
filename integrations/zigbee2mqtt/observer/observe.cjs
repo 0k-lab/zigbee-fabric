@@ -26,6 +26,19 @@ async function table(adapter,nwk,cluster,expired=()=>false) {
     return rows;
 }
 
+// Header classification only. A report carries no proof of which AP
+// forwarded it, and a Read Attributes Response can contain a ZCL error.
+function frameKind(header) {
+    if (!header) return "unknown";
+    if (!header.isGlobal || header.frameControl.manufacturerSpecific) return "other";
+    switch (header.commandIdentifier) {
+        case 1: return "read_response";
+        case 10: return "report";
+        case 11: return "default_response";
+        default: return "other";
+    }
+}
+
 class Observer {
     constructor(write,aliases=new Map(),infrastructure=[],pan) {
         this.write=write;
@@ -123,6 +136,7 @@ class Observer {
             const d=this.identify(ieeeAddr,networkAddress,router,"join");
             if (!d) return;
             d.joins++;
+            d.missing=0;
             this.version++;
             d.parent=null;
             this.write("join_or_rejoin",{id:d.id,via:this.point(parent)});
@@ -144,7 +158,7 @@ class Observer {
             d.parent=null;
             this.write("leave",{id:d.id,reason,rejoin});
         });
-        adapter.on("zclPayload",({address,endpoint,clusterID})=>{
+        adapter.on("zclPayload",({address,endpoint,clusterID,header})=>{
             const d=this.devices.find(d=>d.nwk===address);
             if (!d) {
                 if (!this.points.has(address)) this.unknownFrames++;
@@ -156,8 +170,13 @@ class Observer {
                 this.write("first_frame_after_leave",{id:d.id,ms:d.lastFrame-d.leftAt});
                 delete d.leftAt;
             }
-            this.write("frame",{id:d.id,endpoint,clusterID});
+            this.write("frame",{id:d.id,endpoint,clusterID,kind:frameKind(header)});
         });
+    }
+    gap(ms) {
+        this.routes.clear();
+        for (const d of this.devices) d.missing=0;
+        this.write("gap",{ms});
     }
     async sample(adapter,expired=()=>false) {
         const previous=this.routes;
@@ -197,7 +216,7 @@ class Observer {
         }
         if (!adapter.ready || expired()) return;
         const version=this.version;
-        let routes=[];
+        let routes;
         try { routes=await table(adapter,0,0x32,expired); }
         catch { this.write("routes_unavailable",{}); }
         if (!adapter.ready) return;
@@ -206,6 +225,9 @@ class Observer {
             this.write("gap",{reason:"inventory_changed"});
             return;
         }
+        // A short address can be reassigned while the routing table is in flight.
+        // A failed route query does not invalidate good child-table evidence.
+        if (this.version!==version) routes=undefined;
         const complete=stable && tables.length===sources.length && this.version===version;
         const comparable=this.routeVersion===this.version;
         this.routeVersion=this.version;
@@ -219,8 +241,10 @@ class Observer {
                     if (row.relationship===1 && row.deviceType===2) children.push(point);
                 }
             }
-            const route=routes.find(r=>r.destinationAddress===d.nwk && r.status==="ACTIVE");
+            const route=routes?.find(r=>r.destinationAddress===d.nwk && r.status==="ACTIVE");
             const hop=route ? this.point(route.nextHopAddress) : "unknown";
+            const routeStatus=!routes || d.nwk===null ? "unavailable" :
+                !route ? "no_active_route" : hop==="unknown" ? "unknown_hop" : "active";
             // Compare adjacent complete surveys only. A router has no sleepy
             // parent and a change of next hop cannot establish a rejoin.
             if (complete && d.router && hop!=="unknown" && hop!=="coordinator") {
@@ -250,7 +274,7 @@ class Observer {
             }
             if (parent) d.lastParent=parent;
             d.parent=parent;
-            this.write("snapshot",{id:d.id,parent,children,hop,complete});
+            this.write("snapshot",{id:d.id,parent,children,hop,routeStatus,complete});
         }
     }
     summary() {
@@ -282,10 +306,7 @@ async function observe({network,coordinator,slzb,seconds},write,aliases,local=fa
         let last=Date.now();
         while (!controller.signal.aborted && Date.now()<stop) {
             const now=Date.now();
-            if (now-last>330000 || now<last) {
-                monitor.routes.clear();
-                write("gap",{ms:now-last});
-            }
+            if (now-last>330000 || now<last) monitor.gap(now-last);
             last=now;
             write("heartbeat",{});
             await monitor.sample(adapter,()=>controller.signal.aborted || Date.now()>=stop);

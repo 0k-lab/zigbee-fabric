@@ -73,6 +73,7 @@ test("live adapter decodes join parent, leave reason, LQI child and active route
     assert.equal(events[0].reason,1);
     assert.equal(events[0].rejoin,true);
     assert.equal(events[2].via,"slzb");
+    assert.equal(events.at(-1).kind,"report");
     assert.deepEqual(lab.history,[126,2,1,48,48]);
 });
 
@@ -116,6 +117,14 @@ test("two complete misses count one absence, observer failure interrupts a strea
         return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
     }};
     for (present of [true,false,null,false]) await observer.sample(a);
+    assert(!events.some(e=>e.event==="child_missing"));
+    observer.gap(600000);
+    await observer.sample(a);
+    assert(!events.some(e=>e.event==="child_missing"));
+    const bus=new EventEmitter();
+    observer.attach(bus);
+    bus.emit("labJoin",{ieeeAddr:plug,networkAddress:addr,parent:0x1111,type:2});
+    await observer.sample(a);
     assert(!events.some(e=>e.event==="child_missing"));
     for (present of [false,false,true]) await observer.sample(a);
     observer.summary();
@@ -214,4 +223,53 @@ test("automatic join, announcement, address move, leave and rejoin preserve one 
     assert.equal(summary.router,false);
     assert.equal(observer.unknownFrames,1);
     assert(!JSON.stringify(events).includes(plug));
+});
+
+test("frame history separates reports from replies without recording values or guessing ingress",()=>{
+    const {Zcl}=require("zigbee-herdsman");
+    const {observer,events}=create();
+    const a=new EventEmitter();
+    observer.attach(a);
+    for (const bytes of [[24,5,10],[24,6,1],[24,7,11],[25,8,10],[28,2,1,9,10],null]) {
+        const header=bytes ? Zcl.Header.fromBuffer(Buffer.from(bytes)) : undefined;
+        a.emit("zclPayload",{address:addr,endpoint:1,clusterID:6,header,linkquality:255,data:Buffer.from("private")});
+    }
+    assert.deepEqual(events,["report","read_response","default_response","other","other","unknown"]
+        .map(kind=>({event:"frame",id:"sensor",endpoint:1,clusterID:6,kind})));
+});
+
+test("routing failures and an empty table preserve independent child evidence",async()=>{
+    const {observer,events}=create();
+    const child={eui64:plug,nwkAddress:addr,deviceType:2,relationship:1,lqi:123};
+    let hop;
+    const a={...pilot,ready:true,async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) {
+            if (hop===null) throw Error("timeout");
+            const entryList=hop ? [{destinationAddress:addr,nextHopAddress:hop,status:"ACTIVE"}] : [];
+            return [0,{startIndex:0,routingTableEntries:entryList.length,entryList}];
+        }
+        const entryList=nwk===0x1111 ? [child] : [];
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    for (hop of [0x1111,null,0,123]) await observer.sample(a);
+    const rows=events.filter(e=>e.event==="snapshot");
+    assert(rows.every(r=>r.complete && r.parent==="slzb"));
+    assert.deepEqual(rows.map(r=>r.routeStatus),["active","unavailable","no_active_route","unknown_hop"]);
+    assert.deepEqual(rows.map(r=>r.hop),["slzb","unknown","unknown","unknown"]);
+    assert.equal(events.filter(e=>e.event==="routes_unavailable").length,1);
+    assert(!events.some(e=>["child_missing","leave","parent_change","route_change"].includes(e.event)));
+});
+
+test("a new owner of a short address cannot inherit an in-flight route",async()=>{
+    const {observer,events}=create();
+    const a={...pilot,ready:true,async sendZdo(_,nwk,cluster){
+        if (cluster!==0x32) return [0,{startIndex:0,neighborTableEntries:0,entryList:[]}];
+        observer.identify("0x0303030303030303",addr,true,"announce");
+        return [0,{startIndex:0,routingTableEntries:1,
+            entryList:[{destinationAddress:addr,nextHopAddress:0x1111,status:"ACTIVE"}]}];
+    }};
+    await observer.sample(a);
+    const rows=events.filter(e=>e.event==="snapshot");
+    assert.equal(rows.length,2);
+    assert(rows.every(r=>!r.complete && r.hop==="unknown" && r.routeStatus==="unavailable"));
 });
