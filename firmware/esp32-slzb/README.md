@@ -2,22 +2,20 @@
 
 # Autonomous SLZB-06Mg24U ESP32-S3 firmware
 
-This ESP-IDF 5.5.6 image runs the Phase 1 Ziggurat stack, ZLOE policy,
-W5500 Ethernet, durable state and management service on the ESP32-S3. The
-EFR32MG24 remains a role-neutral OpenThread RCP over the U board's four-wire
-UART. Coordinator and router are runtime roles in one image.
+ESP-IDF 5.5.6 runs Zigbee, ZLOE, W5500 Ethernet, durable state and
+management on the ESP32-S3. The EFR32MG24 runs an OpenThread RCP over
+UART at 460800 8N1 with RTS/CTS. Choose a profile before building.
 
-The default `u` profile uses 460800 8N1 with RTS/CTS. The preserved `non-u`
-profile still uses the classic ESP32, LAN8720 and 115200 8N1 without hardware
-flow control. A successful build does not validate either profile on a retail
-board.
+| Profile | Board | Use |
+| --- | --- | --- |
+| `u-public` | U | [Public driver](../../experiments/esp-public/) on an already enrolled router |
+| `u` (default) | U | [Original stack](../../crates/ziggurat-ot/) for commissioning, coordinator or router |
+| `non-u` | Classic ESP32, LAN8720, 115200 8N1 without flow control | Original stack, build checks only |
 
-The experimental [`u-public` build](../../docs/evidence/esp-port.md) runs
-the public driver as a router on an already enrolled U board. Its first
-boot converts the snapshot **one way**. The earlier `u` firmware cannot
-resume the new record. The [updated pilot](../../docs/evidence/esp-port.md#physical-update)
-supports status and Shutdown for maintenance. Use `u-public` only on an
-enrolled router. It cannot provision a new AP.
+**The [pilot migration](../../docs/evidence/esp-port.md#physical-update)
+is one way.** On first boot `u-public` converts the enrolled snapshot to
+`FAP`. It cannot provision a new AP. The earlier `u` firmware cannot resume
+the converted state. Never downgrade a migrated router.
 
 ## Reproducible build
 
@@ -28,7 +26,9 @@ offline Cargo cache in `CARGO_HOME` or `~/.cargo`.
 
 ```sh
 cargo fetch --locked --manifest-path crates/ziggurat-ot/Cargo.toml
+cargo fetch --locked --manifest-path experiments/esp-public/Cargo.toml
 sh firmware/esp32-slzb/test-host.sh
+sh firmware/esp32-slzb/build.sh u-public
 sh firmware/esp32-slzb/build.sh u
 sh firmware/esp32-slzb/build.sh non-u
 ```
@@ -59,11 +59,12 @@ Never restore old counter state under the same keys.
 
 ## Runtime invariants
 
-- Rust owns Zigbee lifecycle, coordinator/router role, Trust Center behavior,
-  sleepy children, indirect delivery, routing, RF fallback and deduplication.
-- `StartNetwork` first writes a complete snapshot with NWK and APS counters
+- The public router checks its enrolled peer and counter reservations before
+  starting. Its [replay journal](../../docs/evidence/esp-port.md#storage-and-radio)
+  stores one counter per sender under a fixed network key.
+- On the original stack, `StartNetwork` writes a snapshot with NWK and APS counters
   reserved 1,024 ahead. Runtime security/table changes trigger another two-slot
-  NVS generation. A commit failure resets immediately; restore never starts the
+  NVS generation. A commit failure resets immediately. Restore never starts the
   radio until the next reservation is durable.
 - Snapshot records carry magic, generation, length and CRC32. Restore and
   writes require [consistent alternating generations](../../docs/evidence/esp-recovery.md).
@@ -92,9 +93,12 @@ unauthenticated credential.
   before interpreting `nwk_reserved_through` and `aps_reserved_through`.
 - `POST /v1/control`: one existing Ziggurat binary request (maximum 512 bytes).
   The response is a stream of little-endian `u16 length` plus frame records,
-  ending with the matching terminal response. This surface configures the
-  network/role, commissioning, routes, endpoints and diagnostics without a
-  second management protocol.
+  ending with the matching terminal response. The public router accepts
+  only [`Shutdown`](../../experiments/esp-public/src/control.rs). The original
+  stack also supports configuration, commissioning and diagnostics.
+
+Use these provisioning requests only with the original stack.
+
 - `PUT /v1/backbone-key`: a one-time 32-byte raw key. The key is committed to NVS
   before it becomes active.
 - `PUT /v1/peer`: a 43-byte packed record: EUI-64[8], extended PAN[8], little
@@ -118,12 +122,13 @@ automatically revert an app that fails to start.
 
 For an offline build, keep a dedicated P-256 private PEM outside the
 checkout, mode 0600. From the repository root with Node 24 and the build
-environment above, export only its **public** pin.
+environment above, export only its **public** pin. This example targets
+an enrolled U router using the public driver.
 
 ```sh
 ap=firmware/esp32-slzb
 export FABRIC_OWNER_KEY="$(node "$ap/sign.cjs" pin "$key")"
-sh "$ap/build.sh" u
+sh "$ap/build.sh" u-public
 ```
 
 Omitting the pin excludes all three maintenance routes. Use a trusted

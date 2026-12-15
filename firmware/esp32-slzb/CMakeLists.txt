@@ -11,8 +11,6 @@ idf_build_set_property(COMPILE_OPTIONS
 idf_build_set_property(COMPILE_DEFINITIONS
     "-DZIGGURAT_ZLOE=1" APPEND)
 idf_build_set_property(COMPILE_DEFINITIONS
-    "-DZIGGURAT_LOCAL_HOST=1" APPEND)
-idf_build_set_property(COMPILE_DEFINITIONS
     "-DOPENTHREAD_CONFIG_LINK_RAW_ENABLE=1" APPEND)
 idf_build_set_property(COMPILE_DEFINITIONS
     "-DOPENTHREAD_RADIO=0" APPEND)

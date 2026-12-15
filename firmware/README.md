@@ -1,13 +1,15 @@
 # Access point firmware
 
-The [ESP32-S3 host](esp32-slzb/README.md) runs the Ethernet router and
-either the [original stack](../crates/ziggurat-ot/) or the enrolled
-[public driver build](../docs/evidence/esp-port.md) using
-[OpenThread glue](glue/). The MG24 runs a radio coprocessor image.
+The [ESP32-S3 host](esp32-slzb/README.md) runs Ethernet and Zigbee.
+Both the [original stack](../crates/ziggurat-ot/) and the enrolled
+[public driver build](../experiments/esp-public/) use
+[ESP-IDF OpenThread glue](glue/). The MG24 runs a separate radio
+coprocessor image.
 The [Silicon Labs guide](silabs-rcp/README.md) covers staging the radio
 project and checking application images.
 
-Use `sh firmware/esp32-slzb/test-host.sh` for the local codec check.
+Use `sh firmware/esp32-slzb/test-host.sh` to check the codec, peer
+changes and persistent state recovery with simulated storage faults.
 The [full host suite](../tools/README.md) also exchanges encrypted
 packets between the Rust and C implementations.
 

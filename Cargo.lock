@@ -2116,7 +2116,6 @@ name = "ziggurat-protocol"
 version = "0.1.0"
 dependencies = [
  "abstract-bits",
- "arbitrary-int",
  "chrono",
  "fabric-mac",
  "num_enum",
@@ -2179,7 +2178,6 @@ dependencies = [
  "ziggurat-phy",
  "ziggurat-phy-zloe",
  "ziggurat-protocol",
- "ziggurat-runtime",
  "ziggurat-zigbee",
 ]
 

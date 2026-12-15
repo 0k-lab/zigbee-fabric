@@ -1,61 +1,22 @@
 // Modified for Zigbee Fabric by kricha in 2026.
-//! Ziggurat as a C staticlib embedded inside OpenThread RCP firmware.
+//! Original Zigbee stack for the ESP-IDF host. A separate RCP handles radio I/O.
 //!
-//! The firmware glue (see `include/ziggurat.h`) implements the `ziggurat_platform_*`
-//! functions, calls `ziggurat_start` once, then `ziggurat_process` from the OpenThread
-//! superloop whenever `ziggurat_platform_wake` requested it. Radio completions, timer
-//! expiry, and host tunnel frames enter through the other `ziggurat_*` exports — all
-//! from OpenThread's main-loop context, never an ISR.
-//!
-//! Everything above the FFI boundary is the same machinery as the standalone ESP
-//! firmware: `ziggurat-driver` on the embassy runtime, the `ziggurat-ncp-api`
-//! protocol, and a `RadioPhy` (here `ziggurat-phy-otlink` over `otLinkRaw*`).
+//! The ESP-IDF glue implements the platform callbacks in `include/ziggurat.h`.
+//! It calls `ziggurat_start` once and polls the Embassy executor from an
+//! OpenThread tasklet. The management task exchanges control frames through
+//! `ziggurat-ncp-api`. The radio backend uses OpenThread's raw link API.
 
 #![no_std]
 
 extern crate alloc;
 
-#[cfg(all(
-    target_os = "none",
-    not(any(feature = "efr32", feature = "esp-idf", feature = "nrf52"))
-))]
-compile_error!("ziggurat-ot needs a platform feature: `efr32`, `esp-idf` or `nrf52`");
-
-#[cfg(any(
-    all(feature = "efr32", feature = "esp-idf"),
-    all(feature = "efr32", feature = "nrf52"),
-    all(feature = "esp-idf", feature = "nrf52")
-))]
-compile_error!("the `efr32`, `esp-idf` and `nrf52` features are mutually exclusive");
-
-#[cfg(feature = "efr32")]
-mod target {
-    // Provides the critical-section implementation (PRIMASK, single-core).
-    use cortex_m as _;
-
-    pub const PLATFORM_INFO: &str = "EFR32";
-}
-
-#[cfg(feature = "nrf52")]
-mod target {
-    // Provides the critical-section implementation (PRIMASK, single-core).
-    use cortex_m as _;
-
-    pub const PLATFORM_INFO: &str = "nRF52";
-}
-
-#[cfg(feature = "esp-idf")]
-mod target {
-    pub const PLATFORM_INFO: &str = "ESP-IDF";
-}
-
-use target::PLATFORM_INFO;
+#[cfg(not(feature = "esp-idf"))]
+compile_error!("ziggurat-ot requires the esp-idf feature");
 
 mod crypto;
 mod link_ops;
 mod platform;
 pub use platform::{ziggurat_radio_energy_scan_done, ziggurat_radio_tx_done};
-#[cfg(feature = "esp-idf")]
 mod recovery;
 mod time_driver;
 #[cfg(feature = "zloe")]
@@ -75,133 +36,25 @@ use ziggurat_driver::runtime::{install_random_source, EmbassySpawner};
 use ziggurat_ieee_802154::types::Eui64;
 use ziggurat_ncp_api::{self as api, App, Platform, OUTBOUND};
 use ziggurat_phy_otlink::OtLinkPhy;
-#[cfg(feature = "esp-idf")]
 use ziggurat_protocol as protocol;
 
 use link_ops::LINK_OPS;
 
-/// Complete inbound request lines from the host tunnel.
+/// Complete inbound control frames from the management task.
 const INBOUND_DEPTH: usize = 16;
 static INBOUND: Channel<CriticalSectionRawMutex, Vec<u8>, INBOUND_DEPTH> = Channel::new();
 
-/// NCP buffer space became available; retry a failed `ziggurat_platform_host_send`.
+/// The management queue has space to retry a failed `ziggurat_platform_host_send`.
 static HOST_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-// Silabs: the SDK memory manager owns all RAM left after .bss and the stack, and
-// `sl_main_init` sets it up before the application runs. Allocating from it instead
-// of a fixed arena lets the stack use whatever the firmware does not.
-//
-/// cbindgen:ignore
-#[cfg(feature = "efr32")]
-mod heap {
-    use core::alloc::{GlobalAlloc, Layout};
-    use core::ffi::c_void;
-    use core::ptr;
-
-    const BLOCK_TYPE_LONG_TERM: u8 = 0;
-    const SL_STATUS_OK: u32 = 0;
-    // `SLI_BLOCK_ALLOC_MIN_ALIGN`: what a block gets when it is moved by realloc.
-    const DEFAULT_ALIGN: usize = 8;
-
-    unsafe extern "C" {
-        fn sl_memory_alloc_advanced(
-            size: usize,
-            align: usize,
-            block_type: u8,
-            block: *mut *mut c_void,
-        ) -> u32;
-        fn sl_memory_realloc(ptr: *mut c_void, size: usize, block: *mut *mut c_void) -> u32;
-        fn sl_memory_free(block: *mut c_void) -> u32;
-    }
-
-    struct SilabsHeap;
-
-    unsafe impl GlobalAlloc for SilabsHeap {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let mut block: *mut c_void = ptr::null_mut();
-            let status = unsafe {
-                sl_memory_alloc_advanced(
-                    layout.size(),
-                    layout.align(),
-                    BLOCK_TYPE_LONG_TERM,
-                    &mut block,
-                )
-            };
-            if status != SL_STATUS_OK {
-                return ptr::null_mut();
-            }
-            block.cast()
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-            unsafe { sl_memory_free(ptr.cast()) };
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            // The SDK grows a block in place when its neighbour is free, but a moved
-            // block only gets the default alignment, so over-aligned layouts copy.
-            if layout.align() > DEFAULT_ALIGN {
-                let new_layout =
-                    unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-                let out = unsafe { self.alloc(new_layout) };
-                if !out.is_null() {
-                    unsafe {
-                        ptr::copy_nonoverlapping(ptr, out, layout.size().min(new_size));
-                        self.dealloc(ptr, layout);
-                    }
-                }
-                return out;
-            }
-            let mut block: *mut c_void = ptr::null_mut();
-            let status = unsafe { sl_memory_realloc(ptr.cast(), new_size, &mut block) };
-            if status != SL_STATUS_OK {
-                return ptr::null_mut();
-            }
-            block.cast()
-        }
-    }
-
-    #[global_allocator]
-    static HEAP: SilabsHeap = SilabsHeap;
-
-    pub fn init() {}
-}
-
-#[cfg(feature = "esp-idf")]
-use runtime::heap;
-
-// nRF52: ot-nrf528xx has no SDK heap. Its linker script places newlib's `.heap` after
-// `.bss` and the main stack at the top of RAM. The RAM between them is otherwise unused,
-// so the arena takes all of it.
-//
-/// cbindgen:ignore
-#[cfg(feature = "nrf52")]
-mod heap {
-    use embedded_alloc::TlsfHeap;
-
-    unsafe extern "C" {
-        static __HeapLimit: u8;
-        static __StackLimit: u8;
-    }
-
-    #[global_allocator]
-    static HEAP: TlsfHeap = TlsfHeap::empty();
-
-    pub fn init() {
-        let start = core::ptr::addr_of!(__HeapLimit) as usize;
-        let end = core::ptr::addr_of!(__StackLimit) as usize;
-        unsafe { HEAP.init(start, end - start) };
-    }
-}
-
 mod runtime;
-use runtime::executor;
+use runtime::{executor, heap};
 
 struct OtPlatform;
 
 // A durable network may only be resumed through its saved counter lease.
 // Replaying a first-boot Configure after Shutdown must not roll it back.
-#[cfg(all(feature = "esp-idf", feature = "zloe"))]
+#[cfg(feature = "zloe")]
 static PROVISIONED: AtomicBool = AtomicBool::new(false);
 
 impl Platform for OtPlatform {
@@ -212,7 +65,7 @@ impl Platform for OtPlatform {
     }
 
     fn platform_info(&self) -> &'static str {
-        PLATFORM_INFO
+        "ESP-IDF"
     }
 
     fn hard_reset(&self) -> ! {
@@ -229,12 +82,11 @@ impl Platform for OtPlatform {
         )
     }
 
-    #[cfg(feature = "esp-idf")]
     fn durable_state_changed(&self) {
         STATE_DIRTY.signal(());
     }
 
-    #[cfg(all(feature = "esp-idf", feature = "zloe"))]
+    #[cfg(feature = "zloe")]
     fn accepts_configuration(&self, request: &protocol::ConfigurePayload) -> bool {
         let state = &request.state;
         !PROVISIONED.load(Ordering::Acquire)
@@ -248,7 +100,6 @@ impl Platform for OtPlatform {
             && zloe::matches_peer(request)
     }
 
-    #[cfg(feature = "esp-idf")]
     fn persist_router_snapshot(&self, snapshot: &protocol::RouterSnapshot) -> bool {
         #[cfg(feature = "zloe")]
         if !self.accepts_configuration(&snapshot.config) {
@@ -266,7 +117,6 @@ impl Platform for OtPlatform {
     }
 }
 
-#[cfg(feature = "esp-idf")]
 static STATE_DIRTY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 static PLATFORM: OtPlatform = OtPlatform;
@@ -288,19 +138,11 @@ async fn ziggurat_main(spawner: embassy_executor::SendSpawner) {
         sends: api::new_send_tracker(),
     };
 
-    #[cfg(feature = "esp-idf")]
     let restore = restore_durable_state(&mut app).await;
-    #[cfg(not(feature = "esp-idf"))]
-    let restored = false;
 
     update_runtime_status(&app);
-    #[cfg(feature = "esp-idf")]
-    let restored = {
-        recovery::finish(restore.err());
-        restore.unwrap_or(false)
-    };
-
-    api::emit_hello(restored).await;
+    recovery::finish(restore.err());
+    api::emit_hello(restore.unwrap_or(false)).await;
 
     let mut reset_info = [0u8; 512];
     let len = unsafe {
@@ -313,7 +155,6 @@ async fn ziggurat_main(spawner: embassy_executor::SendSpawner) {
     }
 
     loop {
-        #[cfg(feature = "esp-idf")]
         match select(INBOUND.receive(), STATE_DIRTY.wait()).await {
             Either::First(frame) => {
                 api::handle_frame(&mut app, &frame).await;
@@ -321,12 +162,6 @@ async fn ziggurat_main(spawner: embassy_executor::SendSpawner) {
                 persist_durable_state(&app);
             }
             Either::Second(()) => persist_durable_state(&app),
-        }
-        #[cfg(not(feature = "esp-idf"))]
-        {
-            let frame = INBOUND.receive().await;
-            api::handle_frame(&mut app, &frame).await;
-            update_runtime_status(&app);
         }
     }
 }
@@ -359,7 +194,6 @@ pub unsafe extern "C" fn ziggurat_runtime_status(role: *mut u8, started: *mut bo
     }
 }
 
-#[cfg(feature = "esp-idf")]
 fn read_durable_state(len: usize) -> Option<protocol::RouterSnapshot> {
     if len > 16 * 1024 {
         return None;
@@ -369,7 +203,6 @@ fn read_durable_state(len: usize) -> Option<protocol::RouterSnapshot> {
     (read == len).then(|| protocol::parse(&bytes)).flatten()
 }
 
-#[cfg(feature = "esp-idf")]
 fn write_durable_state(snapshot: &protocol::RouterSnapshot) -> bool {
     let saved = protocol::encode_router_snapshot(snapshot).is_some_and(|bytes| unsafe {
         platform::ziggurat_platform_state_write(bytes.as_ptr(), bytes.len())
@@ -381,7 +214,6 @@ fn write_durable_state(snapshot: &protocol::RouterSnapshot) -> bool {
     saved
 }
 
-#[cfg(feature = "esp-idf")]
 async fn restore_durable_state<P: ziggurat_phy::RadioPhy>(
     app: &mut App<P>,
 ) -> Result<bool, &'static core::ffi::CStr> {
@@ -418,7 +250,6 @@ async fn restore_durable_state<P: ziggurat_phy::RadioPhy>(
     restored
 }
 
-#[cfg(feature = "esp-idf")]
 fn persist_durable_state<P: ziggurat_phy::RadioPhy>(app: &App<P>) {
     if !app.started {
         return;
@@ -436,14 +267,14 @@ fn persist_durable_state<P: ziggurat_phy::RadioPhy>(app: &App<P>) {
     }
 }
 
-/// Drain outbound JSON lines into the host tunnel, honoring NCP-buffer backpressure.
+/// Forward outbound control frames when the management queue has space.
 #[embassy_executor::task]
 async fn host_pump() {
     loop {
-        let line = OUTBOUND.receive().await;
+        let frame = OUTBOUND.receive().await;
         loop {
             HOST_READY.reset();
-            if unsafe { platform::ziggurat_platform_host_send(line.as_ptr(), line.len()) } {
+            if unsafe { platform::ziggurat_platform_host_send(frame.as_ptr(), frame.len()) } {
                 break;
             }
             HOST_READY.wait().await;
@@ -455,9 +286,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static STACK_STARTED: AtomicBool = AtomicBool::new(false);
 static STACK_ROLE: AtomicU8 = AtomicU8::new(u8::MAX);
 
-/// Initialize and start the embedded stack. Called once, after OpenThread's instance
-/// and the NCP exist — there is no stop; switching the firmware back to plain-RCP use
-/// is an MCU reset. Idle until the first host frame arrives.
+/// Start the embedded stack once OpenThread and the control queue are ready.
+/// The first executor poll attempts to restore the saved router state.
 #[unsafe(no_mangle)]
 pub extern "C" fn ziggurat_start() {
     assert!(!STARTED.swap(true, Ordering::AcqRel));
@@ -478,24 +308,23 @@ pub extern "C" fn ziggurat_start() {
     spawner.spawn(host_pump().unwrap());
 }
 
-/// Poll the executor. Call from the superloop whenever `ziggurat_platform_wake` was
-/// requested (extra calls are harmless).
+/// Poll the executor from the OpenThread tasklet after `ziggurat_platform_wake`.
 #[unsafe(no_mangle)]
 pub extern "C" fn ziggurat_process() {
     executor::process();
 }
 
-/// One inbound control-protocol frame from the host tunnel.
+/// One inbound control frame from the management task.
 ///
 /// # Safety
 /// `data` must point to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ziggurat_host_frame(data: *const u8, len: usize) {
-    let line = unsafe { core::slice::from_raw_parts(data, len) }.to_vec();
-    let _ = INBOUND.try_send(line);
+    let frame = unsafe { core::slice::from_raw_parts(data, len) }.to_vec();
+    let _ = INBOUND.try_send(frame);
 }
 
-/// NCP buffer space became available (VendorHandleFrameRemovedFromNcpBuffer).
+/// The management task freed a slot in the control queue.
 #[unsafe(no_mangle)]
 pub extern "C" fn ziggurat_host_send_ready() {
     HOST_READY.signal(());

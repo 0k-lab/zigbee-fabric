@@ -44,19 +44,18 @@ unsafe extern "C" {
     /// UINT64_MAX cancels. Expiry must call `ziggurat_timer_fired`.
     pub fn ziggurat_platform_timer_arm(deadline_us: u64);
 
-    /// Request a `ziggurat_process` call from the main loop soon
-    /// (otSysEventSignalPending). Must be safe to call from within any
+    /// Post the OpenThread tasklet for `ziggurat_process`. Safe from any
     /// `ziggurat_*` call.
     pub fn ziggurat_platform_wake();
 
-    /// Fill `buf` with `len` random bytes (otPlatEntropyGet).
+    /// Fill `buf` with `len` random bytes using ESP-IDF.
     pub fn ziggurat_platform_entropy(buf: *mut u8, len: usize);
 
     /// AES-128 ECB one-block encrypt of the 16-byte `block` with the 16-byte
     /// `key`, in place.
     pub fn ziggurat_platform_aes128_encrypt_block(key: *const u8, block: *mut u8);
 
-    /// CCM* with a 16-byte `key` and a 13-byte `nonce` (sli_ccm_zigbee on EFR32).
+    /// CCM* with a 16-byte `key` and a 13-byte `nonce`.
     /// Encrypt: read `len` plaintext bytes from `input`, write ciphertext to
     /// `output` and the MIC to `tag`. Decrypt: the reverse, verifying `tag`;
     /// return nonzero on mismatch. `input`/`output` may alias.
@@ -73,9 +72,9 @@ unsafe extern "C" {
         tag_len: usize,
     ) -> i32;
 
-    /// Queue one control-protocol frame to the host (unsolicited PROP_VALUE_IS on
-    /// the ziggurat stream property). Return false when the NCP buffer is full;
-    /// call `ziggurat_host_send_ready` once space frees up.
+    /// Pass a control frame to the management task. Unsolicited notifications
+    /// are discarded. On backpressure, call `ziggurat_host_send_ready` once
+    /// queue space becomes available.
     pub fn ziggurat_platform_host_send(data: *const u8, len: usize) -> bool;
 
     /// Program the radio for ziggurat's interface (otLinkRaw*). Nonzero = failure.
@@ -128,10 +127,8 @@ unsafe extern "C" {
     /// Reboot the MCU. Must not return.
     pub fn ziggurat_platform_hard_reset();
 
-    /// Fatal error: `msg` is the panic message (not NUL-terminated). Must record
-    /// the message and reset; on EFR32 this routes through the OpenThread crash
-    /// handler's assert machinery so the reset classifies as a crash. Must not
-    /// return.
+    /// Fatal error. Pass the panic message (not NUL-terminated) to ESP-IDF.
+    /// Must not return.
     pub fn ziggurat_platform_panic(msg: *const u8, len: usize);
 
     /// Post-mortem: describe the previous reset if it was abnormal (a panic,

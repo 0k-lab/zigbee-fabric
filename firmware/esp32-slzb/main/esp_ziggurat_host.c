@@ -57,7 +57,7 @@ QueueHandle_t ziggurat_control_queue(void)
     return s_control_out;
 }
 
-bool ziggurat_local_host_send(const uint8_t *data, size_t len)
+bool ziggurat_platform_host_send(const uint8_t *data, size_t len)
 {
     // HTTP is request/response only. Unsolicited notifications must not fill
     // the queue while there is no client, blocking the next control response.

@@ -999,10 +999,8 @@ dependencies = [
 name = "ziggurat-ncp-api"
 version = "0.1.0"
 dependencies = [
- "abstract-bits",
  "embassy-futures",
  "embassy-sync",
- "num_enum",
  "tracing",
  "ziggurat-driver",
  "ziggurat-phy",
@@ -1023,7 +1021,6 @@ name = "ziggurat-protocol"
 version = "0.1.0"
 dependencies = [
  "abstract-bits",
- "arbitrary-int",
  "chrono",
  "fabric-mac",
  "num_enum",

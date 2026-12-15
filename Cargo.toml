@@ -18,7 +18,6 @@ edition = "2024"
 license = "Apache-2.0"
 authors = ["Ziggurat contributors", "kricha"]
 
-
 [workspace.dependencies]
 ziggurat-ieee-802154 = { package = "fabric-mac", path = "crates/fabric-mac" }
 ziggurat-phy = { path = "crates/ziggurat-phy", version = "0.1.0" }
@@ -29,11 +28,6 @@ ziggurat-zigbee = { path = "crates/ziggurat-zigbee", version = "0.1.0" }
 ziggurat-driver = { path = "crates/ziggurat-driver", version = "0.1.0" }
 ziggurat-protocol = { path = "crates/ziggurat-protocol", version = "0.1.0" }
 
-[profile.release-with-debug]
-inherits = "release"
-debug = true
-strip = false
-
 # A panic anywhere must kill the whole process instead of leaving it half-dead with
 # the Spinel reader still running; the client reconnects and a supervisor restarts us
 [profile.release]
@@ -42,4 +36,3 @@ codegen-units = 1
 opt-level = 3
 panic = "abort"
 strip = true
-# TODO, shared dependencies here

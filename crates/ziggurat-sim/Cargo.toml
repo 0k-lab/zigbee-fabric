@@ -21,7 +21,6 @@ ziggurat-phy.workspace = true
 ziggurat-driver.workspace = true
 ziggurat-phy-zloe = { path = "../ziggurat-phy-zloe" }
 ziggurat-protocol.workspace = true
-ziggurat-runtime = { workspace = true, features = ["tokio"] }
 ziggurat-zigbee.workspace = true
 
 # Only the separate coordinator workspace uses the public RadioPhy interface.

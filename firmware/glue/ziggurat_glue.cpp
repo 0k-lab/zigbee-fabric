@@ -1,13 +1,7 @@
 // Modified for Zigbee Fabric by kricha in 2026.
-/*
- * The ziggurat_platform_* implementation over OpenThread primitives: otPlatTime,
- * ot::Timer, ot::Tasklet, ot::Crypto, and otLinkRaw radio operations on the RCP's
- * single otInstance. All Ziggurat callbacks run from OpenThread main-loop context.
- *
- * Platform-specific remainder (ESP_PLATFORM selects ESP-IDF, ZIGGURAT_NRF52 the
- * ot-nrf528xx build, otherwise the Silabs EFR32 build): the otInstance accessor, panic
- * capture, and post-mortem reporting.
- */
+/* ESP-IDF implementation of the ziggurat_platform_* callbacks.
+ * The host drives the MG24 RCP via its local OpenThread instance.
+ * All Ziggurat callbacks run in OpenThread main-loop context. */
 
 #include "openthread-core-config.h"
 
@@ -17,7 +11,6 @@
 #include <openthread/instance.h>
 #include <openthread/link.h>
 #include <openthread/link_raw.h>
-#include <openthread/platform/entropy.h>
 #include <openthread/platform/misc.h>
 #include <openthread/platform/radio.h>
 #include <openthread/platform/time.h>
@@ -33,8 +26,6 @@
 #include "ziggurat.h"
 #include "ziggurat_glue.h"
 
-#if defined(ESP_PLATFORM)
-
 #include "esp_idf_version.h"
 #include "esp_openthread.h"
 #include "esp_random.h"
@@ -47,40 +38,13 @@
 #include "aes/esp_aes.h"
 #endif
 
-#if defined(ZIGGURAT_LOCAL_HOST)
-extern "C" bool ziggurat_local_host_send(const uint8_t *data, size_t len);
-#endif
-
-#elif defined(ZIGGURAT_NRF52)
-
-#else // Silabs EFR32
-
-// The legacy-HAL fault dump: sl_ot_crash_handler_init() classifies every reset and
-// the fault handlers (faults.s/diagnostic.c) capture registers into `halCrashInfo`,
-// a .noinit struct that survives the reset.
-extern "C" {
-#include PLATFORM_HEADER
-#include "crash_handler.h"
-extern HalCrashInfoType halCrashInfo;
-}
-
-extern "C" otInstance *otGetInstance(void); // app.c
-
-#endif
-
 namespace {
 
 bool sStarted;
 
 otInstance *instance(void)
 {
-#if defined(ESP_PLATFORM)
     return esp_openthread_get_instance();
-#elif defined(ZIGGURAT_NRF52)
-    return &ot::Instance::Get();
-#else
-    return otGetInstance();
-#endif
 }
 
 // -- process tasklet --------------------------------------------------------------
@@ -216,11 +180,7 @@ extern "C" void ziggurat_platform_wake(void)
 
 extern "C" void ziggurat_platform_entropy(uint8_t *buf, size_t len)
 {
-#if defined(ESP_PLATFORM)
     esp_fill_random(buf, len);
-#else
-    IgnoreError(otPlatEntropyGet(buf, static_cast<uint16_t>(len)));
-#endif
 }
 
 extern "C" void ziggurat_platform_hw_eui64(uint8_t *out)
@@ -236,9 +196,7 @@ extern "C" void ziggurat_platform_hard_reset(void)
     }
 }
 
-// -- panic capture & post-mortem (platform-specific) ----------------------------------
-
-#if defined(ESP_PLATFORM)
+// -- panic capture and critical sections ----------------------------------------------
 
 extern "C" void ziggurat_platform_panic(const uint8_t *msg, size_t len)
 {
@@ -309,170 +267,9 @@ extern "C" void ziggurat_platform_critical_exit(void)
     portEXIT_CRITICAL(&sZigguratCritical);
 }
 
-#elif defined(ZIGGURAT_NRF52)
-
-// The formatted Rust panic message, tagged so that the next boot can tell a panic from
-// an ordinary software reset. The startup code zeroes only .bss, and a system reset
-// keeps RAM, so .noinit survives the reset.
-constexpr uint32_t kPanicMagic = 0x5A494747; // "ZIGG"
-
-__attribute__((section(".noinit"), used)) volatile uint32_t ziggurat_panic_magic;
-__attribute__((section(".noinit"), used)) volatile char     ziggurat_panic_message[256];
-
-extern "C" void ziggurat_platform_panic(const uint8_t *msg, size_t len)
-{
-    size_t n = len < sizeof(ziggurat_panic_message) - 1 ? len : sizeof(ziggurat_panic_message) - 1;
-    for (size_t i = 0; i < n; i++)
-    {
-        ziggurat_panic_message[i] = static_cast<char>(msg[i]);
-    }
-    ziggurat_panic_message[n] = '\0';
-    ziggurat_panic_magic      = kPanicMagic;
-
-    // The build turns off pseudo-reset, so this is a system reset.
-    otPlatReset(instance());
-    while (true)
-    {
-    }
-}
-
-extern "C" size_t ziggurat_platform_last_reset(uint8_t *buf, size_t cap)
-{
-    static bool sReported;
-
-    const char *what = nullptr;
-    char       *out  = reinterpret_cast<char *>(buf);
-    int         len  = 0;
-
-    if (sReported)
-    {
-        return 0;
-    }
-    sReported = true;
-
-    switch (otPlatGetResetReason(instance()))
-    {
-    case OT_PLAT_RESET_REASON_SOFTWARE:
-        // On a power-on reset the RAM is random, so check the tag only after a software reset.
-        if (ziggurat_panic_magic != kPanicMagic)
-        {
-            return 0;
-        }
-        ziggurat_panic_magic = 0;
-        len                  = snprintf(out, cap, "panic: %s", const_cast<const char *>(ziggurat_panic_message));
-        break;
-    case OT_PLAT_RESET_REASON_FAULT:
-        what = "lockup";
-        break;
-    case OT_PLAT_RESET_REASON_WATCHDOG:
-        what = "watchdog";
-        break;
-    default:
-        return 0;
-    }
-
-    if (what != nullptr)
-    {
-        len = snprintf(out, cap, "abnormal reset (%s)", what);
-    }
-
-    if (len < 0)
-    {
-        return 0;
-    }
-
-    return static_cast<size_t>(len) < cap ? static_cast<size_t>(len) : cap - 1;
-}
-
-#else // Silabs EFR32
-
-// The formatted Rust panic message. The crash handler's assert machinery persists
-// only a pointer (HalAssertInfoType.file), so the string itself lives in the
-// linker's no-init region to stay valid across the reset.
-__attribute__((section(".noinit"), used)) volatile char ziggurat_panic_message[256];
-
-extern "C" void ziggurat_platform_panic(const uint8_t *msg, size_t len)
-{
-    size_t n = len < sizeof(ziggurat_panic_message) - 1 ? len : sizeof(ziggurat_panic_message) - 1;
-    for (size_t i = 0; i < n; i++)
-    {
-        ziggurat_panic_message[i] = static_cast<char>(msg[i]);
-    }
-    ziggurat_panic_message[n] = '\0';
-
-    // Route through the OpenThread crash handler's assert path by executing its
-    // ASSERT_USAGE_OPCODE (0xDE42) opcode.
-    INTERRUPTS_OFF();
-
-    register const char *file asm("r0") = const_cast<const char *>(ziggurat_panic_message);
-    register uint32_t    line asm("r1") = 0;
-    asm volatile(".short 0xDE42" : : "r"(file), "r"(line));
-
-    while (true)
-    {
-    }
-}
-
-extern "C" size_t ziggurat_platform_last_reset(uint8_t *buf, size_t cap)
-{
-    static bool sReported;
-
-    char *out = reinterpret_cast<char *>(buf);
-    int   len = 0;
-
-    if (sReported || !halResetWasCrash())
-    {
-        return 0;
-    }
-    sReported = true;
-
-    if (halGetExtendedResetInfo() == RESET_CRASH_ASSERT)
-    {
-        const HalAssertInfoType *assertInfo = halGetAssertInfo();
-
-        if (assertInfo->file == const_cast<const char *>(ziggurat_panic_message))
-        {
-            len = snprintf(out, cap, "panic: %s", assertInfo->file);
-        }
-        else
-        {
-            len = snprintf(out, cap, "assert %s:%lu", assertInfo->file, static_cast<unsigned long>(assertInfo->line));
-        }
-    }
-    else if (halGetResetInfo() == RESET_FAULT)
-    {
-        const HalCrashInfoType *c = &halCrashInfo;
-
-        len = snprintf(out, cap,
-                       "%s reset (ext 0x%04x): PC=%08lx LR=%08lx CFSR=%08lx HFSR=%08lx "
-                       "FAR=%08lx stack used=%lu ret=[%08lx %08lx %08lx %08lx %08lx %08lx]",
-                       halGetResetString(), halGetExtendedResetInfo(), static_cast<unsigned long>(c->PC),
-                       static_cast<unsigned long>(c->LR), static_cast<unsigned long>(c->cfsr.word),
-                       static_cast<unsigned long>(c->hfsr.word), static_cast<unsigned long>(c->faultAddress),
-                       static_cast<unsigned long>(c->mainSPUsed), static_cast<unsigned long>(c->returns[0]),
-                       static_cast<unsigned long>(c->returns[1]), static_cast<unsigned long>(c->returns[2]),
-                       static_cast<unsigned long>(c->returns[3]), static_cast<unsigned long>(c->returns[4]),
-                       static_cast<unsigned long>(c->returns[5]));
-    }
-    else
-    {
-        // Crash-classified reset (e.g. watchdog) with no fault-handler capture.
-        len = snprintf(out, cap, "%s reset (ext 0x%04x)", halGetResetString(), halGetExtendedResetInfo());
-    }
-
-    if (len < 0)
-    {
-        return 0;
-    }
-
-    return static_cast<size_t>(len) < cap ? static_cast<size_t>(len) : cap - 1;
-}
-
-#endif // platform-specific
-
 // -- crypto ---------------------------------------------------------------------------
 
-#if defined(ESP_PLATFORM) && ESP_IDF_VERSION_MAJOR >= 6
+#if ESP_IDF_VERSION_MAJOR >= 6
 
 // IDF 6 builds OpenThread's radio with the PSA crypto backend but without key
 // references, so its weak otPlatCryptoAes* only accept PSA key handles and fail
@@ -577,22 +374,11 @@ extern "C" int32_t ziggurat_platform_ccm_crypt(bool           encrypt,
     return memcmp(expected, tag, tag_len) == 0 ? 0 : -1;
 }
 
-// -- host tunnel ------------------------------------------------------------------------
-
-extern "C" bool ziggurat_platform_host_send(const uint8_t *data, size_t len)
-{
-#if defined(ZIGGURAT_LOCAL_HOST)
-    return ziggurat_local_host_send(data, len);
-#else
-    return ziggurat_ncp_host_send(data, len);
-#endif
-}
-
 // -- radio operations ---------------------------------------------------------------------
 
 static otError enableRaw(otInstance *inst)
 {
-#if defined(ZIGGURAT_LOCAL_HOST) && (OPENTHREAD_FTD || OPENTHREAD_MTD)
+#if OPENTHREAD_FTD || OPENTHREAD_MTD
     // IDF's FTD transfers ownership by disabling the Thread MAC, including
     // its shared SubMac. Re-enable only that SubMac, initially in sleep.
     if (!otLinkRawIsEnabled(inst))
@@ -743,10 +529,8 @@ extern "C" void ziggurat_glue_start(void)
         return;
     }
 
-#if defined(ESP_PLATFORM) && defined(ZIGGURAT_LOCAL_HOST)
     printf("raw ownership acquired, starting Ziggurat\n");
     fflush(stdout);
-#endif
     ziggurat_start();
     sStarted = true;
 }

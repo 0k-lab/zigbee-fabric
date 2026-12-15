@@ -487,7 +487,6 @@ name = "fabric-wire"
 version = "0.1.0"
 dependencies = [
  "abstract-bits",
- "arbitrary-int",
  "num_enum",
  "ziggurat-ieee-802154",
 ]

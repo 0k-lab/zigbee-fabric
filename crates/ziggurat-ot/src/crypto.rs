@@ -1,6 +1,5 @@
-//! Zigbee crypto routed through the platform layer: the glue backs `ziggurat_platform_ccm_crypt`
-//! / `ziggurat_platform_aes128_encrypt_block` with the platform's hardware AES (RADIOAES via
-//! `sli_*` on EFR32, or `otPlatCryptoAesEncrypt` on platforms without a CCM engine).
+// Modified for Zigbee Fabric by kricha in 2026.
+//! Zigbee AES-ECB and CCM* use the OpenThread primitives in the ESP-IDF glue.
 
 use ziggurat_ieee_802154::types::Key;
 use ziggurat_zigbee::crypto::{self, CryptoBackend, DecryptionError, MIC_LENGTH};
