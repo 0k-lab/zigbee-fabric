@@ -128,9 +128,19 @@ After the TS0201 moved to Zbeacon at 16:29:44, the observer recorded
 15:13:19 UTC on December 15. The coordinator's next hop was the hub.
 
 The 12 logged commands had a 131 ms median and 1,557 ms p95.
-No publish failures or state mismatches were counted. Five configuration
-errors lack timestamps in the summary. The [setup fixes](dimmer.md)
+No publish failures or state mismatches were counted. The [setup fixes](dimmer.md)
 and planned interruptions fall inside this window. Five-minute polls
-missed short disruptions. The LED controller answered the table survey,
-but its last ZCL frame was at 22:34:15 UTC on December 14. Verify with
-a fresh read. This window covers the existing pilot only.
+missed short disruptions. This window covers the existing pilot only.
+
+The guest journal resolved the five configuration lines into four
+ZB-DL01 reporting failures and one MQTT copy of the 15:38:11 UTC error.
+All preceded successful configuration at 15:42:33. No new Zigbee2MQTT
+errors or warnings appeared from 15:43 UTC through the fresh reads.
+Inspect locally on the guest with
+`journalctl --utc -u zigpilot --since "2026-12-14 15:19:45 UTC" --until "2026-12-15 15:21:04 UTC" --all -o json --no-pager`.
+Decode byte-array messages before matching. Keep raw output private.
+
+The LED controller's last ZCL frame in the summary was on December 14. At 15:21 UTC on December 15 the operator's
+`stability-run.md` parallelread probe above verified all three OnOff
+reads. The plug took 101 ms, Zbeacon 172 ms and LED 160 ms. Active
+next hops before and after were SLZB, hub and SLZB respectively.
