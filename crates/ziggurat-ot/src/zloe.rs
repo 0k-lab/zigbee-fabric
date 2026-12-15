@@ -205,6 +205,69 @@ fn core_ref() -> Option<&'static Core> {
     unsafe { CORE.load(Ordering::Acquire).as_ref() }
 }
 
+#[cfg(public_phy)]
+fn resolved_coordinator(s: &ZloeState) -> Option<(Eui64, Eui64)> {
+    if s.resolved.len() != 1 {
+        return None;
+    }
+    let (&remote, peer) = s.resolved.first_key_value()?;
+    let (_, epan) = s.coordinators.get(&remote)?;
+    if peer.nwk != Some(Nwk(0)) || *epan != peer.epan {
+        return None;
+    }
+    Some((remote, peer.epan?))
+}
+
+#[cfg(all(public_phy, test))]
+#[test]
+fn restored_router_requires_one_resolved_trust_center() {
+    let tc = Eui64([1; 8]);
+    let epan = Eui64([2; 8]);
+    let mut s = ZloeState::new(0);
+    let mut peer = Resolved {
+        epan: Some(epan),
+        nwk: Some(Nwk(0)),
+        candidates: alloc::vec![((0, 0), (Ipv6Addr::LOCALHOST, 19790).into())],
+        mcast: [None, None],
+        quic_port: None,
+    };
+    assert_eq!(resolved_coordinator(&s), None);
+    s.on_resolved(tc, peer.clone(), false);
+    assert_eq!(resolved_coordinator(&s), None);
+    s.on_resolved(tc, peer.clone(), true);
+    assert_eq!(resolved_coordinator(&s), Some((tc, epan)));
+    peer.nwk = Some(Nwk(1));
+    s.on_resolved(tc, peer.clone(), true);
+    assert_eq!(resolved_coordinator(&s), None);
+    peer.nwk = Some(Nwk(0));
+    s.on_resolved(tc, peer.clone(), true);
+    s.on_resolved(Eui64([3; 8]), peer, false);
+    assert_eq!(resolved_coordinator(&s), None);
+}
+
+#[cfg(public_phy)]
+pub fn coordinator() -> Option<(Eui64, Eui64)> {
+    core_ref()?.state.with(|s| resolved_coordinator(s))
+}
+
+#[cfg(public_phy)]
+pub(crate) fn receive_air(psdu: &[u8]) -> bool {
+    use ziggurat_zloe_core::MacAddress;
+    let Some((tc, _)) = coordinator() else {
+        return false;
+    };
+    let Some(mac) = MacHeader::parse(psdu) else {
+        return false;
+    };
+    // This coordinator has no radio. Never accept a direct MAC frame
+    // from it over the air, even during an Ethernet outage.
+    if mac.source == MacAddress::Short(Nwk(0)) || mac.source == MacAddress::Extended(tc) {
+        return false;
+    }
+    // Run once before OtLink distributes a copy to each subscriber.
+    crate::storage::receive(psdu)
+}
+
 #[cfg(feature = "esp-idf")]
 pub fn matches_peer(request: &ziggurat_protocol::ConfigurePayload) -> bool {
     let Some(core) = core_ref() else { return false };
@@ -269,9 +332,11 @@ impl<R: Receiver<RxFrame>> Receiver<RxFrame> for ZloeRx<R> {
             match select(self.inner.recv(), self.backbone.receive()).await {
                 Either::First(None) => return None,
                 Either::First(Some(frame)) => {
-                    if core_ref().is_none_or(|core| core.keep_air_frame(&frame.psdu)) {
-                        return Some(frame);
+                    #[cfg(not(public_phy))]
+                    if core_ref().is_some_and(|core| !core.keep_air_frame(&frame.psdu)) {
+                        continue;
                     }
+                    return Some(frame);
                 }
                 Either::Second(frame) => return Some(frame),
             }
@@ -399,7 +464,16 @@ pub unsafe extern "C" fn ziggurat_zloe_datagram(
                 if header.flags & !FLAG_ACK_REQUEST == 0
                     && body.len() <= MAX_PHY_PACKET_SIZE - FCS_LENGTH
                     && MacHeader::parse(body).is_some()
-                    && backbone::ready() => {}
+                    && backbone::ready() =>
+            {
+                // The OT lock serializes the sole producer with all readers.
+                // Check before on_datagram records delivery or builds an ACK.
+                // Release the critical-section mutex before storage I/O.
+                #[cfg(public_phy)]
+                if !core.state.with(|s| s.delivered(&header)) && !crate::storage::receive(body) {
+                    return;
+                }
+            }
             _ => return,
         }
     }
@@ -446,6 +520,10 @@ pub unsafe extern "C" fn ziggurat_zloe_peer_resolved(
         .map(|(rank, a)| ((rank as u8, 0), from_ffi(a)))
         .collect();
     core.state.with(|s| {
+        #[cfg(public_phy)]
+        if !coordinator {
+            s.coordinators.remove(&eui64);
+        }
         s.on_resolved(
             eui64,
             Resolved {

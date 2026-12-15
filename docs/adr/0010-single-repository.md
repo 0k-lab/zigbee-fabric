@@ -35,9 +35,15 @@ deployment requires separate approval.
 **2026-12-15.** Build the [Linux router](../evidence/linux-ap.md)
 as an optional role in the standalone workspace. Keep one role per
 process because the crypto provider is global. Share the pilot snapshot
-importer with the [ESP32-S3 probe](../evidence/esp-port.md). Keep the
+importer with the [ESP32-S3 firmware](../evidence/esp-port.md). Keep the
 installed APs on the pilot driver until each replacement can preserve
 its own durable state and pass hardware tests.
+
+**2026-12-15.** The [enrolled ESP router](../evidence/esp-port.md)
+uses the existing alternating NVS snapshots for network state and
+one scalar per sender for frequent replay updates. Pin one network
+key for the life of this record. This reduces bytes written per packet.
+A different network key requires an explicit migration.
 
 Shared tools must work in a fresh checkout with the documented dependencies.
 Keep site automation and recovery helpers in ignored `.local/`. Store

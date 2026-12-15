@@ -15,8 +15,15 @@ if(NOT "${FABRIC_OWNER_KEY}" STREQUAL "")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY}")
 endif()
 
+if(FABRIC_PUBLIC_AP)
+    set(ap_crate "experiments/esp-public")
+    set(ap_lib "libesp_public.a")
+else()
+    set(ap_crate "crates/ziggurat-ot")
+    set(ap_lib "libziggurat_ot.a")
+endif()
 add_prebuilt_library(ziggurat_ot
-    "${CMAKE_CURRENT_LIST_DIR}/../../../crates/ziggurat-ot/target/$ENV{ZIGGURAT_RUST_TARGET}/release/libziggurat_ot.a")
+    "${CMAKE_CURRENT_LIST_DIR}/../../../${ap_crate}/target/$ENV{ZIGGURAT_RUST_TARGET}/release/${ap_lib}")
 target_link_libraries(${COMPONENT_LIB} PUBLIC ziggurat_ot)
 # These callbacks are referenced only from the prebuilt Rust archive, which is
 # linked after libmain.a. Force their object into the final link so archive order

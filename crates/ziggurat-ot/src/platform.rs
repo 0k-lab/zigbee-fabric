@@ -172,7 +172,16 @@ pub unsafe extern "C" fn ziggurat_public_radio_rx(
         return;
     }
     let psdu = unsafe { core::slice::from_raw_parts(psdu, len) };
-    ziggurat_phy_otlink::deliver_rx(psdu, channel, rssi, lqi, timestamp_us, acked_frame_pending);
+    if crate::zloe::receive_air(psdu) {
+        ziggurat_phy_otlink::deliver_rx(
+            psdu,
+            channel,
+            rssi,
+            lqi,
+            timestamp_us,
+            acked_frame_pending,
+        );
+    }
 }
 
 /// The in-flight transmit finished.

@@ -10,7 +10,7 @@ Fabric supplies the [host](src/main.rs), [virtual radio](src/radio.rs),
 [disk state](src/store.rs) and [Ethernet transport](transport/Cargo.toml).
 The two workspaces compile the same Fabric transport, wire codec and test radio
 against their respective PHY interfaces. This workspace and the
-[ESP32-S3 probe](../docs/evidence/esp-port.md) set `public_phy`.
+[ESP32-S3 firmware](../docs/evidence/esp-port.md) set `public_phy`.
 Separate lockfiles allow independent upgrades.
 
 The optional `linux-ap` feature adds a separate [AP process](src/ap.rs)

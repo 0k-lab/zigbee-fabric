@@ -12,6 +12,12 @@ profile still uses the classic ESP32, LAN8720 and 115200 8N1 without hardware
 flow control. A successful build does not validate either profile on a retail
 board.
 
+The experimental [`u-public` build](../../docs/evidence/esp-port.md) runs
+the public driver as a router on an already enrolled U board. Its first
+boot converts the snapshot **one way**. The pilot cannot resume that
+record. It supports status and Shutdown for maintenance. It cannot
+provision a new AP. Keep this candidate off the live pilot.
+
 ## Reproducible build
 
 Set `IDF_PATH` to ESP-IDF 5.5.6, `IDF_TOOLS_PATH` to its installed tools

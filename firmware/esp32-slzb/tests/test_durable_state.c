@@ -14,6 +14,29 @@ typedef struct {
 
 static slot_t a, b;
 static unsigned writes, commits;
+static char stored[16];
+static uint32_t floor_counter;
+static bool fault;
+
+bool fabric_replay_read(const uint8_t sender[8], uint32_t *out, bool *found);
+bool fabric_replay_write(const uint8_t sender[8], uint32_t counter);
+
+esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *out)
+{
+    assert(handle == 1 && strlen(key) == 15);
+    if (fault) return -1;
+    if (strcmp(stored, key)) return ESP_ERR_NVS_NOT_FOUND;
+    *out = floor_counter;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
+{
+    assert(handle == 2 && strlen(key) == 15);
+    memcpy(stored, key, sizeof(stored));
+    floor_counter = value;
+    return ESP_OK;
+}
 
 static slot_t *slot(const char *key)
 {
@@ -55,6 +78,7 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, 
 esp_err_t nvs_commit(nvs_handle_t handle)
 {
     assert(handle == 2);
+    if (fault) return -1;
     ++commits;
     return ESP_OK;
 }
@@ -108,5 +132,21 @@ int main(void)
     reject(gen[5], gen[4]);
     --gen[4].len;
     reject(gen[3], gen[4]);
+    uint8_t sender[8] = {1};
+    bool found;
+    uint32_t floor = 0;
+    assert(fabric_replay_read(sender, &floor, &found) && !found);
+    assert(fabric_replay_write(sender, 42));
+    assert(fabric_replay_read(sender, &floor, &found) && found && floor == 42);
+    for (unsigned i = 0; i < 64; ++i) {
+        sender[i / 8] ^= 1u << (i % 8);
+        assert(fabric_replay_read(sender, &floor, &found) && !found);
+        sender[i / 8] ^= 1u << (i % 8);
+    }
+    assert(!fabric_replay_write(sender, UINT32_MAX));
+    fault = true;
+    assert(!fabric_replay_read(sender, &floor, &found));
+    assert(!fabric_replay_write(sender, 43));
+    puts("SLZB sender counters, read and commit faults OK");
     puts("SLZB alternating snapshots and invalid generation pairs OK");
 }

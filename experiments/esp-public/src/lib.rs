@@ -1,10 +1,23 @@
-//! Build-only ESP32-S3 probe. No radio startup, NVS access or firmware entry point.
+//! Experimental ESP32-S3 AP for an already enrolled SLZB U.
 #![no_std]
 
 #[cfg(not(all(feature = "esp-idf", feature = "zloe")))]
 compile_error!("the ESP probe requires ESP-IDF peer, frame and radio checks");
 
 extern crate alloc;
+#[cfg(not(target_os = "none"))]
+extern crate std;
+
+#[cfg(target_os = "none")]
+mod entry;
+mod guard;
+#[path = "../../../coordinator/src/store/ingress.rs"]
+mod ingress;
+#[path = "../../../crates/ziggurat-ot/src/recovery.rs"]
+mod recovery;
+#[path = "../../../coordinator/src/store/row_codec.rs"]
+mod row_codec;
+mod storage;
 
 use alloc::sync::Arc;
 use ziggurat_driver::runtime::{EmbassyRuntime, EmbassySpawner};

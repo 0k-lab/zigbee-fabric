@@ -9,10 +9,19 @@ int fault, begins, aborts, selects;
 static int64_t now = 1000;
 int64_t esp_timer_get_time(void) { return now; }
 
-int main(void)
+int main(int argc, char **argv)
 {
     uint8_t challenge[OWNER_CHALLENGE_SIZE], peer[64+47], app[64+9000], original[9000];
     assert(fread(challenge, 1, sizeof(challenge), stdin) == sizeof(challenge));
+    if (argc == 2 && !strcmp(argv[1], "--image")) {
+        static uint8_t candidate[64 + OWNER_IMAGE_MAX + 1];
+        size_t n = fread(candidate, 1, sizeof(candidate), stdin);
+        assert(feof(stdin) && n > 64 && n < sizeof(candidate));
+        owner_issue(challenge);
+        assert(owner_approve_image(candidate + 64, n - 64, candidate));
+        assert(!owner_approve_image(candidate + 64, n - 64, candidate));
+        return 0;
+    }
     assert(fread(peer, 1, sizeof(peer), stdin) == sizeof(peer));
     assert(fread(app, 1, sizeof(app), stdin) == sizeof(app));
     assert(!owner_approve(OWNER_REBIND, peer+64, 47, peer));

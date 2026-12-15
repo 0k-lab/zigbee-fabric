@@ -166,7 +166,17 @@ fn data_from_peer_delivers_once_with_lqi_and_acks() {
 fn retransmit_returns_no_frame_but_still_acks() {
     let core = core_with(None);
     let bytes = datagram(KIND_DATA, FLAG_ACK_REQUEST, 5, PEER, EPAN, &[0xAB]);
+    #[cfg(public_phy)]
+    let mut header = WireHeader::parse(&bytes).unwrap();
+    #[cfg(public_phy)]
+    assert!(!core.state.with(|s| s.delivered(&header)));
     core.on_datagram(&bytes, addr(2));
+    #[cfg(public_phy)]
+    {
+        assert!(core.state.with(|s| s.delivered(&header)));
+        header.seq += 1;
+        assert!(!core.state.with(|s| s.delivered(&header)));
+    }
     let Inbound::Data { frame, reply } = core.on_datagram(&bytes, addr(2)) else {
         panic!("not data");
     };

@@ -156,3 +156,55 @@ bool ziggurat_platform_state_write(const uint8_t *data, size_t len)
              (unsigned long)generation, (unsigned)len);
     return true;
 }
+
+#ifdef ZIGGURAT_PUBLIC_PHY
+// The fixed-key AP never reuses a journal for a different PAN. Encode the
+// complete sender EUI in 13 base32 digits under NVS's 15-character limit.
+// A scalar update takes one NVS entry instead of replacing both tables.
+static void replay_key(const uint8_t sender[8], char key[16])
+{
+    static const char alphabet[] = "0123456789abcdefghijklmnopqrstuv";
+    uint64_t id = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        id = (id << 8) | sender[i];
+    }
+    key[0] = 'r';
+    key[1] = 'x';
+    for (unsigned i = 2; i < 15; i++) {
+        key[i] = alphabet[id & 31];
+        id >>= 5;
+    }
+    key[15] = 0;
+}
+
+// A missing counter is only legitimate for a sender absent from the
+// snapshot. A failed NVS read must never be treated as a first contact.
+bool fabric_replay_read(const uint8_t sender[8], uint32_t *out, bool *found)
+{
+    nvs_handle_t nvs;
+    if (nvs_open("zig-state", NVS_READONLY, &nvs) != ESP_OK) {
+        return false;
+    }
+    char key[16];
+    replay_key(sender, key);
+    esp_err_t err = nvs_get_u32(nvs, key, out);
+    nvs_close(nvs);
+    *found = err == ESP_OK;
+    return *found || err == ESP_ERR_NVS_NOT_FOUND;
+}
+
+// Serialized under the OpenThread lock. Rust has already checked the
+// floor. Commit before exposing the frame to the stack.
+bool fabric_replay_write(const uint8_t sender[8], uint32_t counter)
+{
+    nvs_handle_t nvs;
+    if (counter == UINT32_MAX || nvs_open("zig-state", NVS_READWRITE, &nvs) != ESP_OK) {
+        return false;
+    }
+    char key[16];
+    replay_key(sender, key);
+    bool ok = nvs_set_u32(nvs, key, counter) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+    nvs_close(nvs);
+    return ok;
+}
+#endif

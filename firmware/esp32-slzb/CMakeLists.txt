@@ -17,6 +17,13 @@ idf_build_set_property(COMPILE_DEFINITIONS
 idf_build_set_property(COMPILE_DEFINITIONS
     "-DOPENTHREAD_RADIO=0" APPEND)
 
+if(FABRIC_PUBLIC_AP)
+    if(NOT "$ENV{SLZB_BOARD_U}" STREQUAL "1")
+        message(FATAL_ERROR "Public AP requires the ESP32-S3 U profile")
+    endif()
+    idf_build_set_property(COMPILE_DEFINITIONS "-DZIGGURAT_PUBLIC_PHY=1" APPEND)
+endif()
+
 if("$ENV{SLZB_BOARD_U}" STREQUAL "1")
     idf_build_set_property(COMPILE_DEFINITIONS "-DSLZB_BOARD_U=1" APPEND)
     project(ziggurat_slzb_esp32s3_u)

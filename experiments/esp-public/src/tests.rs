@@ -51,13 +51,24 @@ fn only_lab_power_reaches_the_platform() {
 }
 
 #[test]
-fn public_rx_bounds_before_otlink() {
+fn public_rx_stays_closed_before_enrollment() {
+    // A well-formed MAC control frame normally goes to the driver. With
+    // no storage owner, even that frame must stay out of the RX queues.
+    let ack = [2, 0, 37];
+    assert!(matches!(
+        crate::ingress::check(&ack, &[]),
+        Some(crate::ingress::Frame::Pass)
+    ));
+    assert!(!crate::storage::receive(&ack));
     let before = ziggurat_phy_otlink::rx_total();
     let frame = [0u8; 126];
     unsafe {
         platform::ziggurat_public_radio_rx(frame.as_ptr(), 126, 20, -30, 255, 1, true);
         assert_eq!(ziggurat_phy_otlink::rx_total(), before);
         platform::ziggurat_public_radio_rx(frame.as_ptr(), 125, 20, -30, 255, 2, true);
-        assert_eq!(ziggurat_phy_otlink::rx_total(), before + 1);
+        assert_eq!(ziggurat_phy_otlink::rx_total(), before);
     }
 }
+
+#[path = "control.rs"]
+mod control;

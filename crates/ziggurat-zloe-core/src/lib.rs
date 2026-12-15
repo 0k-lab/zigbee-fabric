@@ -542,6 +542,16 @@ impl ZloeState {
         }
     }
 
+    /// The ESP host can skip a second NWK replay check for a retransmission
+    /// of an already delivered ZLOE sequence. A lost ACK must be recoverable.
+    #[cfg(public_phy)]
+    #[must_use]
+    pub fn delivered(&self, header: &WireHeader) -> bool {
+        self.seen
+            .get(&header.eui64)
+            .is_some_and(|seqs| seqs.contains(&header.seq))
+    }
+
     /// A data or probe datagram: refresh the peer, drop duplicates, build the frame and ack.
     fn on_data(&mut self, header: &WireHeader, buf: &[u8], from: SocketAddr, now: u64) -> Inbound {
         let Some(identity) = self.identity else {

@@ -41,7 +41,7 @@ coordinator still uses upstream types directly.
 - [SLZB](../../crates/ziggurat-ot/src/lib.rs) uses Embassy, OtLink and the
   [NCP restore path](../../crates/ziggurat-ncp-api/src/protocol.rs).
   The installed APs still use the local driver, Zigbee stack and PHY.
-  The [Linux candidate](linux-ap.md) and [ESP32-S3 probe](esp-port.md)
+  The [Linux candidate](linux-ap.md) and [ESP32-S3 firmware](esp-port.md)
   now build against the public driver.
 
 Darwin 27.2 arm64, Rust 1.100.1, Node 24.13.0, cargo-zigbuild 0.24.1,

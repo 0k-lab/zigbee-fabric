@@ -44,6 +44,17 @@ try {
         "-I"+process.env.MBEDTLS_INCLUDE,path.join(root,"owner.c"),path.join(root,"ethernet_update.c"),
         path.join(__dirname,"test_owner.c"),process.env.MBEDCRYPTO_LIB,"-o",exe]);
     execFileSync(exe,[],{input:Buffer.concat([challenge,rebind,update])});
+    if (process.argv[2] === "--build-public") {
+        // Disposable owner. This build must never be deployed.
+        const ap = path.join(__dirname, "..");
+        execFileSync("sh", [path.join(ap, "build.sh"), "u-public"], {
+            env: {...process.env, FABRIC_OWNER_KEY: pin}, stdio: "inherit",
+        });
+        const candidate = fs.readFileSync(path.join(ap, "build-u-public/ziggurat_slzb_esp32s3_u.bin"));
+        const signed = sign(key, challenge, mac, current, "update", candidate);
+        execFileSync(exe, ["--image"], {input: Buffer.concat([challenge, signed])});
+        console.log("Verified U image with disposable owner, bytes", candidate.length);
+    }
     console.log("SLZB signed maintenance, expiry, replay, inactive slot and failure checks passed");
 } finally {
     fs.rmSync(tmp,{recursive:true,force:true});
