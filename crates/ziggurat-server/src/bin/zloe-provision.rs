@@ -482,9 +482,19 @@ mod tests {
             assert!(cfg.state.network_key == snapshot.config.state.network_key);
             assert!(!dir.join(eui).join("coordinator.snapshot").exists());
         }
+        // Model interruption after reservation but before the kit is durable.
+        // Neither a changed address nor a replacement EUI may reuse it.
+        let reserved = read(&format!("issued-{first}"));
         fs::remove_dir_all(dir.join(first)).unwrap();
         assert!(provision(args(first, 0x5678)).is_err());
         assert!(!dir.join(first).exists());
+        let replacement = "00112233445566bb";
+        assert!(provision(args(replacement, 0x1234)).is_err());
+        assert!(!dir.join(format!("issued-{replacement}")).exists());
+        provision(args(replacement, 0x5678)).unwrap();
+        assert!(read(&format!("issued-{first}")) == reserved);
+        assert!(read("coordinator.snapshot") == encoded);
+        assert!(read("aps.txt") == b"v1\n");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -253,6 +253,21 @@ impl Drop for Lab {
     }
 }
 
+#[tokio::test]
+async fn managed_transport_rejects_discovery_before_interface_setup() {
+    let mut cfg = zloe_config(19790, 0, true, 1);
+    // Even if the guard regresses, never run discovery on a real interface.
+    cfg.interface = Some("missing-fabric-interface".into());
+    let error = ZloePhy::new_managed(FakeRadio(Arc::default()), cfg, vec![])
+        .await
+        .err()
+        .expect("managed transport accepted mDNS");
+    assert_eq!(
+        error.to_string(),
+        "managed ZLS2 requires exclusive UDP mode"
+    );
+}
+
 async fn managed(coordinator_port: u16) -> (ZloePhy<FakeRadio>, Arc<FakeState>) {
     let radio = Arc::new(FakeState::default());
     let mut cfg = zloe_config(coordinator_port, 0, false, 1);
