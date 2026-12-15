@@ -73,3 +73,35 @@ sh tools/test-client.sh >build/stability-client.log 2>&1
 use synthetic replies and a simulated device registry. For the physical
 run the operator retained private probe scripts and checked the endpoint,
 transaction number, command, attribute, type and status before logging success.
+
+## Missing OnOff readback
+
+**Physical pilot, 2026-12-15 UTC.** The ZB-DL01 confirmed On at
+20:41:24.741. The next set failed at 20:41:35.354 while waiting for
+an OnOff read. The observer saw a cluster 6 frame at 20:41:25.151
+but stored no command or sequence number. Neither delivery of that
+read nor the point of loss is known. Three independent reads later
+returned Off in 182, 116 and 118 ms. During the same click sequence,
+the two-channel switch spent 1193 and 1723 ms in the per-device queue.
+Total times to verified state were 4310 and 4875 ms. These measurements
+include readback and do not time the physical relays.
+
+**Adapter change and simulation.** The [pilot adapter](../../integrations/zigbee2mqtt/ziggurat.cjs)
+now records the same header diagnostics for OnOff reads as for reporting.
+For a router's first verification read, a confirmed send with no matching
+response at 3 s allows one fresh read with a 7 s timeout. Queueing adds
+time. Pending sends and end devices retain the original deadline.
+Commands are never repeated. A recovered operation logs `read_retry=1`.
+
+From the repository root on Darwin arm64, Node 24.13.0, with the pinned
+packages cached, `npm_config_offline=true sh tools/test-client.sh`
+passed 36 client and five frontend tests. The [frontend fixture](../../integrations/zigbee2mqtt/tests/frontend.test.cjs)
+dropped the first response and observed one Off and two reads with
+different transaction numbers. [Adapter tests](../../integrations/zigbee2mqtt/tests/adapter.test.cjs)
+covered stale responses, pending delivery and end devices.
+
+**Deployment.** At 20:48:14 only the test Zigbee2MQTT client restarted.
+Six MQTT reads returned fresh states in 146 and 309 ms (plugs), 595 and
+682 ms (two channels), 208 ms (single switch) and 219 ms (LED). No relay
+was switched by these checks. The retry path was exercised in simulation
+only. The radio path of the original timeout remains unknown.

@@ -6,7 +6,7 @@ const {once}=require("node:events");
 const {execFileSync,spawn}=require("node:child_process");
 const {test}=require("node:test");
 const ws=require("ws");
-const {fixture,network,expected,plug,fabric}=require("./fixture.cjs");
+const {fixture,network,expected,plug,fabric,aps}=require("./fixture.cjs");
 
 for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("TLS UI, permit and lighting: "+model, {timeout:30000},async t=>{
     const rocker=model==="Aqara";
@@ -151,6 +151,25 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         await wait("bridge/logging",x=>x.message.includes("Successfully configured"));
         assert.equal(lab.history.filter(x=>String(x).endsWith("-33")).length,2);
         for (const cluster of [6,8]) assert(lab.history.includes("zcl-"+cluster+"-0-6"));
+        if (model==="ZB-DL01") {
+            // Lose only the first Read Attributes response after a confirmed Off.
+            const packets=[];
+            lab.override=({ws,reply,confirm,nwk,cluster,src,dst,data})=>{
+                const [fc,seq,cmd]=data;
+                assert.equal(cluster,6);
+                packets.push([fc&3,cmd,seq]);
+                reply(1);confirm(17);confirm(18);
+                if (fc&1) ws.send(aps(nwk,cluster,dst,src,[24,seq,11,cmd,0]));
+                else if (packets.length===3) ws.send(aps(nwk,cluster,dst,src,[24,seq,1,0,0,0,16,0]));
+            };
+            seen.length=0;
+            good.send(JSON.stringify({topic:plug+"/set",payload:{state:"OFF"}}));
+            await wait("bridge/logging",x=>x.message.includes("read_retry=1") && x.message.endsWith("state=OFF"));
+            await wait(plug,x=>x.state==="OFF");
+            assert.deepEqual(packets.map(p=>p.slice(0,2)),[[1,0],[0,0],[0,0]]);
+            assert.notEqual(packets[1][2],packets[2][2]);
+            lab.override=null;
+        }
         if (lab.inventory) lab.inventory=Buffer.from([...lab.inventory,34,34,...Array(8).fill(2)]);
         good.send(JSON.stringify({topic:"bridge/request/networkmap",payload:{type:"raw",routes:false}}));
         await wait("bridge/response/networkmap",x=>x.status==="ok");

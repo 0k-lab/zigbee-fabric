@@ -278,20 +278,29 @@ class Ziggurat extends Adapter {
         }
     }
 
-    watch(match, timeout) {
+    watch(match, timeout, retryAfter) {
         const {promise, resolve, reject} = Promise.withResolvers();
         const finish = (err, value) => {
             clearTimeout(timer);
+            clearTimeout(early);
             this.waiters.delete(waiter);
             if (err) reject(err);
             else resolve(value);
         };
         const waiter = {match, finish};
-        const timer = setTimeout(() => {
-            const r = result.reporting;
-            const detail = r ? ` configReport expected=${r.expected} delivery=${r.delivery} observed=${r.observed}` : "";
-            finish(Error("Ziggurat reply timeout" + detail));
-        }, timeout);
+        const expire = () => {
+            const r = result.trace;
+            const detail = r ? ` ${r.operation} expected=${r.expected} delivery=${r.delivery} observed=${r.observed}` : "";
+            const error = Error("Ziggurat reply timeout" + detail);
+            finish(error);
+        };
+        const timer = setTimeout(expire, timeout);
+        // Never shorten a pending send. Only a confirmed read with a missing
+        // response may spend the rest of its budget on a new transaction.
+        const early = retryAfter && retryAfter < timeout ? setTimeout(() => {
+            if (result.trace?.delivery === "confirmed")
+                finish(Object.assign(Error("Missing read response"), {retryReadMs:timeout-retryAfter}));
+        },retryAfter) : undefined;
         this.waiters.add(waiter);
         const result = {promise, cancel: () => finish(null)};
         return result;
@@ -520,18 +529,30 @@ class Ziggurat extends Adapter {
             if (report?.state === command && endpoint.deviceNetworkAddress === control.nwk)
                 return {...timing, report_ms:Math.round(report.at - start), state:report.state};
             // Toggle has no predicted state. Missing or conflicting reports also need a read.
-            const read = async () => {
-                const {onOff} = await endpoint.read("genOnOff", ["onOff"]);
+            const read = async timeout => {
+                const {onOff} = await endpoint.read("genOnOff", ["onOff"], {timeout});
                 check([0,1,false,true].includes(onOff), "No relay state in readback");
                 return onOff ? "ON" : "OFF";
             };
-            let state = await this.relayContext.run(control, read);
-            if (current() && command !== "TOGGLE" && state !== command) {
+            // Split the normal 10 s read budget only for always-on routers.
+            // A new Endpoint.read allocates a fresh ZCL transaction number.
+            control.routerRead = endpoint.getDevice()?.type === "Router";
+            let state;
+            try {
+                state = await this.relayContext.run(control, read, 10000);
+            } catch (error) {
+                if (!error.retryReadMs) throw error;
+                if (!current()) return {...timing, superseded:true};
+                if (endpoint.deviceNetworkAddress !== control.nwk) throw error;
+                timing.read_retry = 1;
+                state = await read(error.retryReadMs);
+            }
+            if (!timing.read_retry && current() && command !== "TOGGLE" && state !== command) {
                 // A light can still be fading. Never resend an actuation.
                 timing.first_state = state;
                 timing.first_read_ms = elapsed();
                 await delay(1000);
-                if (current()) state = await read();
+                if (current()) state = await read(10000);
             }
             if (!current()) return {...timing, superseded:true};
             return {...timing, readback_ms:elapsed(), state};
@@ -619,7 +640,7 @@ class Ziggurat extends Adapter {
             }
             const delivery = this.request(0x30, body, timeout);
             const [, reply] = await Promise.all([delivery.then(() => {
-                if (waiter?.reporting) waiter.reporting.delivery = "confirmed";
+                if (waiter?.trace) waiter.trace.delivery = "confirmed";
             }), waiter?.promise]);
             if (reply?.header?.isGlobal && reply.header.commandIdentifier === 11 && reply.data.at(-1)) {
                 throw Object.assign(Error("ZCL Default Response status " + reply.data.at(-1)), {
@@ -676,17 +697,19 @@ class Ziggurat extends Adapter {
 
     waitFor(address, endpoint, frameType, direction, tsn, clusterId, commandId, defaultRspCommandId, timeout, localEp) {
         const matcher = {address, endpoint, clusterId, commandId, defaultRspCommandId, transactionSequenceNumber: tsn};
+        const onOffRead = frameType === 0 && clusterId === 6 && commandId === 1 && defaultRspCommandId === 0;
+        const retryAfter = onOffRead && this.relayContext.getStore()?.routerRead ? 3000 : undefined;
         const waiter = this.watch(m => {
             if (!m.header) return false;
             const fc = m.header.frameControl;
             const isDefault = fc.frameType === 0 && m.header.commandIdentifier === 11;
-            if (waiter.reporting && m.address === address && m.clusterID === clusterId) {
+            if (waiter.trace && m.address === address && m.clusterID === clusterId) {
                 // Keep headers only. A successful Default Response cannot
                 // establish that the requested reporting record was installed.
                 const observed = `cmd=${m.header.commandIdentifier},dir=${fc.direction},tsn=${m.header.transactionSequenceNumber},ep=${m.endpoint}->${m.destinationEndpoint}`;
                 const status = isDefault && m.data.length === m.header.length + 2
                     ? `,for=${m.data.at(-2)},status=${m.data.at(-1)}` : "";
-                waiter.reporting.observed = observed + status;
+                waiter.trace.observed = observed + status;
             }
             if (localEp !== undefined && localEp !== m.destinationEndpoint) return false;
             if (isDefault && (m.data.length !== m.header.length + 2 ||
@@ -694,9 +717,11 @@ class Ziggurat extends Adapter {
             if (isDefault && commandId !== 11 && m.data.at(-1) === 0) return false;
             return fc.direction === direction && (isDefault || fc.frameType === frameType) &&
                 Adapter.zclWaitressValidator(m, matcher);
-        }, timeout);
-        if (frameType === 0 && commandId === 7 && defaultRspCommandId === 6)
-            waiter.reporting = {expected:`cmd=7,dir=${direction},tsn=${tsn},ep=${endpoint}->${localEp}`,
+        }, timeout, retryAfter);
+        const configure = frameType === 0 && commandId === 7 && defaultRspCommandId === 6;
+        if (configure || onOffRead)
+            waiter.trace = {operation:configure ? "configReport" : "onOffRead",
+                expected:`cmd=${commandId},dir=${direction},tsn=${tsn},ep=${endpoint}->${localEp}`,
                 delivery:"pending", observed:"none"};
         return waiter;
     }

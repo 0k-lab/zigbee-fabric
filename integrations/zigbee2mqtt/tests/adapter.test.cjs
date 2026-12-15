@@ -295,7 +295,7 @@ test("pilot ignores pre-send, wrong endpoint, group and contradictory reports",a
     t.after(()=>delete process.env.ZIGGURAT_PILOT);
     const {adapter:a,lab,send}=await setup(t,false);
     let reads=0;
-    const endpoint={deviceNetworkAddress:addr,ID:1,read:async()=>{reads++;return {onOff:0};}};
+    const endpoint={deviceNetworkAddress:addr,ID:1,getDevice:()=>({type:"EndDevice"}),read:async()=>{reads++;return {onOff:0};}};
     const blocker=Promise.withResolvers();
     const held=a.queue.execute(()=>blocker.promise,addr);
     const op=a.pilotControl(endpoint,"ON",()=>send("on"));
@@ -337,6 +337,34 @@ test("rapid clicks supersede verification only, both commands still reach the re
     assert.equal(a.controls.size,0);
     await assert.rejects(a.pilotControl(endpoint,"ON",()=>send("onWithRecallGlobalScene")),/Read-only/);
     assert.equal(a.controls.size,0);
+});
+
+test("readback retries only a confirmed router read and never repeats a toggle",async t=>{
+    process.env.ZIGGURAT_PILOT="1";
+    t.after(()=>delete process.env.ZIGGURAT_PILOT);
+    const {adapter:a,lab,send}=await setup(t,false);
+    for (const [type,confirmed] of [["Router",true],["Router",false],["EndDevice",true]]) {
+        const timeouts=[];
+        const endpoint={deviceNetworkAddress:addr,ID:1,getDevice:()=>({type}),read:async(_,attrs,options)=>{
+            timeouts.push(options.timeout);
+            lab.override=({ws,reply,confirm})=>{
+                reply(1);confirm(17);
+                if (confirmed) confirm(18);
+                ws.send(aps(addr,6,1,1,[24,21,1,0,0,0,16,1])); // wrong sequence
+            };
+            await send("read",timeouts.length===1 && type==="Router" ? 3100 : 80);
+            assert.fail("stale response accepted");
+        }};
+        const start=lab.history.length;
+        const op=a.pilotControl(endpoint,"TOGGLE",()=>send("toggle"));
+        await assert.rejects(op,confirmed ? /onOffRead expected=cmd=1,dir=1,tsn=22,ep=1->1 delivery=confirmed observed=cmd=1,dir=1,tsn=21/ :
+            /onOffRead .*delivery=pending/);
+        assert.deepEqual(timeouts,type==="Router" && confirmed?[10000,100]:[10000]);
+        assert.deepEqual(lab.history.slice(start).filter(x=>typeof x==="string"),["zcl-6-1-2"]);
+        assert.equal(a.controls.size,0);
+        assert.equal(a.waiters.size,0);
+        lab.override=null;
+    }
 });
 
 test("pilot answers only recent matching unicast Time reads once",async t=>{
