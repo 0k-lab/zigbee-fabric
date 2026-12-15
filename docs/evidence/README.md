@@ -12,6 +12,7 @@
 | Can a remote AP change servers or firmware? | [Endpoint change](rebind.md) · [Signed app update](update.md) |
 | Can a sleepy device switch APs? | [Secured rejoin simulation](scale.md) |
 | What happens during retries or a coordinator restart? | [Delivery and Ethernet faults](delivery.md) · [Interrupted writes](recovery.md) |
+| How do I check a transferred backup? | [Archive verification and rollback limits](recovery.md#transferred-backup-verification) |
 | Can the Trust Center rotate the network key? | [Counter checks](counter-status.md) · [Key update tests](rotation.md) |
 | Can stock Zigbee2MQTT or ZHA attach? | [Client compatibility](clients.md) |
 | How many synthetic reports reached the adapter? | [Concurrent load](load.md) |

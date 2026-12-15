@@ -147,3 +147,44 @@ The static library built with SHA-256
 `c1f0489f70831f1c8a95b00750d36ed709fa3a12ad6886a0ccd2e5bdc1c61ef9`.
 The C storage fixture passed. Logs in `build/consumer-review/esp{,-state}.log`.
 Neither check exercised a physical reset or installed firmware.
+
+## Transferred backup verification
+
+**Host simulation, 2026-12-15.** Fabric `3fbb165` plus these changes.
+The [registry](../../tools/ap-registry.py) now shares one cold export
+path with [verify-backup](../operations.md#verify-a-transferred-backup).
+It holds the owner, configuration, inventory and existing AP directory
+locks. The [Rust inspector](../../coordinator/src/store/transfer/inspect.rs)
+checks the transfer, PAN, replay and session records. The verifier hashes
+the same ciphertext it supplies to OpenSSL. It compares the complete tar
+bytes only after successful decryption, without interpreting archive paths.
+
+Darwin 27.2.0 arm64, Rust 1.100.1, Python 3.15.2, OpenSSL 4.1.1.
+From the root with [both workspaces cached](../../tools/README.md#build-the-coordinator)
+and OpenSSL on PATH, run
+
+```sh
+export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+cargo build --offline --locked -p ziggurat-server --bin zloe-provision
+cargo build --offline --locked --manifest-path coordinator/Cargo.toml -p fabric-coordinator
+export FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator"
+export FABRIC_PROVISIONER="$PWD/target/debug/zloe-provision"
+python3 -B tools/test_ap_registry.py -v
+```
+
+All 14 [registry tests](../../tools/test_ap_registry.py) passed.
+A synthetic drill verified the archive, fenced the source, restored
+its records to another private temporary directory and repeated the
+comparison. One AP remained enrolled, the revoked AP stayed reserved
+and the NWK limit remained 69632. Separate tests rejected a changed
+digest, damaged GCM tag even with a recomputed digest, exposed private
+key, held peer lock and legacy candidate. A valid older archive failed
+after a PAN lease change, AP revocation or peer receive-counter advance
+alone. The first run compared a moved synthetic seal at its former
+path. The corrected test compares its original bytes. Logs are
+`build/current-recovery-initial.log` and `build/current-recovery.log`.
+
+The drill used no sockets or real credentials. It did not start a
+replacement coordinator. A trusted current reference and exclusive
+ownership remain external requirements. A common rollback of the archive
+and reference can still defeat this comparison.

@@ -163,6 +163,9 @@ class Registry(unittest.TestCase):
         with self.decrypted(args, key, cert, archive) as tar:
             self.assertEqual(tar.extractfile("coordinator.snapshot").read(), data)
             self.assertTrue(tar.extractfile("pan.candidate").read().startswith(b"FABN\x02"))
+            self.cli("verify-backup", "--importer", IMPORTER, "--recipient", cert, "--key", key,
+                     "--archive", archive, "--sha256", hashlib.sha256(archive.read_bytes()).hexdigest(),
+                     fail=True)
             for eui in (A, B):
                 for name in ("linux.state", "linux.state.floor"):
                     self.assertEqual(tar.extractfile(eui+"/"+name).read(), (self.root/eui/name).read_bytes())
@@ -246,6 +249,60 @@ class Registry(unittest.TestCase):
         self.assertFalse(archive.exists())
 
     @with_importer
+    def test_verify_backup_rejects_stale_state_and_bad_authentication(self):
+        self.transfer()
+        args, key, cert, archive = self.backup()
+        digest = self.cli(*args).split()[-1]
+        verify = ("verify-backup", "--importer", IMPORTER, "--recipient", cert,
+                  "--key", key, "--archive", archive, "--sha256")
+        self.assertIn("records match", self.cli(*verify, digest))
+        self.cli(*verify, "0" * 64, fail=True)
+        key.chmod(0o644)
+        self.cli(*verify, digest, fail=True)
+        key.chmod(0o600)
+        lock = os.open(self.root / A, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.cli(*verify, digest, fail=True)
+        finally:
+            os.close(lock)
+        original = archive.read_bytes()
+        damaged = original[:-1] + bytes([original[-1] ^ 1])
+        self.write(archive, damaged)
+        # Exercise GCM failure even if someone replaces the external digest.
+        self.cli(*verify, hashlib.sha256(damaged).hexdigest(), fail=True)
+        self.write(archive, original)
+
+        # A valid later transport checkpoint alone invalidates the old archive.
+        state = self.root / A / "linux.state"
+        floor = self.root / A / "linux.state.floor"
+        newer = state.read_bytes()[:56] + (100).to_bytes(8, "big")
+        tag = hmac.digest(newer[:32], b"ZLS2 floor v1" + bytes.fromhex(A)[::-1] + newer[32:], "sha256")
+        self.write(state, newer)
+        self.write(floor, tag)
+        self.assertIn("2 APs verified", self.cli("check", "--importer", IMPORTER))
+        self.cli(*verify, digest, fail=True)
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(state.read_bytes(), newer)
+
+    @with_importer
+    def test_verify_backup_rejects_old_pan_and_registry(self):
+        self.transfer()
+        check = ("--importer", IMPORTER)
+        for update in ("lease", "revoke"):
+            args, key, cert, archive = self.backup()
+            digest = self.cli(*args).split()[-1]
+            verify = ("verify-backup", *check, "--recipient", cert, "--key", key,
+                      "--archive", archive, "--sha256", digest)
+            self.assertIn("records match", self.cli(*verify))
+            if update == "lease":
+                self.limits(73728, 139264)
+            else:
+                self.cli("revoke", A, "--revision", self.cli("list", *check).split()[1], *check)
+            self.cli("check", *check)
+            self.cli(*verify, fail=True)
+
+    @with_importer
     def test_transferred_backup(self):
         self.transfer()
         check = ("--importer", IMPORTER)
@@ -274,15 +331,23 @@ class Registry(unittest.TestCase):
         self.write(self.root / A / "configure.bin", b"never export")
         with self.decrypted(args, key, cert, archive) as tar, tempfile.TemporaryDirectory() as tmp:
             self.assertCountEqual(tar.getnames(), expected)
+            verify = ("verify-backup", *check, "--recipient", cert, "--key", key,
+                      "--archive", archive, "--sha256", hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertIn("records match", self.cli(*verify))
+            # Synthetic drill only. Fence the first directory before writing the second.
+            marker.rename(self.root / "test.fenced")
+            self.cli("check", *check, fail=True)
             restored = Path(tmp)
             for entry in tar:
                 self.assertTrue(entry.isfile() and entry.mode == 0o600)
                 target = restored / entry.name
                 target.parent.mkdir(mode=0o700, exist_ok=True)
                 data = tar.extractfile(entry).read()
-                self.assertEqual(data, (self.root / entry.name).read_bytes())
+                source = self.root / entry.name
+                self.assertEqual(data, seal if source == marker else source.read_bytes())
                 self.write(target, data)
-            self.assertIn("verified", self.cli("check", *check, root=restored))
+            self.assertIn("records match", self.cli(*verify, root=restored))
+            self.assertIn("1 APs verified", self.cli("check", *check, root=restored))
             self.assertIn("NWK limit_exclusive=69632", self.cli("counters", *check, root=restored))
 
     @with_importer

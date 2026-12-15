@@ -15,9 +15,10 @@ tools also use `coordinator/target/debug/fabric-coordinator`.
 Use [a new test PAN](../docs/operations.md)
 to try them with isolated state.
 
-Use [ap-registry.py](../docs/operations.md#ap-registry) for issued APs
-and the [guest packager](../integrations/systemd/README.md) for a fresh
-Debian LXC. Site-specific migrations and dashboards stay outside Git.
+Use [ap-registry.py](../docs/operations.md#ap-registry) for issued APs and
+[backup verification](../docs/operations.md#verify-a-transferred-backup).
+Use the [guest packager](../integrations/systemd/README.md) for a fresh Debian LXC.
+Site-specific migrations and dashboards stay outside Git.
 
 ## Integration tests
 

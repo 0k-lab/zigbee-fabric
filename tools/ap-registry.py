@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manage a private Path 1 registry and export stopped coordinator state."""
+"""Manage a private Path 1 registry and verify cold coordinator backups."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -263,10 +263,8 @@ def convert(root, records, rows, conf, importer, *, archive=False):
         return result.stdout
 
 
-def backup(root, records, conf, recipient, output, *, candidate=None, state_hash=None):
-    """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
-    require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
-    require(not os.path.lexists(output), "destination exists")
+def cold_archive(root, records, conf, *, candidate=None, state_hash=None):
+    """Canonical bytes under all owner locks, with no AP first-boot kits."""
     coordinator = conf["coordinator_eui"]
     files = ["coordinator.conf", "coordinator.floor", "aps.txt"]
     if state_hash:
@@ -289,8 +287,6 @@ def backup(root, records, conf, recipient, output, *, candidate=None, state_hash
         if (bundle / "linux.state.floor").exists():
             files.append(eui + "/linux.state.floor")
 
-    # Only ciphertext reaches the filesystem. Publish without overwriting an
-    # existing archive, even if another writer races the destination check.
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as archive:
         if candidate is not None:
@@ -302,10 +298,16 @@ def backup(root, records, conf, recipient, output, *, candidate=None, state_hash
             entry = tarfile.TarInfo(name)
             entry.size, entry.mode = len(data), 0o600
             archive.addfile(entry, io.BytesIO(data))
+    return len(files), raw.getvalue()
+
+
+def backup(output, recipient, count, raw):
+    # Only ciphertext reaches the filesystem. Publish without overwriting an
+    # existing archive, even if another writer races the destination check.
     with tempfile.NamedTemporaryFile(dir=output.parent) as tmp:
         subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm",
                         "-outform", "DER", "-recip", recipient, "-keyopt", "rsa_padding_mode:oaep",
-                        "-keyopt", "rsa_oaep_md:sha256"], input=raw.getvalue(), stdout=tmp, check=True)
+                        "-keyopt", "rsa_oaep_md:sha256"], input=raw, stdout=tmp, check=True)
         os.fsync(tmp.fileno())
         tmp.seek(0)
         digest = hashlib.file_digest(tmp, "sha256").hexdigest()
@@ -315,7 +317,27 @@ def backup(root, records, conf, recipient, output, *, candidate=None, state_hash
         os.fsync(directory)
     finally:
         os.close(directory)
-    print(len(files), "coordinator records encrypted, SHA-256", digest)
+    print(count, "coordinator records encrypted, SHA-256", digest)
+
+
+def verify_backup(args, count, expected):
+    """Compare the whole archive with a stopped reference. Never extract tar paths."""
+    require(re.fullmatch("[0-9a-f]{64}", args.sha256), "expected a lowercase archive SHA-256")
+    # Hash and decrypt the same bytes. Bound input to the current tar plus
+    # ample room for the single-recipient CMS envelope.
+    with private(args.archive).open("rb") as source:
+        limit = len(expected) + (1 << 20)
+        encrypted = source.read(limit + 1)
+    require(len(encrypted) <= limit and hashlib.sha256(encrypted).hexdigest() == args.sha256,
+            "archive digest or size mismatch")
+    result = subprocess.run(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                             "-recip", args.recipient, "-inkey", private(args.key)],
+                            input=encrypted, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=60)
+    # OpenSSL can emit plaintext before failing authentication.
+    require(result.returncode == 0, "archive decryption or authentication failed")
+    require(hmac.compare_digest(result.stdout, expected), "archive differs from stopped coordinator")
+    print(count, "coordinator records match stopped state. No ownership transferred.")
 
 
 def main():
@@ -329,11 +351,17 @@ def main():
     report.add_argument("--reservation-size", type=int,
                         help="assume this build-specific reservation size instead of the source default")
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
-    export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
+    verify = actions.add_parser("verify-backup", help="compare a cold backup with a stopped transferred PAN")
+    for action in (export, verify):
+        action.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
+    verify.add_argument("--archive", type=Path, required=True)
+    verify.add_argument("--sha256", required=True, help="independently recorded ciphertext digest")
+    verify.add_argument("--key", type=Path, required=True, help="private RSA key on the recovery host")
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--importer", type=Path, help="validate transferred state or include a converted legacy PAN")
     check = actions.add_parser("check")
     inspector = dict(type=Path, help="trusted fabric-coordinator executable, required for transferred PANs")
+    verify.add_argument("--importer", required=True, **inspector)
     for action in (listing, report, check):
         action.add_argument("--importer", **inspector)
     check.add_argument("--client", type=Path, help="also compare with staged loopback adapter")
@@ -349,10 +377,14 @@ def main():
     root = private(args.fabric, True)
     if args.action == "counters":
         return counters(root, args)
+    cold = args.action in ("backup", "verify-backup")
+    if args.action == "backup":
+        require(not args.output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
+        require(not os.path.lexists(args.output), "destination exists")
     path = private(root / "aps.txt")
     with ExitStack() as locks, path.open("rb") as current:
         fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == "backup":
+        if cold:
             # Match provisioner's directory lock and the server's lifetime lock.
             directory = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
             locks.callback(os.close, directory)
@@ -377,7 +409,7 @@ def main():
         if args.action == "revoke":
             require(args.eui in rows, "AP is not enrolled")
             del rows[args.eui]
-        if args.action == "backup":
+        if cold:
             for eui in records:
                 bundle = root / eui
                 if os.path.lexists(bundle):
@@ -386,7 +418,7 @@ def main():
                     fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         candidate = state_hash = None
         if standalone:
-            if args.action == "backup":
+            if cold:
                 _, state_hash = inspect_lan(root, conf, args.importer, "backup")
             else:
                 inspect_lan(root, conf, args.importer, "registry", rows)
@@ -398,9 +430,12 @@ def main():
                 keys.add(key)
             if args.importer:
                 candidate = convert(root, records, rows, conf, args.importer, archive=args.action == "backup")
-        if args.action == "backup":
-            backup(root, records, conf, args.recipient, args.output,
-                   candidate=candidate, state_hash=state_hash)
+        if cold:
+            count, raw = cold_archive(root, records, conf, candidate=candidate, state_hash=state_hash)
+            if args.action == "verify-backup":
+                verify_backup(args, count, raw)
+            else:
+                backup(args.output, args.recipient, count, raw)
         elif args.action == "list":
             print("revision", revision)
             for eui, (nwk, _) in records.items():

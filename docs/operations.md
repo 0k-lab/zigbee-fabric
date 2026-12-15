@@ -48,8 +48,8 @@ target/debug/zloe-provision --fabric "$dir" --output "$dir/$id" --importer "$hos
 
 The archive includes the current `pan.state`, frozen handover files,
 issuance records and AP sessions. Preserve all of them together.
-Extract with `umask 077` into a private directory. Validate with
-`check` and `counters` before considering recovery. The original
+[Verify the archive](#verify-a-transferred-backup) against independently
+retained final state before considering recovery. The original
 `coordinator.floor` only records the transfer boundary.
 [Validation](evidence/counter-status.md#standalone-coordinator) cannot
 detect rollback to a complete, internally consistent older copy.
@@ -212,6 +212,27 @@ failure. Encryption cannot prove freshness. A copy becomes historical
 once the coordinator resumes. Never boot a historical archive. Only a
 verified final state from an exclusively fenced source is eligible for
 recovery. If current counters cannot be proven, keep the network stopped.
+
+## Verify a transferred backup
+
+Run on an isolated recovery machine with OpenSSL, the trusted coordinator
+binary and the **independently preserved stopped state** mounted as
+`$dir`. Keep the source fenced. Keep the key off the guest. Use
+owner-only files for the archive and private key. Take `$digest` from
+the independent record made at export.
+
+```sh
+python3 tools/ap-registry.py --fabric "$dir" verify-backup --importer "$host" \
+  --recipient "$certificate" --key "$private_key" --archive "$archive" --sha256 "$digest"
+```
+
+The [check](evidence/recovery.md#transferred-backup-verification) takes
+the cold export locks, validates the PAN and all sessions, verifies the
+ciphertext digest and compares authenticated plaintext in memory with
+the full export of that directory. It extracts no files and starts no
+service. A match against a directory derived from the archive only tests
+consistency. If both copies are stale or the source resumed after export,
+the result cannot establish freshness. Do not activate the backup.
 
 ## Restart and upgrade
 
