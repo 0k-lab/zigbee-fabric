@@ -112,11 +112,48 @@ passing. The targeted test is included in the 23. Logs in
   tables. Five application messages crossed the two simulated AP links
   in both directions over loopback ZLS2 after activation.
 
-The fixture exchanges encrypted update bytes directly and reads trusted
-local records to determine completion. It does not send updates over RF,
-migrate live storage or poll hardware. Current provisioning lacks the
-individual verified AP link keys required here. A real rollout needs
-authenticated enrollment, durable peer confirmations without exchanging
-snapshot secrets, a key-aware floor and recovery for standard sleepy
-devices. Keep joining closed during recovery. Never treat an Ethernet
-ACK as evidence that a key was installed.
+That fixture exchanged encrypted commands directly and inspected trusted
+peer snapshots. The following test replaces the snapshot exchange.
+
+## Authenticated AP reports
+
+**Host simulation, 2026-12-15.** Fabric `3fbb165` plus this change.
+Before each offline decision the Trust Center sends the same fresh,
+unpredictable 16-byte challenge to every enrolled AP. Each AP reads
+back its committed checkpoint and returns a [42-byte report](../../crates/ziggurat-protocol/src/rotation/report.rs).
+It includes its identity, key sequence, staging flag, observed NWK
+counter, both reservations, APS receive minimum and a 16-byte tag.
+[HMAC AES-MMO](../../crates/ziggurat-zigbee/src/crypto.rs) binds the
+fields to the challenge, TC, PAN, channel and exact active and pending
+keys using each AP's individual link key. No keys travel in the report.
+This is an offline Fabric exchange, separate from Zigbee commands.
+
+The two-AP test passed sequence 255 → 0. An unsynced update remained
+invisible to the report. The TC rejected all 336 single-bit mutations,
+stale or mixed challenges, missing or duplicate peers, wrong PAN or
+pending key, insufficient counter space and a missing independent pin
+at final activation. A retry could not spend the APS budget required
+for remaining commands and the next boot.
+
+Darwin 27.2 arm64, Rust 1.100.1 and Xtensa Rust 1.100.0-nightly
+(`860c29730`). From the root with populated offline caches and the
+[ESP toolchain](../../firmware/esp32-slzb/README.md#reproducible-build) run
+
+```sh
+cargo test --locked --offline -p ziggurat-server --bin zloe-provision
+cargo check --manifest-path crates/ziggurat-ncp-api/Cargo.toml --offline --locked --lib
+export RUSTC="$ESP_RUST/bin/rustc" RUSTDOC="$ESP_RUST/bin/rustdoc"
+"$ESP_RUST/bin/cargo" check -Zbuild-std=core,alloc --offline --locked --release \
+  --manifest-path crates/ziggurat-ot/Cargo.toml --target xtensa-esp32s3-none-elf --features esp-idf,zloe
+```
+
+All six tests and both checks passed. A native Mac check of the OT
+static library lacks its bare-metal panic handler. The Xtensa check
+above targets the intended platform. Logs are in `build/rotation-report*.log`.
+
+The caller must generate a fresh challenge, provide authentic independent
+pins and protect AP storage against rollback. A compromised AP can lie
+about a commit. The installed public driver and firmware have no live
+rotation path. Verified enrollment, power-loss tests, a key-aware floor,
+delivery to sleepy devices and rejoin remain open. Keep joining closed
+during recovery. An Ethernet ACK alone proves no key installation.

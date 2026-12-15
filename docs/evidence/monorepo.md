@@ -138,6 +138,8 @@ out=$(mktemp -d "$PWD/build/overlay.XXXXXX")
 mkdir "$out/base"
 tar -xzf build/overlay-fixture.tar.gz -C "$out"
 git -C .cache/host-research/ziggurat-t3hk0d3 archive c1cb5255f66cc78a7696fbf418152bfaa251fe4a Cargo.toml Cargo.lock crates | tar -xf - -C "$out/base"
-cp crates/ziggurat-protocol/src/rotation.rs crates/ziggurat-server/src/rotation_test.rs crates/ziggurat-server/src/provision.rs "$out/src/"
+for path in crates/ziggurat-protocol/src/rotation.rs crates/ziggurat-server/src/rotation_test.rs crates/ziggurat-server/src/provision.rs; do
+  git show "f9ef9b4:$path" > "$out/src/${path##*/}"
+done
 (cd "$out" && ZIGGURAT_GIT_VERSION=c1cb525 cargo test --offline --locked --lib)
 ```

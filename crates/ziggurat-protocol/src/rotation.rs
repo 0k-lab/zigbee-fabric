@@ -30,12 +30,9 @@ pub enum Phase {
     Switched,
 }
 
-#[derive(Clone, Copy)]
-enum Gate {
-    Start,
-    Resume,
-    Finish,
-}
+mod report;
+use report::Position;
+pub use report::{Report, Round};
 
 impl Checkpoint {
     /// Use the last observed NWK counter from the stopped stack, never a
@@ -106,19 +103,18 @@ impl Checkpoint {
     /// Resume an interrupted transaction without generating a second key.
     pub fn prepare_if_due(
         &mut self,
-        peers: &[&Self],
+        round: Round,
+        pin: impl Fn(Eui64) -> Option<Key>,
         generate: impl FnOnce() -> Option<Key>,
     ) -> Option<bool> {
         if self.saved.config.role != NodeRole::Coordinator || self.saved.aps_seq.is_none() {
             return None;
         }
+        let peers = self.verify(round, pin)?;
         if self.pending.is_some() {
-            return self.complete(peers, Gate::Resume).then_some(true);
+            return Some(true);
         }
-        if !self.complete(peers, Gate::Start) {
-            return None;
-        }
-        if self.observed <= RESET_THRESHOLD && peers.iter().all(|p| p.observed <= RESET_THRESHOLD) {
+        if self.observed <= RESET_THRESHOLD && !peers.iter().any(|p| p.due) {
             return Some(false);
         }
         // Budget a transport and switch per participant, plus the next boot.
@@ -146,6 +142,7 @@ impl Checkpoint {
         let n = &self.saved.config.state;
         let entry = self.saved.keys.iter().find(|e| e.partner_ieee == peer)?;
         if peer == n.ieee_address
+            || entry.tx_counter > n.aps_frame_counter
             || entry.key != *pin
             || *pin == n.tc_link_key
             || *pin == WELL_KNOWN_LINK_KEY
@@ -180,29 +177,26 @@ impl Checkpoint {
     /// On a storage error, stop and reload the last trustworthy records.
     pub fn advance(
         &mut self,
-        peers: &[&Self],
-        pin: impl FnOnce(Eui64) -> Option<Key>,
+        round: Round,
+        pin: impl Fn(Eui64) -> Option<Key>,
         commit: impl FnOnce(&Self) -> Option<()>,
     ) -> Option<Step> {
-        if self.saved.config.role != NodeRole::Coordinator
-            || self.pending.is_none()
-            || !self.complete(peers, Gate::Resume)
-        {
+        if self.saved.config.role != NodeRole::Coordinator || self.pending.is_none() {
             return None;
         }
-        let send = if let Some(p) = peers
-            .iter()
-            .find(|p| p.pending.is_none() && !self.matches(p, Gate::Finish))
-        {
-            self.check_budget(1)?;
-            Some((p.saved.config.state.ieee_address, Phase::Prepared))
-        } else if let Some(p) = peers.iter().find(|p| p.pending.is_some()) {
-            let left = u32::try_from(peers.iter().filter(|p| p.pending.is_some()).count()).ok()?;
-            self.check_budget(left)?;
-            Some((p.saved.config.state.ieee_address, Phase::Switched))
-        } else {
-            None
-        };
+        let peers = self.verify(round, &pin)?;
+        // A retry may not spend a counter needed for a remaining switch.
+        let transports = peers.iter().filter(|p| p.position == Position::Original);
+        let switches = peers.iter().filter(|p| p.position != Position::Switched);
+        let remaining = transports
+            .clone()
+            .count()
+            .checked_add(switches.clone().count())?;
+        self.check_budget(u32::try_from(remaining).ok()?)?;
+        let send = transports
+            .map(|p| (p.id, Phase::Prepared))
+            .next()
+            .or_else(|| switches.map(|p| (p.id, Phase::Switched)).next());
         let step = if let Some((peer, phase)) = send {
             let wire = self.command(peer, &pin(peer)?, phase)?;
             Step::Send { peer, wire }
@@ -212,32 +206,6 @@ impl Checkpoint {
         };
         commit(self)?;
         Some(step)
-    }
-
-    /// This cold profile requires a complete roster of independently pinned
-    /// peers, with one key entry and one trusted checkpoint per participant.
-    /// Switched peers are allowed when resuming a partially completed switch.
-    fn complete(&self, peers: &[&Self], gate: Gate) -> bool {
-        let roster = &self.saved.keys;
-        !roster.is_empty()
-            && roster.len() == peers.len()
-            && roster.iter().all(|entry| {
-                self.link(entry.partner_ieee, &entry.key).is_some()
-                    && peers.iter().any(|p| {
-                        let n = &p.saved.config.state;
-                        n.ieee_address == entry.partner_ieee
-                            && p.link(self.saved.config.state.ieee_address, &entry.key)
-                                .is_some()
-                            && self.matches(p, gate)
-                            && n.aps_frame_counter
-                                .checked_add(crate::ROUTER_COUNTER_RESERVATION)
-                                .is_some()
-                            && (p.observed > RESET_THRESHOLD
-                                || n.network_key_tx_counter
-                                    .checked_add(crate::ROUTER_COUNTER_RESERVATION)
-                                    .is_some())
-                    })
-            })
     }
 
     /// Sender advances its APS floor even when delivery fails. A caller must
@@ -335,30 +303,6 @@ impl Checkpoint {
             .find(|e| e.partner_ieee == tc)?
             .rx_counter = minimum;
         Some(phase)
-    }
-
-    /// Check a trusted durable participant record, never a transport ACK.
-    fn matches(&self, peer: &Self, gate: Gate) -> bool {
-        let a = &self.saved.config.state;
-        let b = &peer.saved.config.state;
-        if peer.saved.config.role != NodeRole::Router
-            || a.extended_pan_id != b.extended_pan_id
-            || a.pan_id != b.pan_id
-            || a.channel != b.channel
-        {
-            return false;
-        }
-        let current = a.network_key == b.network_key && a.network_key_seq == b.network_key_seq;
-        let Some(key) = self.pending.as_ref() else {
-            return matches!(gate, Gate::Start) && current && peer.pending.is_none();
-        };
-        let switched = peer.pending.is_none()
-            && b.network_key == *key
-            && b.network_key_seq == a.network_key_seq.wrapping_add(1);
-        switched
-            || (matches!(gate, Gate::Resume)
-                && current
-                && peer.pending.as_ref().is_none_or(|staged| staged == key))
     }
 
     fn activate(&mut self) -> Option<()> {

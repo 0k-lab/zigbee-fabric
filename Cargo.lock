@@ -2120,6 +2120,7 @@ dependencies = [
  "chrono",
  "fabric-mac",
  "num_enum",
+ "subtle",
  "tracing",
  "ziggurat-driver",
  "ziggurat-phy",
