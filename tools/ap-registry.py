@@ -22,6 +22,8 @@ NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8",
     "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")))
 
 # Match crates/ziggurat-protocol/src/bridge.rs. A checkpoint has no build ID.
+# Pinned public Ziggurat uses an exclusive limit for both security counters.
+STANDALONE_RESERVATION = 4096
 COORDINATOR_RESERVATION = 1 << 16
 ROUTER_RESERVATION = 1024
 COUNTER_MAX = (1 << 32) - 1
@@ -99,12 +101,14 @@ def inventory(raw, records):
     return rows
 
 
+def inventory_bytes(rows):
+    return b"v1\n" + b"".join(f"{eui} {addr}\n".encode("ascii") for eui, addr in rows.items())
+
+
 def publish(path, original, rows):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         try:
-            tmp.write(b"v1\n")
-            for eui, addr in rows.items():
-                tmp.write(f"{eui} {addr}\n".encode("ascii"))
+            tmp.write(inventory_bytes(rows))
             tmp.flush()
             os.fsync(tmp.fileno())
             require(os.path.samestat(path.lstat(), os.fstat(original.fileno())),
@@ -186,15 +190,49 @@ def ap_counter_limits(root, eui):
     return limits
 
 
+def transferred(root):
+    # A partially published transfer must never fall back to pilot operations.
+    markers = ("coordinator.retired", "coordinator.transferred", "pan.state")
+    if not any(os.path.lexists(root / n) for n in (*markers, "pan.state.next")):
+        return False
+    require(all(os.path.lexists(root / n) for n in markers) and
+            not any(os.path.lexists(root / n) for n in ("coordinator.snapshot", "coordinator.final")),
+            "incomplete transfer or ambiguous PAN ownership")
+    return True
+
+
+def inspect_lan(root, conf, importer, mode, rows=None):
+    """Use the owner's Rust decoder. Only counters and a file digest cross stdout."""
+    require(importer, "transferred PAN requires --importer /trusted/path/to/fabric-coordinator")
+    result = subprocess.run([importer.resolve(strict=True), "inspect-lan", root,
+                             conf["coordinator_eui"], conf["coordinator_ip"], mode],
+                            input=inventory_bytes(rows) if rows is not None else b"",
+                            stdout=subprocess.PIPE, check=True, timeout=10)
+    match = re.fullmatch(rb"FABN2 ([0-9]{1,10}) ([0-9]{1,10}) ([0-9a-f]{64})\n", result.stdout)
+    require(match, "invalid standalone inspection response")
+    nwk, aps, digest = match.groups()
+    limits = int(nwk), int(aps)
+    require(all(0 < n <= COUNTER_MAX for n in limits), "invalid counter limits")
+    return limits, digest.decode("ascii")
+
+
 def counters(root, args):
-    ap = args.linux_ap is not None
-    size = args.reservation_size
-    if size is None:
-        size = ROUTER_RESERVATION if ap else COORDINATOR_RESERVATION
+    label = "reserved_through"
+    if args.linux_ap is not None:
+        require(not args.importer, "--importer is for coordinator state only")
+        source, default = "linux-ap-checkpoint", ROUTER_RESERVATION
+        limits = ap_counter_limits(root, args.linux_ap)
+    elif transferred(root):
+        source, default = "pan.state", STANDALONE_RESERVATION
+        label = "limit_exclusive"
+        limits, _ = inspect_lan(root, configuration(root), args.importer, "counters")
+    else:
+        require(not args.importer, "--importer counters requires a transferred PAN")
+        source, default = "coordinator-checkpoint", COORDINATOR_RESERVATION
+        limits = counter_limits(root, configuration(root))
+    size = default if args.reservation_size is None else args.reservation_size
     require(1 <= size <= COUNTER_MAX, "expected a positive 32-bit reservation size")
-    limits = ap_counter_limits(root, args.linux_ap) if ap else counter_limits(root, configuration(root))
-    print("source=linux-ap-checkpoint" if ap else "source=coordinator-checkpoint",
-          f"assumed_reservation_size={size}")
+    print(f"source={source} assumed_reservation_size={size}")
     for name, limit in zip(("NWK", "APS"), limits):
         remaining = COUNTER_MAX - limit
         full = remaining // size
@@ -206,7 +244,7 @@ def counters(root, args):
             status = "plan"
         else:
             status = "normal"
-        print(f"{name} reserved_through={limit} remaining_to_max={remaining} "
+        print(f"{name} {label}={limit} remaining_to_max={remaining} "
               f"full_reservations={full} status={status}")
 
 
@@ -225,13 +263,17 @@ def convert(root, records, rows, conf, importer, *, archive=False):
         return result.stdout
 
 
-def backup(root, records, conf, recipient, output, candidate=None):
+def backup(root, records, conf, recipient, output, *, candidate=None, state_hash=None):
     """Cold, encrypted coordinator archive. Never include AP first-boot kits."""
     require(not output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
     require(not os.path.lexists(output), "destination exists")
     coordinator = conf["coordinator_eui"]
-    counter_limits(root, conf)
-    files = ["coordinator.conf", "coordinator.floor", "coordinator.snapshot", "aps.txt"]
+    files = ["coordinator.conf", "coordinator.floor", "aps.txt"]
+    if state_hash:
+        files.extend(["coordinator.retired", "coordinator.transferred", "pan.state"])
+    else:
+        counter_limits(root, conf)
+        files.append("coordinator.snapshot")
     for marker in root.glob("hub-radio-*"):
         require(marker.name == "hub-radio-" + coordinator and
                 private(marker).read_text() in records, "bad radio reservation")
@@ -255,6 +297,8 @@ def backup(root, records, conf, recipient, output, candidate=None):
             files.append("pan.candidate")
         for name in files:
             data = candidate if name == "pan.candidate" else private(root / name).read_bytes()
+            if name == "pan.state":
+                require(hashlib.sha256(data).hexdigest() == state_hash, "PAN changed during backup")
             entry = tarfile.TarInfo(name)
             entry.size, entry.mode = len(data), 0o600
             archive.addfile(entry, io.BytesIO(data))
@@ -278,7 +322,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fabric", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("list")
+    listing = actions.add_parser("list")
     report = actions.add_parser("counters", help="read saved NWK and APS reservation limits")
     report.add_argument("--linux-ap", metavar="EUI",
                         help="read --fabric as a Linux AP state directory, checking the logical AP EUI")
@@ -287,13 +331,16 @@ def main():
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
     export.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
     export.add_argument("--output", type=Path, required=True)
-    export.add_argument("--importer", type=Path, help="include a converted PAN in the encrypted archive")
+    export.add_argument("--importer", type=Path, help="validate transferred state or include a converted legacy PAN")
     check = actions.add_parser("check")
-    check.add_argument("--importer", type=Path, help="trusted fabric-coordinator binary for a RAM-only v2 conversion")
+    inspector = dict(type=Path, help="trusted fabric-coordinator executable, required for transferred PANs")
+    for action in (listing, report, check):
+        action.add_argument("--importer", **inspector)
     check.add_argument("--client", type=Path, help="also compare with staged loopback adapter")
     check.add_argument("--port", type=int, default=9999)
     for name in ("enroll", "revoke"):
         action = actions.add_parser(name)
+        action.add_argument("--importer", **inspector)
         action.add_argument("eui")
         if name == "enroll":
             action.add_argument("endpoint")
@@ -312,7 +359,10 @@ def main():
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             config = locks.enter_context(private(root / "coordinator.conf").open("rb"))
             fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            require(os.path.samestat(path.lstat(), os.fstat(current.fileno())), "inventory changed")
+        require(os.path.samestat(path.lstat(), os.fstat(current.fileno())), "inventory changed")
+        standalone = transferred(root)
+        if not standalone and args.importer and args.action not in ("check", "backup"):
+            raise ValueError("--importer requires a transferred PAN for this action")
         raw = current.read()
         revision = hashlib.sha256(raw).hexdigest()
         require(getattr(args, "revision", revision) == revision, "stale inventory, list again")
@@ -327,29 +377,35 @@ def main():
         if args.action == "revoke":
             require(args.eui in rows, "AP is not enrolled")
             del rows[args.eui]
-        keys = set()
-        for eui in rows:
-            key = session(root / eui, records[eui][1])
-            require(key not in keys, "duplicate session key")
-            keys.add(key)
         if args.action == "backup":
-            candidate = None
+            for eui in records:
+                bundle = root / eui
+                if os.path.lexists(bundle):
+                    directory = os.open(private(bundle, True), os.O_DIRECTORY | os.O_RDONLY)
+                    locks.callback(os.close, directory)
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        candidate = state_hash = None
+        if standalone:
+            if args.action == "backup":
+                _, state_hash = inspect_lan(root, conf, args.importer, "backup")
+            else:
+                inspect_lan(root, conf, args.importer, "registry", rows)
+        else:
+            keys = set()
+            for eui in rows:
+                key = session(root / eui, records[eui][1])
+                require(key not in keys, "duplicate session key")
+                keys.add(key)
             if args.importer:
-                for eui in records:
-                    bundle = root / eui
-                    if os.path.lexists(bundle):
-                        directory = os.open(private(bundle, True), os.O_DIRECTORY | os.O_RDONLY)
-                        locks.callback(os.close, directory)
-                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                candidate = convert(root, records, rows, conf, args.importer, archive=True)
-            backup(root, records, conf, args.recipient, args.output, candidate)
+                candidate = convert(root, records, rows, conf, args.importer, archive=args.action == "backup")
+        if args.action == "backup":
+            backup(root, records, conf, args.recipient, args.output,
+                   candidate=candidate, state_hash=state_hash)
         elif args.action == "list":
             print("revision", revision)
             for eui, (nwk, _) in records.items():
                 print(eui, f"{nwk:04x}", rows.get(eui, "reserved"))
         elif args.action == "check":
-            if args.importer:
-                convert(root, records, rows, conf, args.importer)
             if args.client:
                 live(args.client, args.port, conf, {records[e][0]: "0x"+e for e in rows})
             print(len(rows), "APs verified", "(live)" if args.client else "(disk)")

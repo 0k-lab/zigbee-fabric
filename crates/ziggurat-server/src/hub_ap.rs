@@ -14,6 +14,7 @@ pub(super) fn check_addresses(
     args: &Args,
     dir: &Path,
     saved: &proto::RouterSnapshot,
+    new_sender: u64,
 ) -> Result<(), Error> {
     let state = &saved.config.state;
     let floor = format!(
@@ -89,6 +90,7 @@ pub(super) fn check_addresses(
         let sender = u64::from_str_radix(sender, 16)?;
         if !(1..=0xfff7).contains(&address.0)
             || sender == 0
+            || sender == new_sender
             || text != format!("{:04x} {sender:016x}\n", address.0)
             || address == nwk
         {
@@ -235,6 +237,7 @@ mod tests {
         let args = |router: Eui64, addr: u16, hub: bool| Args {
             fabric: Some(dir.clone()),
             output: dir.join(hex(&router.to_be_bytes())),
+            importer: None,
             hub_radio_eui: hub.then_some(coord),
             probed_ap_eui: hub.then_some(router),
             coordinator_eui: coord,
@@ -349,6 +352,7 @@ mod tests {
         let args = |radio, router: Eui64, nwk| Args {
             fabric: Some(dir.to_path_buf()),
             output: dir.join(hex(&router.to_be_bytes())),
+            importer: None,
             hub_radio_eui: radio,
             probed_ap_eui: None,
             coordinator_eui: coord,
@@ -374,13 +378,13 @@ mod tests {
         assert!(provision(args(Some(coord), ap, 0x3141)).is_err());
         let mut saved: proto::RouterSnapshot = proto::parse(&original).unwrap();
         saved.config.state.aps_frame_counter = 1;
-        assert!(check_addresses(&hub(), dir, &saved).is_err());
+        assert!(check_addresses(&hub(), dir, &saved, 1).is_err());
         saved.config.state.aps_frame_counter = 0;
         saved.addresses.push(proto::AddressEntry {
             ieee: Eui64([5; 8]),
             nwk: Nwk(0x3142),
         });
-        assert!(check_addresses(&hub(), dir, &saved).is_err());
+        assert!(check_addresses(&hub(), dir, &saved, 1).is_err());
         provision(hub()).unwrap();
         assert!(provision(hub()).is_err());
         assert!(fs::read(&network).unwrap() == original);

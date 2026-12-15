@@ -26,6 +26,9 @@ struct Args {
     /// This writes no live AP registry entries. Preserve issued-* permanently.
     #[arg(long)]
     fabric: Option<PathBuf>,
+    /// Trusted fabric-coordinator executable for a stopped, transferred PAN.
+    #[arg(long, requires = "fabric")]
+    importer: Option<PathBuf>,
     /// Slot 2 factory EUI. Must match the migrated coordinator identity.
     #[arg(long, requires = "fabric", value_parser = Eui64::try_from_hex)]
     hub_radio_eui: Option<Eui64>,
@@ -62,26 +65,108 @@ fn peer_record(state: &proto::NetworkState, ip: Ipv4Addr) -> [u8; 43] {
     record
 }
 
-fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Error> {
-    let metadata = fs::symlink_metadata(dir)?;
-    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
-        return Err("need a private fabric directory".into());
+// A dangling marker is still a fence. Never fall back to the old snapshot
+// during a partially published transfer.
+fn present(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
-    for name in [
-        "coordinator.conf",
-        "coordinator.snapshot",
-        "coordinator.floor",
-        "aps.txt",
-    ] {
-        let meta = fs::symlink_metadata(dir.join(name))?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
-            return Err("fabric requires private regular files".into());
+}
+
+fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata, Error> {
+    let m = path.symlink_metadata()?;
+    let valid = if directory {
+        m.is_dir()
+    } else {
+        m.is_file() && m.nlink() == 1
+    };
+    if !valid || m.mode() & 0o077 != 0 {
+        return Err("expected a private fabric directory or regular file".into());
+    }
+    Ok(m)
+}
+
+fn lock_file(path: &Path, directory: bool) -> Result<File, Error> {
+    private_metadata(path, directory)?;
+    let file = File::open(path)?;
+    file.try_lock()?;
+    let fd = file.metadata()?;
+    let current = private_metadata(path, directory)?;
+    if (fd.dev(), fd.ino()) != (current.dev(), current.ino()) {
+        return Err("fabric file changed while locking".into());
+    }
+    Ok(file)
+}
+
+// The standalone host owns the pan.state codec. It validates the active
+// PAN and checks the new identity against current device and route tables.
+// No key material is returned by this command.
+fn check_issue(args: &Args, dir: &Path, importer: &Path) -> Result<(u8, i8), Error> {
+    let reply = std::process::Command::new(importer.canonicalize()?)
+        .arg("check-issue")
+        .arg(dir)
+        .arg(hex(&args.coordinator_eui.to_be_bytes()))
+        .arg(args.coordinator_ip.to_string())
+        .arg(hex(&args.router_eui.to_be_bytes()))
+        .arg(format!("{:04x}", args.router_nwk.0))
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !reply.status.success() {
+        return Err("standalone PAN refused AP issuance".into());
+    }
+    issue_settings(&reply.stdout)
+}
+
+fn issue_settings(reply: &[u8]) -> Result<(u8, i8), Error> {
+    let invalid = "invalid standalone issuance response";
+    let (update, power) = std::str::from_utf8(reply)?
+        .strip_prefix("issue-v1 ")
+        .and_then(|s| s.strip_suffix('\n'))
+        .and_then(|s| s.split_once(' '))
+        .ok_or(invalid)?;
+    let pair: (u8, i8) = (update.parse()?, power.parse()?);
+    if reply != format!("issue-v1 {} {}\n", pair.0, pair.1).as_bytes() {
+        return Err(invalid.into());
+    }
+    Ok(pair)
+}
+
+fn existing_network(args: &Args, dir: &Path, sender: u64) -> Result<proto::NetworkState, Error> {
+    let source = if args.importer.is_some() {
+        if present(&dir.join("coordinator.snapshot"))?
+            || present(&dir.join("coordinator.final"))?
+            || !present(&dir.join("coordinator.transferred"))?
+            || !present(&dir.join("pan.state"))?
+            || present(&dir.join("pan.state.next"))?
+        {
+            return Err("expected an exclusively transferred PAN".into());
+        }
+        "coordinator.retired"
+    } else {
+        for name in [
+            "coordinator.retired",
+            "coordinator.transferred",
+            "pan.state",
+            "pan.state.next",
+        ] {
+            if present(&dir.join(name))? {
+                return Err("transferred PAN requires --importer and a complete transfer".into());
+            }
+        }
+        "coordinator.snapshot"
+    };
+    for name in ["coordinator.conf", source, "coordinator.floor", "aps.txt"] {
+        let meta = private_metadata(&dir.join(name), false)?;
+        if name == source && meta.len() > proto::MAX_SNAPSHOT as u64 {
+            return Err("oversized coordinator snapshot".into());
         }
     }
-    // The coordinator atomically replaces its snapshot. Read one complete
-    // version and cross-check against the immutable, pinned configuration.
-    let bytes = fs::read(dir.join("coordinator.snapshot"))?;
-    let snapshot: proto::RouterSnapshot = proto::parse(&bytes).ok_or("invalid snapshot")?;
+    // For a transferred network this sealed source supplies the original
+    // PAN settings and historical address exclusions, never live counters.
+    let bytes = fs::read(dir.join(source))?;
+    let mut snapshot: proto::RouterSnapshot = proto::parse(&bytes).ok_or("invalid snapshot")?;
     if !snapshot.supported()
         || proto::encode_router_snapshot(&snapshot).as_deref() != Some(&bytes[..])
         || snapshot.config.role != proto::NodeRole::Coordinator
@@ -102,7 +187,12 @@ fn existing_network(args: &Args, dir: &Path) -> Result<proto::NetworkState, Erro
     {
         return Err("coordinator identity, IP or network mismatch".into());
     }
-    hub_ap::check_addresses(args, dir, &snapshot)?;
+    if let Some(importer) = &args.importer {
+        let (update, power) = check_issue(args, dir, importer)?;
+        snapshot.config.state.nwk_update_id = update;
+        snapshot.config.state.tx_power = power;
+    }
+    hub_ap::check_addresses(args, dir, &snapshot, sender)?;
     Ok(snapshot.config.state)
 }
 
@@ -206,22 +296,29 @@ fn provision(args: Args) -> Result<(), Error> {
     // Keep offline backups and other provisioners out until the entire
     // bundle and its directory entry are durable, including on first setup.
     let guard;
+    let _files;
     let state = if let Some(dir) = &args.fabric {
         let eui = hex(&args.router_eui.to_be_bytes());
-        if args.output != dir.join(&eui) || args.output.try_exists()? {
+        if args.output != dir.join(&eui) || present(&args.output)? {
             return Err("need a new --output FABRIC/<lowercase router EUI>".into());
         }
         if !dir.try_exists()? {
-            if args.hub_radio_eui.is_some() {
-                return Err("Slot 2 requires an existing fabric".into());
+            if args.hub_radio_eui.is_some() || args.importer.is_some() {
+                return Err("Slot 2 and --importer require an existing fabric".into());
             }
             create_network(&args, dir, &mut rng)?;
         }
         // Serialize the address check and reservation across provisioners.
-        // The running coordinator owns a separate lock on coordinator.conf.
-        guard = File::open(dir)?;
-        guard.try_lock()?;
-        let state = existing_network(&args, dir)?;
+        // A standalone coordinator holds the directory lock for its
+        // lifetime. Also exclude inventory edits until the kit is durable.
+        guard = lock_file(dir, true)?;
+        if args.importer.is_some() {
+            _files = [
+                lock_file(&dir.join("coordinator.conf"), false)?,
+                lock_file(&dir.join("aps.txt"), false)?,
+            ];
+        }
+        let state = existing_network(&args, dir, u64::from_be_bytes(linux[32..40].try_into()?))?;
         if args.probed_ap_eui.is_some() {
             // Reserve this physical radio once even if the operator later
             // supplies another logical EUI. Never recreate a lost AP kit.
@@ -313,6 +410,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zloe-fabric-{}", std::process::id()));
         let args = |eui: &str, nwk: u16| Args {
             fabric: Some(dir.clone()),
+            importer: None,
             hub_radio_eui: None,
             probed_ap_eui: None,
             output: dir.join(eui),
@@ -327,6 +425,11 @@ mod tests {
         let mut bad = args(first, 0x1234);
         bad.output = dir.join("ap");
         assert!(provision(bad).is_err());
+        assert!(!dir.exists());
+        // Explicit transfer mode never creates a PAN, even on a bad path.
+        let mut stopped = args(first, 0x1234);
+        stopped.importer = Some(dir.join("missing-checker"));
+        assert!(provision(stopped).is_err());
         assert!(!dir.exists());
         provision(args(first, 0x1234)).unwrap();
         let read = |name: &str| fs::read(dir.join(name)).unwrap();
@@ -346,6 +449,18 @@ mod tests {
         let mut bad = args(next, 0x4321);
         bad.coordinator_eui = Eui64::from_hex("001122334455aaaa");
         assert!(provision(bad).is_err());
+        // A stray legacy snapshot cannot authorize a kit during transfer.
+        for name in [
+            "coordinator.retired",
+            "coordinator.transferred",
+            "pan.state",
+            "pan.state.next",
+        ] {
+            let marker = dir.join(name);
+            std::os::unix::fs::symlink("missing", &marker).unwrap();
+            assert!(provision(args(next, 0x4321)).is_err());
+            fs::remove_file(marker).unwrap();
+        }
         provision(args(next, 0x4321)).unwrap();
         assert!(read("coordinator.snapshot") == encoded);
         assert!(read("coordinator.conf") == conf);
@@ -374,10 +489,25 @@ mod tests {
     }
 
     #[test]
+    fn issuance_requires_exact_settings() {
+        assert_eq!(issue_settings(b"issue-v1 7 -3\n").unwrap(), (7, -3));
+        for invalid in [
+            "issue-v2 0 -10\n",
+            "issue-v1 7 -3\nextra\n",
+            "issue-v1 256 -3\n",
+            "issue-v1 0 -129\n",
+            "issue-v1 01 -10\n",
+        ] {
+            assert!(issue_settings(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn private_single_use_bundle_matches_esp_and_linux() {
         let dir = std::env::temp_dir().join(format!("zloe-bundle-{}", std::process::id()));
         let args = || Args {
             fabric: None,
+            importer: None,
             hub_radio_eui: None,
             probed_ap_eui: None,
             output: dir.clone(),

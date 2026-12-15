@@ -9,7 +9,10 @@ use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use ziggurat_ieee_802154::types::Eui64;
+use ziggurat_ieee_802154::types::{Eui64, Nwk};
+
+mod inspect;
+pub(crate) use inspect::{check_issue, inspect};
 
 fn locked(path: &Path, dir: bool) -> io::Result<File> {
     let file = private(path, dir)?;
@@ -29,8 +32,8 @@ fn read(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn validate(root: &Path, rows: &[Row], eui: Eui64, local: Ipv4Addr) -> Result<(), Error> {
-    let pan = Pan::validate(rows)?;
+fn validate(root: &Path, rows: &[Row], eui: Eui64, local: Ipv4Addr) -> Result<Pan, Error> {
+    let pan = Pan::identity(rows)?;
     let key = rows
         .iter()
         .find_map(|r| match r {
@@ -52,7 +55,7 @@ fn validate(root: &Path, rows: &[Row], eui: Eui64, local: Ipv4Addr) -> Result<()
     {
         return Err("PAN or coordinator configuration mismatch".into());
     }
-    Ok(())
+    Ok(pan)
 }
 
 fn source(root: &Path, retired: bool, marker: &str) -> Result<Vec<u8>, Error> {
@@ -174,24 +177,9 @@ pub(crate) fn resume(root: &Path, eui: Eui64, local: Ipv4Addr) -> Result<Owner, 
     let mut store = Store::lock(root)?;
     let config = locked(&root.join("coordinator.conf"), false)?;
     let inventory = locked(&root.join("aps.txt"), false)?;
-    if present(&root.join("coordinator.snapshot"))? || present(&root.join("coordinator.final"))? {
-        return Err("pilot is not fenced".into());
-    }
-    source(root, true, "coordinator.transferred")?;
-    store.load_state()?;
-    validate(root, store.entries(), eui, local)?;
-    let (nwk, aps) = floor(root, eui)?;
-    if !store
-        .entries
-        .iter()
-        .any(|r| matches!(r, Row::NwkFrameCounter(n) if *n >= nwk))
-        || !store
-            .entries
-            .iter()
-            .any(|r| matches!(r, Row::ApsFrameCounter(n) if *n >= aps))
-    {
-        return Err("PAN predates transfer".into());
-    }
+    let state = inspect::read_transferred(root, eui, local)?;
+    store.entries = state.rows;
+    store.replay = state.replay;
     let peers = lan::peers(root, eui, local)?;
     Ok(Owner {
         store,

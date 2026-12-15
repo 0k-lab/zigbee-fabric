@@ -65,6 +65,14 @@ impl Pan {
     }
 
     fn validate(rows: &[Row]) -> Result<Self, Error> {
+        if rows.iter().any(|row| matches!(row, Row::NwkFrameCounter(n) | Row::ApsFrameCounter(n) if *n >= u32::MAX - 1)) {
+            return Err("counter exhausted".into());
+        }
+        Self::identity(rows)
+    }
+
+    // A stopped, exhausted network must still be inspectable and archivable.
+    fn identity(rows: &[Row]) -> Result<Self, Error> {
         if !Row::hold_network(rows) {
             return Err("incomplete PAN".into());
         }
@@ -93,9 +101,6 @@ impl Pan {
                 }
                 Row::Depth(d) if *d != 0 => return Err("invalid coordinator depth".into()),
                 Row::Concentrator(false) => return Err("expected a concentrator".into()),
-                Row::NwkFrameCounter(n) | Row::ApsFrameCounter(n) if *n >= u32::MAX - 1 => {
-                    return Err("counter exhausted".into());
-                }
                 _ => {}
             }
         }
@@ -256,6 +261,18 @@ async fn main() -> Result<(), Error> {
                 pan.id, pan.channel
             );
         }
+        [cmd, dir, eui, ip, mode] if cmd == "inspect-lan" => {
+            store::transfer::inspect(Path::new(dir), Eui64::try_from_hex(eui)?, ip.parse()?, mode)?;
+        }
+        [cmd, dir, eui, ip, ap, nwk] if cmd == "check-issue" => {
+            store::transfer::check_issue(
+                Path::new(dir),
+                Eui64::try_from_hex(eui)?,
+                ip.parse()?,
+                Eui64::try_from_hex(ap)?,
+                Nwk::try_from_hex(nwk)?,
+            )?;
+        }
         [cmd, dir, eui, ip] if cmd == "check-lan" => {
             store::transfer::check(Path::new(dir), Eui64::try_from_hex(eui)?, ip.parse()?)?;
         }
@@ -315,6 +332,7 @@ async fn main() -> Result<(), Error> {
                 "usage: fabric-coordinator init DIR CHANNEL | ",
                 "run DIR PORT [EUI64 NWK PORT STATE]... | ",
                 "serve DIR PORT WS_PORT [EUI64 NWK PORT STATE]... | ",
+                "inspect-lan DIR EUI IP counters|registry|backup | check-issue DIR EUI IP AP_EUI AP_NWK | ",
                 "check-lan DIR EUI IP | transfer DIR EUI IP | serve-lan DIR EUI IP WS_PORT | ",
                 "check-pilot EUI NWK_FLOOR APS_FLOOR [AP_EUI AP_NWK]..."
             )

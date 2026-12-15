@@ -1,10 +1,60 @@
 # Managing a test PAN
 
-These procedures target the root workspace and a new private lab.
-For a [transferred PAN](../coordinator/README.md#lan-transfer-rehearsal),
-only the standalone coordinator owns `pan.state`. The legacy floor,
-backup and registry tools cannot manage that state. Never put a retired
-snapshot back in service.
+Use the directory owned by one coordinator. For a new lab start with
+[initialization](#new-lab). For an existing LAN transfer use the
+standalone tools below. Never put a retired snapshot back in service.
+
+## Transferred PAN
+
+Build [both workspaces](../tools/README.md#build-the-coordinator). Run
+as the state owner. Set `dir` to the transferred directory and `host`
+to a trusted standalone binary from this revision. It reads private keys
+locally. Use the same binary for each command.
+
+```sh
+host="$PWD/coordinator/target/debug/fabric-coordinator"
+python3 tools/ap-registry.py --fabric "$dir" counters --importer "$host"
+python3 tools/ap-registry.py --fabric "$dir" list --importer "$host"
+python3 tools/ap-registry.py --fabric "$dir" check --importer "$host"
+```
+
+For a live inventory comparison add `--client "$client" --port "$port"`
+to `check` with the staged adapter directory and local WebSocket port.
+For previously issued APs, use the revision from `list` and a private
+IPv4 endpoint distinct from the coordinator and every other AP. Only
+port 19790 is accepted. The live service picks up atomic replacements.
+Check again after reload. Revocation keeps the identity reserved.
+
+```sh
+python3 tools/ap-registry.py --fabric "$dir" enroll "$id" "$ip:19790" --revision "$revision" --importer "$host"
+# To revoke later, obtain a fresh revision first
+python3 tools/ap-registry.py --fabric "$dir" revoke "$id" --revision "$revision" --importer "$host"
+```
+
+**Stop the clients and the coordinator** before a [cold backup](#cold-coordinator-backup)
+or [issuing a new AP](evidence/issuance.md). Choose an unused EUI and
+NWK address. Check offline devices separately. Use the existing
+coordinator EUI and IP. Issuance reserves the identity and creates
+private first-boot files. Enrollment is a separate step.
+
+```sh
+umask 077
+python3 tools/ap-registry.py --fabric "$dir" backup --importer "$host" \
+  --recipient "$certificate" --output "$archive"
+target/debug/zloe-provision --fabric "$dir" --output "$dir/$id" --importer "$host" \
+  --coordinator-eui "$tc" --coordinator-ip "$local_ip" --channel 25 \
+  --router-eui "$id" --router-nwk "$nwk"
+```
+
+The archive includes the current `pan.state`, frozen handover files,
+issuance records and AP sessions. Preserve all of them together.
+Extract with `umask 077` into a private directory. Validate with
+`check` and `counters` before considering recovery. The original
+`coordinator.floor` only records the transfer boundary.
+[Validation](evidence/counter-status.md#standalone-coordinator) cannot
+detect rollback to a complete, internally consistent older copy.
+
+## New lab
 
 Build both binaries with the [host instructions](../tools/README.md#build-the-coordinator). The following CLI examples show the format
 used by the harness inside an isolated environment. The identities are
@@ -94,8 +144,10 @@ python3 tools/ap-registry.py --fabric "$dir" counters
 python3 tools/ap-registry.py --fabric "$ap_dir" counters --linux-ap "$id"
 ```
 
-Check `assumed_reservation_size` against the installed build. The defaults
-are 65,536 for the coordinator and 1,024 for a Linux AP. Specify
+Check `assumed_reservation_size` against the installed build. The
+[transferred host](#transferred-pan) reports `limit_exclusive` in
+blocks of 4,096. The root workspace defaults to 65,536 for its
+coordinator and 1,024 for a Linux AP. Specify
 `counters --reservation-size 16777216` for a coordinator built with that
 older size. The checkpoint cannot identify the running binary or prove
 freshness.
@@ -111,7 +163,7 @@ smaller count constrains startup. Receivers reject the maximum itself.
 | `last` | Only one full reservation fits. Avoid routine restarts. |
 | `blocked` | The next full reservation cannot fit. Preserve the state and investigate before maintenance. |
 
-Status describes the saved checkpoint only. Retry a
+A blocked status means no *full* block fits. The public driver can still reserve a partial final block. Status describes the saved checkpoint only. Retry a
 concurrent write. Investigate persistent mismatches without editing files.
 A saved limit cannot authorize a counter reset. [NWK key rotation](evidence/rotation.md)
 does not replenish APS. See [checks and limits](evidence/counter-status.md).
@@ -137,7 +189,7 @@ registry and Linux sessions. Back up the client database and settings
 separately. AP first-boot kits, radio storage and the broker are outside
 this archive.
 
-With the optional `backup --importer /trusted/path/to/fabric-coordinator`,
+For an original pilot snapshot only, with `backup --importer /trusted/path/to/fabric-coordinator`,
 the command also locks the session directories and adds a converted
 `pan.candidate` inside the encrypted archive. The candidate contains
 keys. It does not activate another coordinator. The source must remain
@@ -178,7 +230,7 @@ Keep the whole private directory intact, including staged `.next` files.
 The server finishes a pending AP checkpoint only when its authenticated
 floor matches the forward update. On a mismatch stop and retain all files.
 
-New binaries read v1 snapshots. Live coordinators now write **v2**, which
+Root workspace binaries read v1 snapshots. The pilot writes **v2**, which
 older binaries reject. Do not downgrade, restore old files, delete counter
 floors or start a second host from the same state. If current state is
 untrustworthy, use a new isolated PAN. The [handover procedure](evidence/handover.md) requires an independently

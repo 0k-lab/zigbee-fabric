@@ -90,7 +90,7 @@ fn reservations(root: &Path, coordinator: Eui64) -> io::Result<HashMap<String, I
 }
 
 pub(crate) fn peers(root: &Path, coordinator: Eui64, local: Ipv4Addr) -> io::Result<Vec<Zls2Peer>> {
-    load(root, coordinator, local, false)
+    load(root, coordinator, local, Mode::Runtime)
 }
 
 /// Read-only cold handover. The previous owner must have finished all writes.
@@ -99,10 +99,23 @@ pub(crate) fn preflight(
     coordinator: Eui64,
     local: Ipv4Addr,
 ) -> io::Result<Vec<Zls2Peer>> {
-    load(root, coordinator, local, true)
+    load(root, coordinator, local, Mode::Transfer)
 }
 
-fn load(root: &Path, coordinator: Eui64, local: Ipv4Addr, cold: bool) -> io::Result<Vec<Zls2Peer>> {
+pub(crate) enum Mode<'a> {
+    Runtime,
+    Transfer,
+    // Inventory edits validate the proposed set before its atomic publication.
+    Registry(&'a str, &'a HashSet<Eui64>),
+    Archive(&'a HashSet<Eui64>),
+}
+
+pub(crate) fn load(
+    root: &Path,
+    coordinator: Eui64,
+    local: Ipv4Addr,
+    mode: Mode<'_>,
+) -> io::Result<Vec<Zls2Peer>> {
     private(root, true)?;
     let conf = text(&root.join("coordinator.conf"), 512)?;
     let identity = format!(
@@ -119,7 +132,16 @@ fn load(root: &Path, coordinator: Eui64, local: Ipv4Addr, cold: bool) -> io::Res
     }
     let records = reservations(root, coordinator)?;
     // At most one active entry for each issued address.
-    let inventory = text(&root.join("aps.txt"), 3 + 39 * records.len() as u64)?;
+    let max = 3 + 39 * records.len() as u64;
+    let stored;
+    let inventory = match mode {
+        Mode::Registry(value, _) if value.len() as u64 <= max => value,
+        Mode::Registry(..) => return Err(invalid()),
+        _ => {
+            stored = text(&root.join("aps.txt"), max)?;
+            &stored
+        }
+    };
     let mut lines = inventory.split_terminator('\n');
     if lines.next() != Some("v1") || !inventory.ends_with('\n') {
         return Err(invalid());
@@ -146,7 +168,7 @@ fn load(root: &Path, coordinator: Eui64, local: Ipv4Addr, cold: bool) -> io::Res
     for (key, ap) in records {
         let bundle = root.join(&key);
         let active = seen.contains(key.as_str());
-        if !active && (!cold || !present(&bundle)?) {
+        if !active && (!matches!(mode, Mode::Transfer | Mode::Archive(_)) || !present(&bundle)?) {
             continue;
         }
         private(&bundle, true)?;
@@ -159,13 +181,26 @@ fn load(root: &Path, coordinator: Eui64, local: Ipv4Addr, cold: bool) -> io::Res
             ));
         }
         let floor = path.with_added_extension("floor");
-        if cold {
+        if !matches!(mode, Mode::Runtime) {
             if present(&path.with_added_extension("next"))?
                 || present(&floor.with_added_extension("next"))?
             {
-                return Err(io::Error::other("pending ZLS2 checkpoint during transfer"));
+                return Err(io::Error::other("pending ZLS2 checkpoint"));
             }
-            Zls2Peer::verify_floor(ap.eui, &state, &fixed(&floor)?, active)?;
+            // A newly issued kit has no floor until the owner opens it.
+            // Never relax the migration preflight for an unconfirmed peer.
+            let confirmed = match mode {
+                Mode::Transfer => active,
+                Mode::Registry(_, seen) | Mode::Archive(seen) => seen.contains(&ap.eui),
+                Mode::Runtime => unreachable!(),
+            };
+            if !confirmed && !matches!(mode, Mode::Transfer) && !present(&floor)? {
+                if state[40..] != [0; 24] || state[..32] == [0; 32] {
+                    return Err(invalid());
+                }
+            } else {
+                Zls2Peer::verify_floor(ap.eui, &state, &fixed(&floor)?, confirmed)?;
+            }
         } else {
             // Session::load_managed verifies the floor under the AP directory
             // lock and can complete an interrupted authenticated update.

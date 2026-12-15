@@ -315,8 +315,8 @@ a [final checkpoint](final-sync.md). With separate downtime approval,
 quiesce pairing, client writes and AP ingress, verify the last durable
 state and test forward recovery before upgrading to the sealing pilot.
 Keep automatic restarts fenced. Never manufacture a seal from a running
-checkpoint. Backup, issuance and counter tools still need transferred
-state support before routine use. The [physical transfer](lan.md#physical-transfer)
+checkpoint. Use the [updated tools](../operations.md#transferred-pan) for subsequent
+backups, AP issuance and counter checks. The [physical transfer](lan.md#physical-transfer)
 used a one-time intermediate build.
 
 ## Reproduce

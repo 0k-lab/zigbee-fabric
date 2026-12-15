@@ -7,9 +7,12 @@ From the repository root, build the coordinator and AP provisioning tool.
 
 ```sh
 cargo build --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
+cargo build --locked --manifest-path coordinator/Cargo.toml -p fabric-coordinator
 ```
 
-Both binaries are in `target/debug/`. Use [a new test PAN](../docs/operations.md)
+The root binaries are in `target/debug/`. The [transferred PAN](../docs/operations.md#transferred-pan)
+tools also use `coordinator/target/debug/fabric-coordinator`.
+Use [a new test PAN](../docs/operations.md)
 to try them with isolated state.
 
 Use [ap-registry.py](../docs/operations.md#ap-registry) for issued APs
@@ -43,10 +46,15 @@ Linux builds use Cargo's offline mode. Populate the lockfile cache with
 as the directory containing `mbedtls/` and `MBEDCRYPTO_LIB` as the full
 path to the matching static `libmbedcrypto.a`.
 
-To include the encrypted conversion test, build the native
-`coordinator/Cargo.toml` binary and run
-`FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" python3 -B tools/test_ap_registry.py`
-with OpenSSL 3 or later.
+To include [encrypted archives](../docs/evidence/counter-status.md#standalone-coordinator)
+and [new AP issuance](../docs/evidence/issuance.md), build both workspaces
+above and use OpenSSL 3 or later.
+
+```sh
+FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" \
+FABRIC_PROVISIONER="$PWD/target/debug/zloe-provision" \
+python3 -B tools/test_ap_registry.py -v
+```
 
 Docker may need to pull the image pinned in [test-linux.sh](test-linux.sh).
 The containers use loopback only. The number selects the simulated AP

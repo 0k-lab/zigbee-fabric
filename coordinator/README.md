@@ -71,7 +71,7 @@ leave all files in place. With `coordinator.final` still present, resolve
 the storage fault and repeat the same transfer. A differing `pan.state`
 blocks recovery. Once `coordinator.transferred` exists, only the new owner
 may resume. Use the entire directory for recovery and independently check
-freshness. The original floor and retired snapshot describe the handover,
-not current traffic. Pilot backup, counter and provisioning tools need
-new state readers. Previously issued APs can be revoked and re-enabled
-by atomically replacing `aps.txt`. Confirm the change via the client.
+freshness. The original floor and retired snapshot describe the handover.
+Use the [standalone tools](../docs/operations.md#transferred-pan) for
+counter monitoring, AP changes and encrypted backups. They invoke
+`inspect-lan` or `check-issue` without starting the stack.
