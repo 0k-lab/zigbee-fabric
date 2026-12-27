@@ -12,6 +12,10 @@ pub struct CounterFloor {
     retired: Vec<[u8; 16]>,
 }
 
+fn fingerprint(key: &Key) -> [u8; 16] {
+    keyed_hash(key, b"Fabric retired NWK key v1")
+}
+
 impl CounterFloor {
     /// Once, at trusted enrollment. Never bootstrap from a restore candidate.
     pub fn enroll(node: &Checkpoint) -> Option<Self> {
@@ -37,6 +41,38 @@ impl CounterFloor {
         })
     }
 
+    /// Store the checkpoint and all retired fingerprints as one secret.
+    /// Commit a digest of the entire record to independent trusted storage.
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let mut bytes = b"ZKF1".to_vec();
+        bytes.extend_from_slice(&u32::try_from(self.latest.len()).ok()?.to_le_bytes());
+        bytes.extend_from_slice(&self.latest);
+        bytes.extend_from_slice(self.retired.as_flattened());
+        Some(bytes)
+    }
+
+    /// Only after verifying the entire record against this node's current
+    /// independent commitment. Decoding alone cannot establish freshness.
+    pub fn decode_authenticated(bytes: &[u8]) -> Option<(Self, Checkpoint)> {
+        let data = bytes.strip_prefix(b"ZKF1")?;
+        let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+        let (latest, history) = data[4..].split_at_checked(usize::try_from(len).ok()?)?;
+        let (retired, tail) = history.as_chunks::<16>();
+        let node = Checkpoint::decode(latest)?;
+        if !tail.is_empty()
+            || retired.contains(&fingerprint(&node.saved.config.state.network_key))
+            || node
+                .pending
+                .as_ref()
+                .is_some_and(|key| retired.contains(&fingerprint(key)))
+        {
+            return None;
+        }
+        let mut floor = Self::enroll(&node)?;
+        floor.retired.extend_from_slice(retired);
+        Some((floor, node))
+    }
+
     /// Recovery may only read the witnessed commit. Even an apparently
     /// higher reservation cannot authorize a new key, pending state or PAN.
     pub fn restore(&self, data: &[u8]) -> Option<Checkpoint> {
@@ -46,8 +82,9 @@ impl CounterFloor {
         Checkpoint::decode(data)
     }
 
-    /// For authorized commits only, after sync and before any acknowledgement
-    /// or transmission. If a write is interrupted, stop on disagreement.
+    /// Prepare an authorized commit in memory. Sync the record and its
+    /// independent commitment before any acknowledgement or transmission.
+    /// If a write is interrupted, reload the witnessed commit or stop.
     pub fn record(&mut self, next: &Checkpoint) -> Option<()> {
         let prev = Checkpoint::decode(&self.latest)?;
         let a = &prev.saved;
@@ -88,7 +125,6 @@ impl CounterFloor {
                 return None;
             }
         }
-        let fingerprint = |key: &Key| keyed_hash(key, b"Fabric retired NWK key v1");
         let switched = old.network_key != new.network_key;
         if switched {
             // A sequence change alone is never reset authority, even at wrap.

@@ -5,16 +5,150 @@ use crate::{Error, Row};
 use fabric_wire as wire;
 use ring::digest::{SHA256, digest};
 use std::io;
+use std::sync::{Arc, Mutex as StoreMutex};
+use ziggurat_driver::runtime::TokioRuntime;
 #[cfg(test)]
-use ziggurat_driver::zigbee_stack::{NwkDeviceType, WELL_KNOWN_LINK_KEY};
-use ziggurat_ieee_802154::types::Eui64;
-#[cfg(test)]
-use ziggurat_ieee_802154::types::Nwk;
+use ziggurat_driver::zigbee_stack::WELL_KNOWN_LINK_KEY;
+use ziggurat_driver::zigbee_stack::{NwkDeviceType, Tunables, ZigbeeStack};
+use ziggurat_ieee_802154::types::{Eui64, Nwk};
+use ziggurat_phy::RadioPhy;
 
 #[path = "router_rows.rs"]
 mod rows;
 #[cfg(test)]
 pub(crate) use rows::fixture;
+
+// Only the Linux AP owns this handle. The upstream driver rebuilds routes
+// after boot and never writes a Route row while it is running.
+pub(crate) struct RouteCheckpoint(Arc<StoreMutex<super::Store>>);
+
+impl super::Storage {
+    pub(crate) fn ap_routes(&self) -> RouteCheckpoint {
+        RouteCheckpoint(self.inner.clone())
+    }
+}
+
+impl RouteCheckpoint {
+    pub(crate) fn save<P: RadioPhy>(
+        &self,
+        stack: &ZigbeeStack<P, TokioRuntime>,
+    ) -> io::Result<bool> {
+        let policy = Tunables::default();
+        let max_age = (u32::from(policy.router_age_limit()) + 1) * policy.link_status_period();
+        let now = stack.core_now();
+        let links = {
+            let core = stack.state.core.lock();
+            let nib = &core.nib;
+            nib.neighbors
+                .entries()
+                .filter(|n| {
+                    // An attachment alone seeds a symmetric estimate, not a report.
+                    n.device_type == NwkDeviceType::Router
+                        && n.rx_on_when_idle
+                        && n.is_in_link_status()
+                        && (1..=7).contains(&n.outgoing_cost)
+                        && n.attached_at != Some(n.last_link_status_timestamp)
+                        && now.saturating_duration_since(n.last_link_status_timestamp) < max_age
+                        && (1..0xfff8).contains(&n.network_address.0)
+                        && n.network_address != nib.network_address
+                        && nib.address_map.nwk_for(n.extended_address) == Some(n.network_address)
+                })
+                .map(|n| (n.extended_address, n.network_address, n.outgoing_cost))
+                .collect::<Vec<_>>()
+        };
+        // Never take the storage lock or sync files under the stack lock.
+        self.0.lock().unwrap().save_rf_routes(links)
+    }
+}
+
+impl super::Store {
+    fn save_rf_routes(&mut self, links: Vec<(Eui64, Nwk, u8)>) -> io::Result<bool> {
+        let key = self
+            .entries
+            .iter()
+            .find_map(|row| match row {
+                Row::NetworkKey { key, .. } => Some(key),
+                _ => None,
+            })
+            .ok_or_else(invalid)?;
+        let hash: [u8; 32] = digest(&SHA256, &key.0).as_ref().try_into().unwrap();
+        let hints = links
+            .into_iter()
+            .filter(|(ieee, nwk, _)| {
+                self.replay.contains_key(&(hash, ieee.0))
+                    && !self.entries.iter().any(|row| match row {
+                        Row::Child {
+                            ieee: child,
+                            nwk: address,
+                            ..
+                        } => ieee == child || nwk == address,
+                        Row::Address {
+                            ieee: owner,
+                            nwk: address,
+                        } => (ieee == owner) != (nwk == address),
+                        Row::TrustCenterAddress(tc) => ieee == tc,
+                        Row::Route {
+                            destination,
+                            next_hop,
+                            ..
+                        } => destination == nwk && next_hop != nwk,
+                        _ => false,
+                    })
+            })
+            .map(|(_, nwk, cost)| (nwk, cost))
+            .collect::<Vec<_>>();
+        let direct = |row: &Row| match row {
+            Row::Route {
+                destination,
+                next_hop,
+                path_cost,
+            } if *destination != Nwk(0) && destination == next_hop => {
+                Some((*destination, *path_cost))
+            }
+            _ => None,
+        };
+        if self
+            .entries
+            .iter()
+            .filter_map(direct)
+            .eq(hints.iter().copied())
+        {
+            return Ok(false);
+        }
+        let previous = self.entries.clone();
+        self.entries.retain(|row| direct(row).is_none());
+        self.entries
+            .extend(hints.into_iter().map(|(nwk, path_cost)| Row::Route {
+                destination: nwk,
+                next_hop: nwk,
+                path_cost,
+            }));
+        if let Err(error) = self.save() {
+            self.entries = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+}
+
+// A Linux AP has one pinned Ethernet peer at address zero. Before the
+// first link status, the stack drops relayed router traffic without a
+// route. Seed only the in-memory table and keep any saved path instead.
+pub(super) fn with_backbone_route(mut rows: Vec<Row>) -> Vec<Row> {
+    let direct = Row::Route {
+        destination: Nwk(0),
+        next_hop: Nwk(0),
+        path_cost: 1,
+    };
+    if rows
+        .iter()
+        .any(|row| matches!(row, Row::DeviceType(NwkDeviceType::Router)))
+        && !rows.iter().any(|row| row.key() == direct.key())
+    {
+        rows.push(direct);
+    }
+    rows
+}
 
 pub(crate) fn convert(
     snapshot: &wire::RouterSnapshot,
@@ -115,6 +249,31 @@ mod tests {
     const TC: Eui64 = Eui64([1; 8]);
     const CHILD: Eui64 = Eui64([3; 8]);
 
+    #[test]
+    fn backbone_route_respects_role_and_saved_path() {
+        let coordinator = vec![Row::DeviceType(NwkDeviceType::Coordinator)];
+        assert_eq!(with_backbone_route(coordinator).len(), 1);
+        let saved = vec![
+            Row::DeviceType(NwkDeviceType::Router),
+            Row::Route {
+                destination: Nwk(0),
+                next_hop: Nwk(7),
+                path_cost: 2,
+            },
+        ];
+        assert!(matches!(
+            with_backbone_route(saved).as_slice(),
+            [
+                _,
+                Row::Route {
+                    next_hop: Nwk(7),
+                    path_cost: 2,
+                    ..
+                }
+            ]
+        ));
+    }
+
     fn populated() -> wire::RouterSnapshot {
         let mut s = fixture();
         s.config.state.network_key_tx_counter = 8000;
@@ -152,6 +311,72 @@ mod tests {
             frame_counter: 41,
         });
         s
+    }
+
+    #[test]
+    fn rf_checkpoint_removes_stale_paths_and_rejects_conflicts() {
+        let f = crate::tests::Fixture::new();
+        let mut s = populated();
+        s.routes.clear();
+        let router = Eui64([4; 8]);
+        let address = Nwk(4);
+        s.addresses.push(wire::AddressEntry {
+            ieee: router,
+            nwk: address,
+        });
+        for sender in [router, CHILD, Eui64([5; 8])] {
+            s.replay.push(wire::NwkReplayEntry {
+                sender,
+                frame_counter: 1,
+            });
+        }
+        let (rows, replay) = convert(&s, TC).unwrap();
+        let mut store = crate::Store::create_with_replay(&f.path(), rows, replay).unwrap();
+        let good = (router, address, 1);
+        assert!(store.save_rf_routes(vec![good]).unwrap());
+        let current = std::fs::File::open(f.path().join("pan.state")).unwrap();
+        assert!(!store.save_rf_routes(vec![good]).unwrap());
+        super::super::check_path(&f.path().join("pan.state"), &current).unwrap();
+        for rejected in [
+            vec![],                            // No longer a measured neighbor.
+            vec![(CHILD, Nwk(3), 1)],          // Sleepy child.
+            vec![(Eui64([5; 8]), address, 1)], // Address reuse.
+            vec![(router, Nwk(5), 1)],         // Changed binding.
+            vec![(Eui64([6; 8]), Nwk(6), 1)],  // No authenticated ingress.
+        ] {
+            assert!(store.save_rf_routes(rejected).unwrap());
+            assert!(
+                !store
+                    .entries()
+                    .iter()
+                    .any(|row| matches!(row, Row::Route { .. }))
+            );
+            assert!(store.save_rf_routes(vec![good]).unwrap());
+        }
+        // A failed rename must leave a retryable snapshot in memory.
+        std::fs::create_dir(f.path().join("pan.state.next")).unwrap();
+        assert!(store.save_rf_routes(vec![]).is_err());
+        std::fs::remove_dir(f.path().join("pan.state.next")).unwrap();
+        assert!(store.save_rf_routes(vec![]).unwrap());
+
+        // Even a matching cost must not turn an indirect path into a
+        // direct RF route or remove it when the link disappears.
+        store
+            .upsert(Row::Route {
+                destination: address,
+                next_hop: Nwk(9),
+                path_cost: 1,
+            })
+            .unwrap();
+        assert!(!store.save_rf_routes(vec![good]).unwrap());
+        assert!(!store.save_rf_routes(vec![]).unwrap());
+        assert!(matches!(
+            store.entries().last(),
+            Some(Row::Route {
+                next_hop: Nwk(9),
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

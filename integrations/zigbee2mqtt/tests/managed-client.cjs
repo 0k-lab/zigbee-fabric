@@ -28,7 +28,7 @@ async function run() {
         await controller.stop();
     }
 }
-run().finally(() => fs.rmSync(dir,{recursive:true,force:true})).then(() => require("./mqtt.test.cjs")).catch(error => {
+run().finally(() => fs.rmSync(dir,{recursive:true,force:true})).then(() => require("./mqtt.test.cjs")()).catch(error => {
     console.error(error.message);
     process.exit(1);
 });

@@ -2,11 +2,11 @@
 //! Provisioning and endpoint adapted from zigpy/ziggurat's simulator at 86662bd.
 //! Modified for Zigbee Fabric by kricha in 2026 (Apache-2.0).
 mod compat;
-#[cfg(feature = "linux-ap")]
-mod router;
 #[allow(dead_code)]
 #[path = "../../crates/ziggurat-sim/src/lib.rs"]
 mod medium;
+#[cfg(feature = "linux-ap")]
+mod router;
 use super::{Coordinator, Host, Pan, Storage, Store, ZloePhy, Zls2Peer, application, config};
 use medium::{SimMedium, SimRadio};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -16,12 +16,13 @@ use std::net::UdpSocket;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::time::timeout;
 use ziggurat_driver::runtime::{TokioRuntime, TokioSpawner};
 use ziggurat_driver::zigbee_stack::{
-    ApsAck, Nvram, NwkDeviceType, Persisted, RouteDirective, TxPriority, WELL_KNOWN_LINK_KEY,
-    ZigbeeNotification,
+    ApsAck, Nvram, NwkDeviceType, Persisted, RouteDirective, SendHandle, TxPriority,
+    WELL_KNOWN_LINK_KEY, ZigbeeNotification,
 };
 use ziggurat_driver::ziggurat::Ziggurat;
 use ziggurat_driver::ziggurat_nwk_join::{ChannelMask, SteeringConfig};
@@ -111,7 +112,12 @@ fn node<P: RadioPhy>(phy: Arc<P>) -> Node<P> {
     z
 }
 
-async fn provision(phy: Arc<ZloePhy<SimRadio>>, eui: Eui64, nwk: Nwk) -> Node<ZloePhy<SimRadio>> {
+async fn provision(
+    phy: Arc<ZloePhy<SimRadio>>,
+    eui: Eui64,
+    nwk: Nwk,
+    channel: u8,
+) -> Node<ZloePhy<SimRadio>> {
     phy.set_extended_pan_id(CREDENTIALS.extended_pan_id);
     let z = node(phy);
     for entry in [
@@ -127,7 +133,7 @@ async fn provision(phy: Arc<ZloePhy<SimRadio>>, eui: Eui64, nwk: Nwk) -> Node<Zl
         },
         Persisted::TcLinkKey(WELL_KNOWN_LINK_KEY),
         Persisted::TrustCenterAddress(TC),
-        Persisted::Channel(CHANNEL),
+        Persisted::Channel(channel),
         Persisted::UpdateId(0),
         Persisted::TxPower(0),
         Persisted::Concentrator(false),
@@ -165,17 +171,12 @@ fn state(root: &Path, id: u8, sender: u64) -> PathBuf {
     path
 }
 
-async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
-    from: &Arc<Ziggurat<P, TokioRuntime, A>>,
-    to: &Arc<Ziggurat<Q, TokioRuntime, B>>,
-    tag: u8,
-) {
-    let mut events = to.notifications();
-    let src = from.stack().unwrap().state.core.lock().nib.network_address;
-    let dst = to.stack().unwrap().state.core.lock().nib.network_address;
-    let payload = vec![1, tag, 2];
-    let (handle, _) = from
-        .stack()
+fn request_aps<P: RadioPhy, A: Nvram + 'static>(
+    from: &Ziggurat<P, TokioRuntime, A>,
+    dst: Nwk,
+    payload: Vec<u8>,
+) -> SendHandle {
+    from.stack()
         .unwrap()
         .send_aps_unicast(
             dst,
@@ -186,14 +187,26 @@ async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
             ApsAck::Request,
             None,
             30,
-            payload.clone(),
+            payload,
             None,
             false,
             TxPriority::UserNormal,
             RouteDirective::StackDecides,
         )
-        .unwrap();
-    handle
+        .unwrap()
+        .0
+}
+
+async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
+    from: &Arc<Ziggurat<P, TokioRuntime, A>>,
+    to: &Arc<Ziggurat<Q, TokioRuntime, B>>,
+    tag: u8,
+) {
+    let mut events = to.notifications();
+    let src = from.stack().unwrap().state.core.lock().nib.network_address;
+    let dst = to.stack().unwrap().state.core.lock().nib.network_address;
+    let payload = vec![1, tag, 2];
+    request_aps(from, dst, payload.clone())
         .delivered()
         .await
         .unwrap_or_else(|e| panic!("tag {tag} {src:?} -> {dst:?} {e:?}"));
@@ -230,6 +243,34 @@ fn run_trial(seconds: u64, trial: impl AsyncFnOnce(&Fixture)) {
     });
 }
 
+// Keep both ends enrolled and powered. Only the loopback UDP path to AP 2
+// is interrupted, so the coordinator has no out-of-band failure signal.
+async fn isolated_link(
+    socket: tokio::net::UdpSocket,
+    host: u16,
+    ap: u16,
+    blocked: tokio::sync::watch::Receiver<bool>,
+    dropped: Arc<AtomicUsize>,
+) {
+    let mut buf = [0; 2048];
+    loop {
+        let (n, src) = socket.recv_from(&mut buf).await.unwrap();
+        let dst = match src.port() {
+            port if port == host => ap,
+            port if port == ap => host,
+            _ => continue,
+        };
+        if *blocked.borrow() {
+            dropped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        socket
+            .send_to(&buf[..n], std::net::SocketAddr::from(([127, 0, 0, 1], dst)))
+            .await
+            .unwrap();
+    }
+}
+
 async fn trial(fixture: &Fixture) {
     let medium = SimMedium::default();
     let dir = fixture.path();
@@ -242,17 +283,31 @@ async fn trial(fixture: &Fixture) {
     let mut observer = host.subscribe_rx();
     let mut registry = vec![];
     let mut zones = vec![];
+    let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let (block, blocked) = tokio::sync::watch::channel(false);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let ap_port = port();
+    let relay = tokio::spawn(isolated_link(
+        proxy,
+        host_port,
+        ap_port,
+        blocked,
+        dropped.clone(),
+    ));
     for id in [2u8, 3] {
-        let mut cfg = config(port());
+        let mut cfg = config(if id == 2 { ap_port } else { port() });
+        let from_host = if id == 2 { proxy_port } else { cfg.port };
+        let from_ap = if id == 2 { proxy_port } else { host_port };
         let parent = Nwk(id.into());
         registry.push(Zls2Peer {
-            addr: ([127, 0, 0, 1], cfg.port).into(),
+            addr: ([127, 0, 0, 1], from_host).into(),
             eui64: Eui64([id; 8]),
             nwk: parent,
             state: state(&fixture.0, id, 1),
         });
         host.replace_peers(registry.clone()).unwrap();
-        cfg.static_peers.push(([127, 0, 0, 1], host_port).into());
+        cfg.static_peers.push(([127, 0, 0, 1], from_ap).into());
         cfg.psk_state = Some(state(&fixture.0, id, (1u64 << 63) | u64::from(id)));
         let radio = medium.radio();
         let child = medium.radio();
@@ -261,6 +316,7 @@ async fn trial(fixture: &Fixture) {
             Arc::new(ZloePhy::new(radio, cfg).await.unwrap()),
             Eui64([id; 8]),
             parent,
+            CHANNEL,
         )
         .await;
         zones.push((ap, node(Arc::new(child))));
@@ -357,5 +413,45 @@ async fn trial(fixture: &Fixture) {
         send(child, coordinator, 60 + i as u8).await;
         send(coordinator, child, 70 + i as u8).await;
     }
+    let affected = &zones[0].1;
+    let unaffected = &zones[1].1;
+    let dst = affected
+        .stack()
+        .unwrap()
+        .state
+        .core
+        .lock()
+        .nib
+        .network_address;
+    block.send(true).unwrap();
+    let started = std::time::Instant::now();
+    let failure = request_aps(coordinator, dst, vec![1, 72, 2])
+        .delivered()
+        .await
+        .unwrap_err();
+    let lost = dropped.load(Ordering::Relaxed);
+    eprintln!(
+        "isolated failure {failure:?} after {:?}, dropped {lost}",
+        started.elapsed()
+    );
+    assert!(matches!(
+        failure,
+        ziggurat_driver::zigbee_stack::DeliveryError::NwkNoAck {
+            next_hop: ziggurat_ieee_802154::Ieee802154Address::Nwk(Nwk(2)),
+        }
+    ));
+    assert!(lost > 0);
+    send(coordinator, unaffected, 73).await;
+    send(unaffected, coordinator, 74).await;
+    block.send(false).unwrap();
+    let restored = std::time::Instant::now();
+    // A fresh exchange after restoration, never a retry of the failed command.
+    send(affected, coordinator, 75).await;
+    send(coordinator, affected, 76).await;
+    eprintln!(
+        "isolated exchange after restoration {:?}",
+        restored.elapsed()
+    );
     second.stop().await.unwrap();
+    relay.abort();
 }

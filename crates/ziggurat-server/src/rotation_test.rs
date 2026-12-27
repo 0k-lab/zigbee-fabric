@@ -4,7 +4,7 @@ use super::*;
 use crate::Key;
 use proto::rotation::{Checkpoint, CounterFloor, Credential, Phase, Round, Step};
 use ring::rand::{SecureRandom, SystemRandom};
-use std::cell::RefCell;
+use std::path::PathBuf;
 
 fn fresh() -> Key {
     let mut bytes = [0; 16];
@@ -12,21 +12,94 @@ fn fresh() -> Key {
     Key(bytes)
 }
 
-fn record(dir: &Path, id: Eui64) -> std::path::PathBuf {
-    dir.join(format!("update-{}", crate::hex(&id.to_be_bytes())))
+// The private witness directory models independently protected storage.
+// One writer holds its lock throughout the stopped-PAN exercise.
+struct Store {
+    id: Eui64,
+    active: PathBuf,
+    staged: PathBuf,
+    witness: PathBuf,
 }
 
-fn persist(dir: &Path, floor: &mut CounterFloor, node: &Checkpoint) -> Checkpoint {
-    let path = record(dir, node.snapshot().config.state.ieee_address);
-    let bytes = node.encode().unwrap();
-    write_new(dir, "update.tmp", &bytes).unwrap();
-    fs::rename(dir.join("update.tmp"), &path).unwrap();
+fn replace(path: &Path, bytes: &[u8]) {
+    let dir = path.parent().unwrap();
+    let temp = format!("update-{}.tmp", crate::hex(&fresh().0));
+    write_new(dir, &temp, bytes).unwrap();
+    fs::rename(dir.join(temp), path).unwrap();
     File::open(dir).unwrap().sync_all().unwrap();
-    let data = fs::read(path).unwrap();
-    assert!(data == bytes);
-    assert!(Checkpoint::decode(&data[..data.len() - 1]).is_none());
-    floor.record(node).unwrap();
-    floor.restore(&data).unwrap()
+}
+
+impl Store {
+    fn enroll(dir: &Path, node: &Checkpoint) -> Self {
+        let id = node.snapshot().config.state.ieee_address;
+        let name = crate::hex(&id.to_be_bytes());
+        let active = format!("update-{name}");
+        let store = Self {
+            id,
+            active: dir.join(&active),
+            staged: dir.join(format!("pending-{name}")),
+            witness: dir.join("witness").join(&name),
+        };
+        let bytes = CounterFloor::enroll(node).unwrap().encode().unwrap();
+        write_new(dir, &active, &bytes).unwrap();
+        File::open(dir).unwrap().sync_all().unwrap();
+        let vault = store.witness.parent().unwrap();
+        write_new(vault, &name, digest(&SHA256, &bytes).as_ref()).unwrap();
+        File::open(vault).unwrap().sync_all().unwrap();
+        store
+    }
+
+    // A crash before publishing the digest keeps the old commit. After
+    // publication, finish the rename only for the exact witnessed bytes.
+    fn load(&self) -> Option<(CounterFloor, Checkpoint)> {
+        crate::private_metadata(&self.witness, false).ok()?;
+        let expected = fs::read(&self.witness).ok()?;
+        for path in [&self.active, &self.staged] {
+            if !path.try_exists().ok()? {
+                continue;
+            }
+            crate::private_metadata(path, false).ok()?;
+            let bytes = fs::read(path).ok()?;
+            if digest(&SHA256, &bytes).as_ref() != expected {
+                continue;
+            }
+            let (floor, node) = CounterFloor::decode_authenticated(&bytes)?;
+            if node.snapshot().config.state.ieee_address != self.id {
+                return None;
+            }
+            if path == &self.staged {
+                fs::rename(path, &self.active).ok()?;
+                File::open(path.parent()?).ok()?.sync_all().ok()?;
+            }
+            return Some((floor, node));
+        }
+        None
+    }
+
+    fn persist(&self, node: &Checkpoint) -> Checkpoint {
+        let (mut floor, previous) = self.load().unwrap();
+        floor.record(node).unwrap();
+        let bytes = floor.encode().unwrap();
+        replace(&self.staged, &bytes);
+        drop(floor);
+        // Reopen without any in-memory floor on both sides of publication.
+        assert!(self.load().unwrap().1.encode() == previous.encode());
+        replace(&self.witness, digest(&SHA256, &bytes).as_ref());
+        let (_, restored) = self.load().unwrap();
+        assert!(restored.encode() == node.encode());
+        assert!(!self.staged.exists());
+        restored
+    }
+
+    fn report(
+        &self,
+        tc: Eui64,
+        key: &Key,
+        challenge: &[u8; 16],
+    ) -> Option<proto::rotation::Report> {
+        let (floor, node) = self.load()?;
+        floor.report(tc, key, challenge, || node.encode())
+    }
 }
 
 pub(super) fn rotate(
@@ -80,22 +153,25 @@ pub(super) fn rotate(
             ap_pin(id).map(Credential::AccessPoint)
         }
     };
-    let initial = [&center, &first, &second].map(|n| n.encode().unwrap());
     let low_peer = Checkpoint::new(second.snapshot().clone(), half).unwrap();
-    let mut tc_floor = CounterFloor::enroll(&center).unwrap();
-    let floors = [&first, &low_peer].map(|ap| RefCell::new(CounterFloor::enroll(ap).unwrap()));
+    let vault = dir.join("witness");
+    DirBuilder::new().mode(0o700).create(&vault).unwrap();
+    let _guard = crate::lock_file(&vault, true).unwrap();
+    let [coordinator, ap_a, ap_b] = [&center, &first, &low_peer].map(|n| Store::enroll(dir, n));
+    let stores = [&coordinator, &ap_a, &ap_b];
+    let initial = stores.map(|store| fs::read(&store.active).unwrap());
+    let original_tc = center.encode().unwrap();
+    let aps = [&ap_a, &ap_b];
     // A valid checkpoint encoding is not permission to lower any floor.
-    check_floors(&mut tc_floor, &center, half + 1);
-    check_floors(&mut floors[0].borrow_mut(), &first, half);
-    check_floors(&mut floors[1].borrow_mut(), &low_peer, half);
+    for (store, seen) in stores.into_iter().zip([half + 1, half, half]) {
+        let (mut floor, node) = store.load().unwrap();
+        check_floors(&mut floor, &node, seen);
+    }
     let new = fresh();
     let poll = || {
         let challenge = fresh().0;
-        let reports = [(a, &ka, &floors[0]), (b, &kb, &floors[1])].map(|(id, key, floor)| {
-            let report = floor
-                .borrow()
-                .report(tc, key, &challenge, || fs::read(record(dir, id)).ok())
-                .unwrap();
+        let reports = [(&ka, &ap_a), (&kb, &ap_b)].map(|(key, store)| {
+            let report = store.report(tc, key, &challenge).unwrap();
             for secret in [&old, &new, &ka, &kb, &kc] {
                 assert!(!report.windows(16).any(|w| w == secret.0));
             }
@@ -111,18 +187,16 @@ pub(super) fn rotate(
         r.reports.pop();
         r
     };
-    persist(dir, &mut floors[0].borrow_mut(), &first);
     // This second decision maker never sends. Give it enough APS history
     // that a rejected pending key cannot be explained by a low counter.
     let mut trial = center.snapshot().clone();
     trial.config.state.aps_frame_counter += 10;
     let mut low = Checkpoint::new(trial, half).unwrap();
-    persist(dir, &mut floors[1].borrow_mut(), &low_peer);
     assert_eq!(
         low.prepare_if_due(poll(), pin, || panic!("only the floor crossed")),
         Some(false)
     );
-    persist(dir, &mut floors[1].borrow_mut(), &second);
+    second = ap_b.persist(&second);
     assert_eq!(
         low.prepare_if_due(poll(), pin, || Some(fresh())),
         Some(true)
@@ -176,8 +250,15 @@ pub(super) fn rotate(
         center.prepare_if_due(poll(), pin, || Some(new.clone())),
         Some(true)
     );
-    center = persist(dir, &mut tc_floor, &center);
-    assert!(tc_floor.restore(&initial[0]).is_none());
+    center = coordinator.persist(&center);
+    assert!(
+        coordinator
+            .load()
+            .unwrap()
+            .0
+            .restore(&original_tc)
+            .is_none()
+    );
     assert!(
         center
             .recover_child(child, pin, |_| panic!("pending key"))
@@ -230,17 +311,13 @@ pub(super) fn rotate(
         );
     }
     assert!(
-        floors[0]
-            .borrow()
+        ap_a.load()
+            .unwrap()
+            .0
             .report(tc, &ka, &fresh().0, || None)
             .is_none()
     );
-    assert!(
-        floors[0]
-            .borrow()
-            .report(tc, &kb, &fresh().0, || fs::read(record(dir, a)).ok())
-            .is_none()
-    );
+    assert!(ap_a.report(tc, &kb, &fresh().0).is_none());
 
     // A lost transport must leave enough counters for all remaining
     // transports, switches, one child recovery and the next boot.
@@ -299,7 +376,7 @@ pub(super) fn rotate(
         let mut restored = None;
         let action = center
             .advance(poll(), pin, |state| {
-                restored = Some(persist(dir, &mut tc_floor, state));
+                restored = Some(coordinator.persist(state));
                 Some(())
             })
             .unwrap();
@@ -317,7 +394,10 @@ pub(super) fn rotate(
             assert!(second.receive(tc, &kb, &wire).is_none());
             continue;
         }
-        assert!(tc_floor.record(&center).is_none(), "spent APS counter");
+        assert!(
+            coordinator.load().unwrap().0.record(&center).is_none(),
+            "spent APS counter"
+        );
         let recipient = if peer == a { &mut first } else { &mut second };
         let link = ap_pin(peer).unwrap();
         let phase = if i <= 2 {
@@ -336,7 +416,8 @@ pub(super) fn rotate(
             assert_eq!(poll().reports[1][9], 0);
         }
         let index = usize::from(peer != a);
-        let mut floor = floors[index].borrow_mut();
+        let store = aps[index];
+        let (mut floor, before) = store.load().unwrap();
         if phase == Phase::Switched {
             let mut lowered = recipient.snapshot().clone();
             lowered.keys[0].rx_counter = 0;
@@ -356,13 +437,15 @@ pub(super) fn rotate(
                 );
             }
         }
-        *recipient = persist(dir, &mut floor, recipient);
+        *recipient = store.persist(recipient);
         assert!(
-            floor
-                .report(tc, &link, &fresh().0, || Some(initial[index + 1].clone()))
+            store
+                .load()
+                .unwrap()
+                .0
+                .report(tc, &link, &fresh().0, || before.encode())
                 .is_none()
         );
-        drop(floor);
         if i == 2 {
             assert_eq!(poll().reports[1][9], 1);
             // A distinct pending key with the same sequence fails verification.
@@ -392,31 +475,30 @@ pub(super) fn rotate(
     }
     assert_eq!(updated[1].keys[0].rx_counter, 205);
     assert_eq!(updated[2].keys[0].rx_counter, 206);
-    // Restore candidates have the old actual key but can carry *higher*
-    // counters than the post-switch records. Even full disk rewind fails.
-    for (index, node) in [&center, &first, &second].into_iter().enumerate() {
-        let path = record(dir, node.snapshot().config.state.ieee_address);
-        fs::write(path, &initial[index]).unwrap();
+    // Restore candidates may have higher counters. Rewind all three node
+    // volumes together but preserve the three independent commitments.
+    let current = stores.map(|store| fs::read(&store.active).unwrap());
+    for (store, stale) in stores.into_iter().zip(&initial) {
+        replace(&store.active, stale);
     }
-    assert!(
-        tc_floor
-            .restore(&fs::read(record(dir, tc)).unwrap())
-            .is_none()
-    );
-    for (index, (id, key)) in [(a, &ka), (b, &kb)].into_iter().enumerate() {
-        assert!(
-            floors[index]
-                .borrow()
-                .report(tc, key, &fresh().0, || fs::read(record(dir, id)).ok())
-                .is_none()
-        );
-    }
-    for node in [&center, &first, &second] {
-        fs::write(
-            record(dir, node.snapshot().config.state.ieee_address),
-            node.encode().unwrap(),
-        )
-        .unwrap();
+    assert!(coordinator.load().is_none());
+    assert!(ap_a.report(tc, &ka, &fresh().0).is_none());
+    assert!(ap_b.report(tc, &kb, &fresh().0).is_none());
+    for (store, bytes) in stores.into_iter().zip(&current) {
+        // Removing a whole retired fingerprint leaves a canonical envelope.
+        // The trusted digest must cover that history as well.
+        let shortened = &bytes[..bytes.len() - 16];
+        assert!(CounterFloor::decode_authenticated(&bytes[..bytes.len() - 1]).is_none());
+        assert!(CounterFloor::decode_authenticated(shortened).is_some());
+        replace(&store.active, shortened);
+        assert!(store.load().is_none());
+        replace(&store.active, bytes);
+        let seal = fs::read(&store.witness).unwrap();
+        fs::remove_file(&store.witness).unwrap();
+        assert!(store.load().is_none());
+        replace(&store.witness, &seal[..seal.len() - 1]);
+        assert!(store.load().is_none());
+        replace(&store.witness, &seal);
     }
     // A retired key cannot be staged again, even under a new sequence.
     let mut later = center.snapshot().clone();
@@ -426,13 +508,15 @@ pub(super) fn rotate(
         reused.prepare_if_due(poll(), pin, || Some(old.clone())),
         Some(true)
     );
-    assert!(tc_floor.record(&reused).is_none());
-    wake_child(dir, &mut center, &mut tc_floor, child, &kc, &old, pin);
+    assert!(coordinator.load().unwrap().0.record(&reused).is_none());
+    wake_child(&coordinator, &mut center, child, &kc, &old, pin);
     updated[0] = center.snapshot().clone();
     updated
 }
 
 fn check_floors(floor: &mut CounterFloor, node: &Checkpoint, seen: u32) {
+    let raw = node.encode().unwrap();
+    assert!(Checkpoint::decode(&raw[..raw.len() - 1]).is_none());
     for change in [
         |s: &mut proto::RouterSnapshot| s.config.state.network_key_tx_counter -= 1,
         |s: &mut proto::RouterSnapshot| s.config.state.aps_frame_counter -= 1,
@@ -458,9 +542,8 @@ fn check_floors(floor: &mut CounterFloor, node: &Checkpoint, seen: u32) {
 // A single device missed the whole update. Model the inner APS command
 // extracted on wake, without pretending to implement a radio or TC tunnel.
 fn wake_child(
-    dir: &Path,
+    coordinator: &Store,
     center: &mut Checkpoint,
-    floor: &mut CounterFloor,
     child: Eui64,
     key: &Key,
     old: &Key,
@@ -497,13 +580,13 @@ fn wake_child(
         );
     }
     let before = center.encode().unwrap();
-    let mut interrupted = floor.restore(&before).unwrap();
+    let mut interrupted = coordinator.load().unwrap().0.restore(&before).unwrap();
     assert!(interrupted.recover_child(child, pin, |_| None).is_none());
     let mut issue = || {
         let mut restored = None;
         let message = center
             .recover_child(child, pin, |s| {
-                restored = Some(persist(dir, floor, s));
+                restored = Some(coordinator.persist(s));
                 Some(())
             })
             .unwrap();
@@ -513,7 +596,7 @@ fn wake_child(
     // Lost delivery, then a retry after reloading the committed TC.
     let lost = issue();
     let wire = issue();
-    assert!(floor.restore(&before).is_none());
+    assert!(coordinator.load().unwrap().0.restore(&before).is_none());
     assert_eq!(center.snapshot().config.state.aps_frame_counter, 207);
 
     let mut aps = ApsSecurity::new(WELL_KNOWN_LINK_KEY, child, None, 100);

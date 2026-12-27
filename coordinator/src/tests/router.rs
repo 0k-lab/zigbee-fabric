@@ -3,21 +3,51 @@ use super::*;
 #[path = "rejoin.rs"]
 mod rejoin;
 use crate::{ap, radio::EthernetOnly, store::router};
-use ziggurat_driver::zigbee_stack::Tunables;
+use tokio::runtime::Runtime;
+use ziggurat_driver::zigbee_stack::{DeliveryError, Tunables, ZigbeeStack};
+use ziggurat_driver::ziggurat_zigbee::nwk::next_hop::is_direct_neighbor;
 
 #[test]
 fn durable_ap_restart() {
+    restart("tests::router::durable_ap_restart", Restart::Planned);
+}
+
+#[test]
+fn cold_ap_restart() {
+    restart("tests::router::cold_ap_restart", Restart::Cold);
+}
+
+#[test]
+fn unmeasured_ap_restart() {
+    restart("tests::router::unmeasured_ap_restart", Restart::Unmeasured);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Restart {
+    Planned,
+    Cold,
+    Unmeasured,
+}
+
+fn restart(name: &str, mode: Restart) {
     // The host trials in this test binary require their own singleton.
     if std::env::var_os("FABRIC_TEST_AP_OWNER").is_some() {
-        run_trial(60, trial);
+        // The cold case drops the AP's entire runtime. The other nodes
+        // keep running in the trial runtime throughout the outage.
+        let mut isolated = (mode != Restart::Planned).then(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                // Cancellation must not destroy the storage owner on one
+                // worker while another still runs a pending transmit.
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap()
+        });
+        run_trial(60, async |f| trial(f, mode, &mut isolated).await);
     } else {
         assert!(
             std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tests::router::durable_ap_restart",
-                    "--nocapture"
-                ])
+                .args(["--exact", name, "--nocapture"])
                 .env("FABRIC_TEST_AP_OWNER", "1")
                 .status()
                 .unwrap()
@@ -26,7 +56,7 @@ fn durable_ap_restart() {
     }
 }
 
-async fn trial(f: &Fixture) {
+async fn trial(f: &Fixture, mode: Restart, isolated: &mut Option<Runtime>) {
     // Only the synthetic TC and remote device are exempt from the guard.
     let tc = Eui64([3; 8]);
     let ap_id = Eui64([6; 8]);
@@ -122,7 +152,22 @@ async fn trial(f: &Fixture) {
         db.verify_router(&rows, &replay).unwrap();
         if boot != 0 {
             let nwk = child.stack().unwrap().state.core.lock().nib.network_address;
-            assert!(db.entries().iter().any(|r| matches!(r, Persisted::Route {destination,next_hop,..} if *destination==nwk && *next_hop == nwk)));
+            if mode == Restart::Unmeasured {
+                assert!(
+                    !db.entries()
+                        .iter()
+                        .any(|r| matches!(r, Persisted::Route { .. }))
+                );
+            } else {
+                assert!(!db.entries().iter().any(|r| matches!(
+                    r,
+                    Persisted::Route {
+                        destination: Nwk(0),
+                        ..
+                    }
+                )));
+                assert!(db.entries().iter().any(|r| matches!(r, Persisted::Route {destination,next_hop,..} if *destination==nwk && *next_hop == nwk)));
+            }
             assert!(db.saw_relayer(tc.0));
             assert!(db.saw_relayer(end.0));
             assert!(db.saw_relayer(sleepy.0));
@@ -134,19 +179,32 @@ async fn trial(f: &Fixture) {
         }
         let radio = medium.radio().with_factory(tc);
         medium.connect(&radio, &child_radio);
-        let phy = Arc::new(
-            ZloePhy::loopback_router(radio, ap_port, peer.clone(), ap_id, Nwk(2))
-                .await
-                .unwrap(),
-        );
-        phy.set_extended_pan_id(extended);
-        let router = Arc::new(ap::driver(phy, db).unwrap());
-        let task = router.clone();
-        let runner = tokio::spawn(async move { task.run().await });
+        let runtime = isolated
+            .as_ref()
+            .map(|r| r.handle().clone())
+            .unwrap_or_else(tokio::runtime::Handle::current);
+        let peer = peer.clone();
+        let (router, runner, routes) = runtime
+            .spawn(async move {
+                let phy = Arc::new(
+                    ZloePhy::loopback_router(radio, ap_port, peer, ap_id, Nwk(2))
+                        .await
+                        .unwrap(),
+                );
+                phy.set_extended_pan_id(extended);
+                let (router, routes) = ap::driver(phy, db).unwrap();
+                let router = Arc::new(router);
+                let task = router.clone();
+                let runner = tokio::spawn(async move { task.run().await });
+                (router, runner, routes)
+            })
+            .await
+            .unwrap();
         let stack = router.start().await.unwrap();
         {
             let core = stack.state.core.lock();
             assert!(core.trust_center.is_none());
+            assert_eq!(core.nib.routing.next_hop(Nwk(0)), Some(Nwk(0)));
             assert_eq!(
                 core.nib.neighbors.sleepy_child_eui64(rejoin::ADDRESS),
                 Some(sleepy)
@@ -191,15 +249,90 @@ async fn trial(f: &Fixture) {
             coordinator.stack().unwrap().permit_joins(0, false);
             stack.permit_joins(0, true);
         }
-        send(&child, &coordinator, 84 + boot).await;
+        if mode == Restart::Unmeasured && boot != 0 {
+            cold_delivery(&stack, &child, &coordinator).await;
+        } else {
+            let start = std::time::Instant::now();
+            send(&child, &coordinator, 84 + boot).await;
+            if boot != 0 {
+                eprintln!("confirmed tag=85 after {:?}", start.elapsed());
+            }
+        }
         send(&coordinator, &child, 86 + boot).await;
         if boot != 0 {
             send(&router, &coordinator, 81).await;
             send(&coordinator, &router, 83).await;
         }
         assert_eq!(observer.recv().await.unwrap().channel, channel);
-        ap::shutdown(&router).await.unwrap();
-        runner.abort();
-        let _ = runner.await;
+        if boot == 0 && mode != Restart::Unmeasured {
+            // Let the radio report its actual outgoing cost before the cut.
+            let mut ticks = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticks.tick().await;
+                if routes.save(&stack).unwrap() {
+                    break;
+                }
+            }
+        }
+        if let Some(runtime) = isolated.take() {
+            tokio::task::spawn_blocking(move || drop(runtime))
+                .await
+                .unwrap();
+            assert!(runner.await.unwrap_err().is_cancelled());
+        } else {
+            ap::shutdown(&router, &routes).await.unwrap();
+            runner.abort();
+            let _ = runner.await;
+        }
     }
+}
+
+// Receipt at the TC and reception of its ACK at the sending router are
+// separate observations while the AP relearns its radio neighbors.
+async fn cold_delivery(
+    ap: &ZigbeeStack<ZloePhy<SimRadio>, TokioRuntime>,
+    child: &Node<SimRadio>,
+    coordinator: &Node<Host>,
+) {
+    let nwk = child.stack().unwrap().state.core.lock().nib.network_address;
+    let direct = || {
+        is_direct_neighbor(
+            &ap.state.core.lock().nib.neighbors,
+            nwk,
+            Tunables::default().direct_max_link_cost(),
+        )
+    };
+    let ready = direct();
+    let mut events = coordinator.notifications();
+    let start = std::time::Instant::now();
+    let first = request_aps(child, Nwk(0), vec![1, 85, 2]);
+    let ack = async {
+        let result = first.delivered().await;
+        eprintln!("tag=85 ACK {result:?} after {:?}", start.elapsed());
+        if let Err(error) = result {
+            assert!(
+                !ready && matches!(error, DeliveryError::ApsAckTimeout),
+                "{error:?}"
+            );
+        }
+    };
+    let recovery = async {
+        loop {
+            if let ZigbeeNotification::ReceivedApsCommand { source, data, .. } = events.recv().await
+                && source == nwk
+                && data == [1, 85, 2]
+            {
+                eprintln!("received tag=85 after {:?}", start.elapsed());
+                break;
+            }
+        }
+        while !direct() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        eprintln!("RF link ready after {:?}", start.elapsed());
+        // Test a fresh message, without resending the first command.
+        send(child, coordinator, 88).await;
+        eprintln!("confirmed tag=88 after {:?}", start.elapsed());
+    };
+    tokio::join!(ack, recovery);
 }

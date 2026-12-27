@@ -52,3 +52,39 @@ Local logs include `build/scale-rejoin-before-2.log` and
 `build/scale-move-{5,7,8,9}.log`. A successful retest cannot rule out
 stale routes under different link timing. Repeat with independent RF
 zones before assuming seamless mobility.
+
+## Readiness and return path
+
+2026-12-16, Darwin 27.3.0 arm64, Rust 1.100.1, root workspace on
+`2429345` with local changes. Eight normal runs of the preceding
+fixture passed. With the simulated Link Status period raised from
+400,000 to 2,000,000 µs, its fixed 500 ms startup delay left costs
+(1, 0) at the coordinator and no reverse entry at A. Key delivery
+timed out. Waiting for link costs alone also exposed an asynchronous
+permit broadcast race (`PanAccessDenied`). This reproduces failure
+mechanisms without establishing the timing of the first incident.
+
+The fixture now verifies each neighbor's IEEE and nonzero costs in
+both directions, then observes local permission at the AP before
+association. The tunneled key deadline remains two seconds. Repeat
+from the root with the [host prerequisites](../../tools/README.md)
+and both values of `link_status_period` in `fast_tunables`. Restore
+400,000 before the stress run.
+
+```sh
+export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+cargo test --offline --locked -p ziggurat-sim --test distributed managed_two_zones_join_and_exchange -- --exact --nocapture --test-threads=1
+ZIGGURAT_STRESS_MOVEMENT=1 cargo test --offline --locked -p ziggurat-sim --test distributed managed_two_zones_join_and_exchange -- --exact --nocapture --test-threads=1
+```
+
+The slow case passed. All 64 normal-period moves passed in 25.82 s.
+Median recovery was 190 ms, nearest-rank p95 285 ms, maximum 356 ms.
+Both join events identified the expected parent and short address.
+The network key was unchanged, the child's outgoing NWK counter
+advanced and Trust Center admission remained closed. After concurrent
+delivery **both APs still listed the child on all 64 moves**. Sampling
+immediately after delivery does not establish when the old record
+expires. See the [physical checklist](../hardware.md#sleepy-device-return-trip).
+Local logs in `build/reliability-dec16/` include `zones-{1..8}.log`,
+`zones-late.log`, `zones-late-ready.log`, `zones-final-late.log` and
+`roam-final.log`.

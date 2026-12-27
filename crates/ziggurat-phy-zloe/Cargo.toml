@@ -16,7 +16,7 @@ ziggurat-ieee-802154.workspace = true
 ziggurat-phy.workspace = true
 
 parking_lot = "0.12.5"
-tokio = { version = "1.53.1", features = ["rt", "time", "sync", "net", "macros"] }
+tokio = { version = "1.53.4", features = ["rt", "time", "sync", "net", "macros"] }
 tracing = "0.1"
 mdns-sd = "0.21.7"
 if-addrs = "0.15"
@@ -29,7 +29,7 @@ rustls-webpki = { version = "0.103.16", default-features = false, features = ["r
 
 [dev-dependencies]
 ziggurat-zloe-core = { path = "../ziggurat-zloe-core" }
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio = { version = "1.53.4", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 # Only the separate coordinator workspace uses the public RadioPhy interface.

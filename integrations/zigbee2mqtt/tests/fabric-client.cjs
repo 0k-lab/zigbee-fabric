@@ -12,7 +12,10 @@ const identity = byte => "0x" + byte.repeat(8);
 process.env.ZIGGURAT_EXPECTED_IEEE = identity("01");
 process.env.ZIGGURAT_LIGHTING = "1";
 const connect = () => new Adapter(network,{path:"ws://127.0.0.1:"+port,adapter:"ziggurat"},null,{});
-const client = connect(), monitor = connect();
+const monitor = connect();
+delete process.env.ZIGGURAT_LIGHTING;
+process.env.ZIGGURAT_ZCL = "1";
+const client = connect();
 const arrivals = [], tables = [], joins = [], reports = [], observed = [], sends = [], addresses = [];
 const observer = new Observer((event,row)=>{
     if (event==="ingress" && row.kind==="report") arrivals.push(row);
@@ -28,6 +31,8 @@ async function trial() {
     assert.deepEqual([a,b],["resumed","resumed"]);
     await observer.refreshPoints(monitor);
     assert.equal(monitor.ingressEnabled,true);
+    assert.equal(client.zclEnabled,true);
+    assert.equal(monitor.zclEnabled,false);
     assert.equal(client.ingressEnabled,false);
     assert.deepEqual([...client.accessPoints].sort(),[[2,identity("02")],[3,identity("03")]]);
     assert.equal(observer.points.size,3);
@@ -49,6 +54,11 @@ async function trial() {
         await observer.sample(monitor);
         assert(tables.includes("coordinator") && tables.includes(observer.point(2)) && tables.includes(observer.point(3)));
         console.log("Observer completed neighbor and route survey",tables.length);
+        const {Zcl}=require("zigbee-herdsman");
+        const identify=Zcl.Frame.create(1,0,true,undefined,66,"identify",3,{identifytime:1},{});
+        await client.sendZclFrameToGroup(45,identify);
+        await client.sendZclFrameToAll(1,identify,1,0xfffd);
+        console.log("Group and broadcast Identify reached terminal confirmation");
     }
     fs.writeFileSync("clients-"+phase,"");
     while (sends.length<2 || observed.length<2) await delay(10);

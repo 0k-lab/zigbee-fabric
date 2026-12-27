@@ -1,61 +1,92 @@
 # Install Path 1 in a fresh Debian LXC
 
-Use a dedicated unprivileged Debian 13 amd64 systemd guest with Python 3,
+Use a dedicated unprivileged Debian 13 amd64 or arm64 systemd guest with Python 3,
 a stable private IPv4 address, durable storage and trusted local users.
-Restrict UDP 19790 to the test AP network. Reserve TCP 9999 and 1883
-for loopback. The package provisions a **new** test PAN with the original
-`ziggurat` coordinator. Never install it over an existing broker or saved
-Zigbee state. The [transferred pilot](../../docs/operations.md#transferred-pan)
+Restrict UDP 19790 to the test AP network and TCP 9999 to loopback.
+The alpha package creates a **new** channel 25 PAN with the standalone
+Linux coordinator. Never install over existing Zigbee state.
+Use an existing MQTT broker reachable from the guest. The installer
+leaves broker packages, users, ACLs, listeners and services alone.
+The [transferred pilot](../../docs/operations.md#transferred-pan)
 runs on standalone `fabric-coordinator`. Never restart its retired owner
 or replay the old snapshot.
 
 ## Prepare the package
 
-From the repository root on the build host, use the
-[build prerequisites](../../tools/README.md) and the verified Linux x64
-executable from [Node 24.24.0](https://nodejs.org/dist/v24.24.0/).
-The installer checks the extracted binary's SHA-256. Keep this local
-lab package private. Review licenses before redistribution.
+For an existing archive, verify its origin and SHA-256 before extracting
+on the matching architecture. Use the files in the extracted directory
+for [installation](#first-installation). Keep lab packages private until
+the [distribution review](../../docs/licenses.md) is complete.
+
+To build from a clean repository with the [build prerequisites](../../tools/README.md#linux-alpha-archives),
+choose `amd64` or `arm64`. The script verifies the Linux Node 24.24.0 archive,
+builds both Rust binaries and runs the offline package check before writing
+`build/release/zigbee-fabric-linux-<architecture>.tar.gz`.
 
 ```sh
 sh tools/test-client.sh
-sh tools/build-linux.sh --amd64
-export NODE_LINUX_X64=/path/to/node-v24.24.0-linux-x64/bin/node
-sh integrations/systemd/stage.sh build/guest
+sh tools/package-linux.sh amd64
 ```
 
-Staging copies the tested client without the test broker or its
-development-only dependencies. The guest uses Mosquitto.
-
-Copy the complete `build/guest` directory to the guest over an
-authenticated channel. The included checksum detects transfer errors.
-Verify the package origin separately.
+The standalone package includes `fabric-coordinator`, the offline AP
+provisioner, Node.js and Zigbee2MQTT 2.14.4 with the Fabric adapter.
+Until upstream Zigbee2MQTT supports this adapter, install and upgrade
+the bundled client together with Fabric. No separate Zigbee2MQTT setup
+is needed. The test broker and private pilot dashboard stay outside the package.
+See the [isolated rehearsal](../../docs/evidence/install.md#standalone-alpha-package).
+For earlier labs, `sh integrations/systemd/stage.sh build/guest` with
+`NODE_LINUX_X64` and the legacy binaries stages the original lighting policy.
+Transfer the complete package over an authenticated channel.
 
 ## First installation
 
 As root in the transferred directory, replace all sample values.
 Use the AP's actual EUI, a distinct coordinator EUI, a free short
 address and both reserved guest and AP addresses. The guest needs
-access to Debian repositories for Mosquitto and libstdc++.
+access to Debian repositories for libstdc++. Give Zigbee2MQTT its own
+credentials on the existing broker and an unused MQTT topic prefix.
+Choose `mqtts://` with a certificate trusted by Node for encrypted transport.
+Use plaintext `mqtt://` only on a trusted network. `localhost` refers to the
+guest, even when the broker normally runs alongside another Zigbee2MQTT.
 
 ```sh
 sh install.sh init 0200000000000001 --coordinator-ip 10.2.3.4 \
-  --router-eui 0200000000000002 --router-nwk 3141 --router-ip 10.2.3.5
+  --router-eui 0200000000000002 --router-nwk 3141 --router-ip 10.2.3.5 \
+  --mqtt-server mqtts://broker.example.org:8883 --mqtt-user fabric \
+  --base-topic zigbee2mqtt
 ```
+
+With `--mqtt-user`, enter the password at the hidden prompt or redirect
+one line from a private file on stdin. Keep credentials out of URLs and
+arguments. Omit `--mqtt-user` only for a broker that allows anonymous
+access. The client stores settings in its private
+`/var/lib/zigbee2mqtt/configuration.yaml`. The observer receives no MQTT credentials.
+
+Omit `--base-topic` for a separate `ziggurat_<eui>` prefix. Reuse
+`zigbee2mqtt` only after stopping the previous publisher and checking
+retained messages. Never run two bridges on the same prefix.
+Allow the client to read and write under its prefix. Restrict other
+publishers, especially writes to `bridge/request/#`.
 
 The installer creates a new AP kit under `/var/lib/ziggurat/<router-eui>`.
 Keep the directory private. No radio is provisioned by the installer.
-Zigbee2MQTT uses the [lighting policy](../zigbee2mqtt/README.md#lighting-on-the-linux-coordinator)
-and a separate data directory. The web frontend is off.
+Standalone initialization seals a new, empty v2 checkpoint, commits
+it with the standalone state reader and issues the first AP. The old
+coordinator never runs. The resulting directory uses the
+[standalone management commands](../../docs/operations.md#transferred-pan).
+Use `--importer /usr/local/bin/fabric-coordinator` for subsequent AP
+issuance and registry changes. Preserve the entire state directory.
+If installation stops midway, inspect the files before recovery.
 
-Add `--ha` to **init** only to enable Home Assistant discovery for a
-trusted local test client. Use the separate credentials in
-`/etc/zigbee-fabric/ha-login` and discovery prefix `ziggurat_<eui>_ha`.
-The MQTT base topic is `ziggurat_<eui>`. HA can read the test topics and
-write status and single-level device or group set/get topics. It cannot
-publish discovery configuration or bridge requests. The broker accepts
-authenticated local connections only. Remote HA requires a separately
-secured connection.
+Both services opt into [general ZCL](../zigbee2mqtt/README.md#general-zcl-commands).
+The client uses adapter `fabric` with a separate data directory. The web
+frontend is off. Keep admission closed until the AP has a working link.
+
+Add `--ha` at initialization to enable Home Assistant discovery with
+Zigbee2MQTT defaults. Allow discovery publication under `homeassistant/`
+and subscription to `homeassistant/status` on the existing broker. Home
+Assistant uses its own credentials and must have access to the selected
+state and command topics. Discovery is off by default.
 
 ## Observe the test PAN
 
@@ -86,33 +117,38 @@ with the running coordinator under the fabric account.
 base=/opt/zigbee-fabric
 runuser -u ziggurat -- env PATH="$base/bin:/usr/bin:/bin" \
   python3 -IB "$base/bin/ap-registry.py" --fabric /var/lib/ziggurat \
-  check --client "$base/build/zigbee2mqtt"
+  check --importer /usr/local/bin/fabric-coordinator --client "$base/build/zigbee2mqtt"
 ```
 
-The packaged `bin/latency.py` reads restricted pilot relay logs from
-standard input. The default lighting policy does not emit these timings.
+Omit `--importer` for the legacy package. The packaged `bin/latency.py`
+reads restricted pilot relay logs from standard input. General ZCL
+and the lighting policy do not emit those timings.
 The same `bin/ap-registry.py` supports an encrypted
 [cold coordinator backup](../../docs/operations.md#cold-coordinator-backup)
 with OpenSSL 3 while the services are stopped.
 
 ## Upgrade
 
-Build a new package into an empty directory. Transfer it as above.
+Build the same coordinator variant into an empty directory. The installer
+rejects a change of coordinator before stopping the running services.
+Transfer the package as above.
 Use the original coordinator EUI on the guest.
 
 ```sh
 sh install.sh update 0200000000000001
 systemctl status ziggurat@0200000000000001 ziggurat-z2m@0200000000000001 \
-  ziggurat-observer@0200000000000001 mosquitto
+  ziggurat-observer@0200000000000001
 ```
 
 The update checks the installation marker, stages a new release,
 stops the observer, client and coordinator, switches the code symlink
 and reloads the units. It preserves all data directories, MQTT credentials and
-discovery settings. Inspect failures before retrying. Never downgrade
+discovery settings. Existing installations with a local broker retain it.
+Manage that broker independently. Inspect failures before retrying. Never downgrade
 a state reader or restore old counters. See [recovery](../../docs/operations.md#restart-and-upgrade).
 
-The [coordinator](ziggurat@.service) signals readiness after loading
+The [standalone coordinator](fabric-coordinator@.service) runs as
+`ziggurat@<eui>` and signals readiness after loading
 state, reserving counters and binding the API. Check the [client](ziggurat-z2m@.service)
 logs, MQTT bridge identity, admission status and an actual device read.
 See [offline checks and remaining limits](../../docs/evidence/install.md).

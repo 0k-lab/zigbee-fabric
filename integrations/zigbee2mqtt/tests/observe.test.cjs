@@ -94,7 +94,7 @@ test("reject inconsistent pages and stop attribution after address reuse",async(
     assert.throws(()=>create([...targets,{...targets[0],ieee:"0x0000000000000011"}]));
 });
 
-test("router changes require adjacent complete surveys and known active hops",async()=>{
+test("router changes require known active hops in adjacent route tables",async()=>{
     const {observer,events}=create([{...targets[0],id:"plug",router:true}]);
     const inventory=new Map([[101,"0x0101010101010101"],[102,"0x0202020202020202"]]);
     let hop;
@@ -258,7 +258,8 @@ test("routing failures and an empty table preserve independent child evidence",a
     assert(rows.every(r=>r.complete && r.parent===point));
     assert.deepEqual(rows.map(r=>r.routeStatus),["active","unavailable","no_active_route","unknown_hop"]);
     assert.deepEqual(rows.map(r=>r.hop),[point,"unknown","unknown","unknown"]);
-    assert.equal(events.filter(e=>e.event==="routes_unavailable").length,1);
+    assert.deepEqual(events.filter(e=>["routes_retry","routes_unavailable"].includes(e.event))
+        .map(e=>[e.event,e.attempt,e.reason]),[["routes_retry",1,"request"],["routes_unavailable",2,"request"]]);
     assert(!events.some(e=>["child_missing","leave","parent_change","route_change"].includes(e.event)));
 });
 
@@ -290,4 +291,103 @@ test("ingress is independent of APS delivery and never attributes a conflicting 
     assert.equal(observer.devices[0].frames,0);
     bus.emit("zclPayload",{address:addr,endpoint:1,clusterID:6});
     assert.deepEqual(events.at(-1),{event:"frame",id:"sensor",endpoint:1,clusterID:6,kind:"unknown"});
+});
+
+test("a timed-out neighbor read retries once from page zero without blocking other routers",async t=>{
+    const timers=require("node:timers/promises");
+    let now=0;
+    t.mock.method(performance,"now",()=>now);
+    t.mock.method(timers,"setTimeout",async ms=>{assert.equal(ms,9300);now+=ms;});
+    const {observer,events}=create([...targets,{id:"plug",nwk:3,ieee:"0x1234567890123456",router:true}]);
+    const reads=[];
+    const adapter={...pilot,ready:true,async sendZdo(_,nwk,cluster,b){
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:0,entryList:[]}];
+        reads.push([nwk,b[1],now]);
+        if (nwk===0x1111 && reads.length===2)
+            return [0,{startIndex:0,neighborTableEntries:2,entryList:[{nwkAddress:5}]}];
+        if (b[1]) throw Object.assign(Error(),{code:"ETIMEDOUT"});
+        if (nwk===3) now+=700;
+        const entryList=nwk===0x1111?[{nwkAddress:addr,eui64:plug,relationship:1,deviceType:2,lqi:55}]:[];
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    await observer.sample(adapter);
+    assert.deepEqual(reads,[[0,0,0],[0x1111,0,0],[0x1111,1,0],[3,0,0],[0x1111,0,10000]]);
+    assert.equal(events.find(e=>e.event==="table_first_failure").point,point);
+    assert.equal(events.filter(e=>e.event==="table_unavailable").length,0);
+    assert.equal(events.find(e=>e.event==="table" && e.point===point).attempt,2);
+    assert.deepEqual(events.find(e=>e.event==="table_stats"),
+        {event:"table_stats",attempted:3,firstFailures:1,timeouts:1,retries:1,recovered:1});
+    assert.equal(events.find(e=>e.event==="snapshot" && e.id==="sensor").parent,point);
+});
+
+test("neighbor retries stop on second timeout, address reuse, inventory change or shutdown",async t=>{
+    let onWait;
+    t.mock.method(require("node:timers/promises"),"setTimeout",async()=>onWait());
+    for (const mode of ["timeout","reuse","inventory","stop","invalid"]) {
+        const {observer,events}=create([{...targets[0],router:true}]);
+        let calls=0,expired=false,inventory=pilotInventory;
+        onWait=()=>{
+            if (mode==="reuse") observer.identify("0x0303030303030303",addr,true,"announce");
+            if (mode==="inventory") inventory=new Map();
+            if (mode==="stop") expired=true;
+        };
+        const adapter={ready:true,async refreshAccessPoints(){return inventory;},async sendZdo(_,nwk,cluster){
+            if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:0,entryList:[]}];
+            if (nwk!==addr) return [0,{startIndex:0,neighborTableEntries:0,entryList:[]}];
+            calls++;
+            if (mode==="invalid") return [0,{startIndex:1,neighborTableEntries:0,entryList:[]}];
+            throw Object.assign(Error(),{code:"ETIMEDOUT"});
+        }};
+        await observer.sample(adapter,()=>expired);
+        assert.equal(calls,mode==="timeout"?2:1);
+        assert.equal(events.filter(e=>e.event==="table_first_failure").length,1);
+        assert.equal(events.filter(e=>e.event==="table_unavailable").length,["timeout","invalid"].includes(mode)?1:0);
+        assert(!events.some(e=>e.event==="snapshot" && e.complete));
+        if (mode==="timeout") assert.deepEqual(events.find(e=>e.event==="table_stats"),
+            {event:"table_stats",attempted:3,firstFailures:1,timeouts:1,retries:1,recovered:0});
+    }
+});
+
+test("a missing router cannot suppress other routes or positive child evidence",async()=>{
+    const {observer,events}=create([...targets,
+        {id:"online",ieee:"0x1111111111111111",nwk:3,router:true},
+        {id:"offline",ieee:"0x2222222222222222",nwk:4,router:true}]);
+    let nextHopAddress=0x1111;
+    const adapter={...pilot,ready:true,async sendZdo(_,nwk,cluster){
+        if (cluster===0x32) return [0,{startIndex:0,routingTableEntries:1,
+            entryList:[{destinationAddress:3,nextHopAddress,status:"ACTIVE"}]}];
+        if (nwk===4) throw Error("unavailable");
+        const entryList=nwk===3?[{nwkAddress:addr,eui64:plug,relationship:1,deviceType:2,lqi:47}]:[];
+        return [0,{startIndex:0,neighborTableEntries:entryList.length,entryList}];
+    }};
+    await observer.sample(adapter);
+    nextHopAddress=4;
+    await observer.sample(adapter);
+    assert.deepEqual(events.find(e=>e.event==="neighbor_coverage"),
+        {event:"neighbor_coverage",expected:4,received:3,missing:["offline"],complete:false});
+    assert.deepEqual(events.find(e=>e.event==="route_change"),{event:"route_change",id:"online",from:point,to:"offline"});
+    const snapshot=id=>events.find(e=>e.event==="snapshot" && e.id===id);
+    assert.equal(snapshot("sensor").observedParent,"online");
+    assert.equal(snapshot("sensor").neighborStatus,"observed");
+    assert.equal(snapshot("sensor").parent,null);
+    assert.equal(snapshot("online").neighborStatus,"reported");
+    assert.equal(snapshot("offline").neighborStatus,"unavailable");
+    assert(!events.some(e=>["child_missing","parent_change"].includes(e.event)));
+});
+
+test("a changed local route page restarts once, discards partial rows and records why",async()=>{
+    const {observer,events}=create([{...targets[0],router:true}]);
+    const calls=[];
+    const adapter={...pilot,ready:true,async sendZdo(_,nwk,cluster,b){
+        if (cluster===0x31) return [0,{startIndex:0,neighborTableEntries:0,entryList:[]}];
+        calls.push([nwk,b[1]]);
+        return [0,{startIndex:b[1],routingTableEntries:calls.length===1?2:1,
+            entryList:b[1]?[]:[{destinationAddress:addr,nextHopAddress:calls.length===1?99:0x1111,status:"ACTIVE"}]}];
+    }};
+    await observer.sample(adapter);
+    assert.deepEqual(calls,[[0,0],[0,1],[0,0]]);
+    assert.equal(events.find(e=>e.event==="routes_retry").reason,"size_changed");
+    assert.equal(events.find(e=>e.event==="routes_read").attempt,2);
+    assert.equal(events.at(-1).hop,point);
+    assert.equal(events.at(-1).complete,true);
 });

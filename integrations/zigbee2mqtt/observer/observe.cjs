@@ -3,8 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {createHash} = require("node:crypto");
-const {setTimeout:delay} = require("node:timers/promises");
-const {Adapter} = require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
+const timers = require("node:timers/promises");
 
 async function table(adapter,nwk,cluster,expired=()=>false) {
     const field = cluster===0x31 ? "neighborTableEntries" : "routingTableEntries";
@@ -13,16 +12,16 @@ async function table(adapter,nwk,cluster,expired=()=>false) {
     do {
         if (expired()) throw Error("Observation ended");
         const [status,page]=await adapter.sendZdo(undefined,nwk,cluster,Buffer.from([0,rows.length]),false);
-        assert.equal(status,0);
+        if (status!==0) throw Object.assign(Error("ZDO status "+status),{zdoStatus:status});
         total ??= page[field];
-        assert.equal(page[field],total);
-        assert.equal(page.startIndex,rows.length);
-        assert(page.entryList.length || !total);
+        assert.equal(page[field],total,"size_changed");
+        assert.equal(page.startIndex,rows.length,"page_index");
+        assert(page.entryList.length || !total,"empty_page");
         rows.push(...page.entryList);
-        assert(rows.length<=total && total<=255);
+        assert(rows.length<=total && total<=255,"size_invalid");
     } while (rows.length<total);
     const addresses = rows.map(r=>cluster===0x31?r.nwkAddress:r.destinationAddress);
-    assert.equal(new Set(addresses).size,rows.length);
+    assert.equal(new Set(addresses).size,rows.length,"duplicate_address");
     return rows;
 }
 
@@ -189,7 +188,7 @@ class Observer {
         for (const d of this.devices) d.missing=0;
         this.write("gap",{ms});
     }
-    async sample(adapter,expired=()=>false) {
+    async sample(adapter,expired=()=>false,signal) {
         const previous=this.routes;
         this.routes=new Map();
         await this.refreshPoints(adapter);
@@ -198,23 +197,66 @@ class Observer {
             .filter(d=>d.router && d.nwk!==null).map(d=>[d.nwk,d.id])];
         const queried=new Set(sources.map(([address])=>address));
         const tables=[];
-        let stable=true;
-        for (const [nwk,point] of sources) {
+        const stats={attempted:0,firstFailures:0,timeouts:0,retries:0,recovered:0};
+        const retries=[];
+        let stable=true, index=0;
+        // Serialize table reads. Use the backoff to survey other sources,
+        // picking up a due retry between tables, never between pages.
+        while (index<sources.length || retries.length) {
+            if (!adapter.ready || expired()) return;
+            const retry=retries.length>0 && (index===sources.length || retries[0].due<=performance.now());
+            let source;
+            if (retry) {
+                const pending=retries.shift();
+                source=pending.source;
+                const wait=pending.due-performance.now();
+                if (wait>0) {
+                    try { await timers.setTimeout(wait,undefined,{signal}); }
+                    catch (error) { if (signal?.aborted) return; throw error; }
+                }
+                if (!adapter.ready || expired()) return;
+                await this.refreshPoints(adapter);
+                if (this.points!==points) {
+                    this.write("gap",{reason:"inventory_changed"});
+                    return;
+                }
+            } else source=sources[index++];
+            const [nwk,point]=source;
             if (!adapter.ready || expired()) return;
             if (this.point(nwk)!==point) {stable=false;continue;}
             const started=Date.now(),version=this.version;
+            const attempt=retry ? 2 : 1;
+            if (retry) stats.retries++;
+            else stats.attempted++;
             let rows;
             try {
-                rows=await table(adapter,nwk,0x31,expired);
+                rows=await table(adapter,nwk,0x31,()=>expired() || this.point(nwk)!==point);
                 if (this.pan) rows=rows.filter(r=>r.extendedPanId?.length===8 &&
                     this.pan.every((b,i)=>b===r.extendedPanId[i]));
-            } catch {
-                this.write(adapter.ready?"table_unavailable":"gap",{point});
+            } catch (error) {
+                if (!adapter.ready || expired()) {
+                    this.write("gap",{point});
+                    return;
+                }
+                const timeout=error.code==="ETIMEDOUT";
+                if (!retry) {
+                    stats.firstFailures++;
+                    if (timeout) stats.timeouts++;
+                    this.write("table_first_failure",{point,timeout,ms:Date.now()-started});
+                    // Address zero is the local coordinator. Never retry it,
+                    // a malformed response, a rejected command or a write.
+                    if (nwk && timeout && this.point(nwk)===point) {
+                        retries.push({source,due:performance.now()+10000});
+                        continue;
+                    }
+                }
+                this.write("table_unavailable",{point,attempt,timeout});
                 continue;
             }
             if (this.version!==version) {stable=false;continue;}
+            if (retry) stats.recovered++;
             tables.push({point,rows});
-            this.write("table",{point,ms:Date.now()-started});
+            this.write("table",{point,attempt,ms:Date.now()-started});
             for (const r of rows) {
                 if (r.relationship===4 || ![1,2].includes(r.deviceType)) continue;
                 const d=this.identify(r.eui64,r.nwkAddress,r.deviceType===1,"table");
@@ -226,11 +268,35 @@ class Observer {
             }
         }
         if (!adapter.ready || expired()) return;
+        this.write("table_stats",stats);
         const version=this.version;
         let routes;
-        try { routes=await table(adapter,0,0x32,expired); }
-        catch { this.write("routes_unavailable",{}); }
-        if (!adapter.ready) return;
+        // Each local Mgmt_Rtg page is built from the current routing table.
+        // A route can expire between pages. Restart from zero once and never
+        // combine attempts or issue a radio probe for this recovery.
+        for (let attempt=1;attempt<=2;attempt++) {
+            if (!adapter.ready || expired()) return;
+            const started=Date.now();
+            try {
+                routes=await table(adapter,0,0x32,expired);
+                this.write("routes_read",{attempt,entries:routes.length,ms:Date.now()-started});
+                break;
+            } catch (error) {
+                if (!adapter.ready || expired()) return;
+                const reason=error instanceof assert.AssertionError ? error.message.split("\n",1)[0] :
+                    error.zdoStatus!==undefined ? "status" : error.code==="ETIMEDOUT" ? "timeout" : "request";
+                const retry=attempt===1 && this.version===version;
+                this.write(retry?"routes_retry":"routes_unavailable",
+                    {attempt,reason,command:error.command,status:error.zdoStatus??error.status,ms:Date.now()-started});
+                if (!retry) break;
+                await timers.setTimeout(100);
+                if (this.version!==version) {
+                    this.write("routes_unavailable",{attempt,reason:"identity_changed"});
+                    break;
+                }
+            }
+        }
+        if (!adapter.ready || expired()) return;
         await this.refreshPoints(adapter);
         if (this.points!==points) {
             this.write("gap",{reason:"inventory_changed"});
@@ -239,7 +305,11 @@ class Observer {
         // A short address can be reassigned while the routing table is in flight.
         // A failed route query does not invalidate good child-table evidence.
         if (this.version!==version) routes=undefined;
-        const complete=stable && tables.length===sources.length && this.version===version;
+        const reported=new Set(tables.map(t=>t.point));
+        const consistent=stable && this.version===version;
+        const complete=consistent && reported.size===sources.length;
+        this.write("neighbor_coverage",{expected:sources.length,received:reported.size,
+            missing:sources.filter(([,id])=>!reported.has(id)).map(([,id])=>id),complete});
         const comparable=this.routeVersion===this.version;
         this.routeVersion=this.version;
         for (const d of this.devices) {
@@ -256,15 +326,22 @@ class Observer {
             const hop=route ? this.point(route.nextHopAddress) : "unknown";
             const routeStatus=!routes || d.nwk===null ? "unavailable" :
                 !route ? "no_active_route" : hop==="unknown" ? "unknown_hop" : "active";
-            // Compare adjacent complete surveys only. A router has no sleepy
-            // parent and a change of next hop cannot establish a rejoin.
-            if (complete && d.router && hop!=="unknown" && hop!=="coordinator") {
+            // The local route table is independent of remote neighbor reads.
+            // Compare consecutive valid routes under the same address map.
+            if (d.router && hop!=="unknown" && hop!=="coordinator") {
                 const from=previous.get(d.id);
                 if (comparable && from && from!==hop)
                     this.write("route_change",{id:d.id,from,to:hop});
                 this.routes.set(d.id,hop);
             }
-            const parent=!d.router && children.length===1 && complete ? children[0] : null;
+            // Positive rows remain useful during partial sweeps. Never infer
+            // absence or a move from a missing table (including a prior parent).
+            const observedParent=consistent && d.router===false && children.length===1 ? children[0] : null;
+            const parent=complete ? observedParent : null;
+            const neighborStatus=!consistent ? "unknown" : d.router ?
+                (reported.has(d.id) ? "reported" : "unavailable") :
+                children.length>1 ? "ambiguous" : observedParent ? "observed" :
+                (complete && d.router===false && d.nwk!==null ? "missing" : "unknown");
             // Only two consecutive complete negative observations open an absence.
             // A table absence alone says nothing about exact radio downtime.
             if (parent && d.absentSince!==undefined) {
@@ -285,7 +362,7 @@ class Observer {
             }
             if (parent) d.lastParent=parent;
             d.parent=parent;
-            this.write("snapshot",{id:d.id,parent,children,hop,routeStatus,complete});
+            this.write("snapshot",{id:d.id,parent,observedParent,neighborStatus,children,hop,routeStatus,complete});
         }
     }
     summary() {
@@ -299,9 +376,11 @@ async function observe({network,coordinator,slzb,seconds},write,aliases,local=fa
     assert(Number.isInteger(seconds) && seconds>=1 && seconds<=86400);
     process.env.ZIGGURAT_EXPECTED_IEEE=coordinator;
     process.env.ZIGGURAT_TEST_WRITES="0";
+    delete process.env.ZIGGURAT_ZCL;
     delete process.env.ZIGGURAT_BENCH_TARGETS;
     const monitor=new Observer(write,aliases,[coordinator,slzb],network.extendedPanID);
     const stop=Date.now()+1000*seconds;
+    const {Adapter} = require("./node_modules/zigbee-herdsman/dist/adapter/adapter.js");
     const adapter=await Adapter.create({...network,networkKey:Array(16).fill(0)},
         {adapter:"ziggurat",path:local?"ws://127.0.0.1:9999":"ws://127.0.0.1:19999"},"",{});
     const controller=new AbortController();
@@ -320,10 +399,10 @@ async function observe({network,coordinator,slzb,seconds},write,aliases,local=fa
             if (now-last>330000 || now<last) monitor.gap(now-last);
             last=now;
             write("heartbeat",{});
-            await monitor.sample(adapter,()=>controller.signal.aborted || Date.now()>=stop);
+            await monitor.sample(adapter,()=>controller.signal.aborted || Date.now()>=stop,controller.signal);
             if (local) monitor.summary();
             const sleep=Math.min(stop,now+300000)-Date.now();
-            if (sleep>0) await delay(sleep,null,{signal:controller.signal}).catch(e=>{
+            if (sleep>0) await timers.setTimeout(sleep,null,{signal:controller.signal}).catch(e=>{
                 if (e.name!=="AbortError") throw e;
             });
         }

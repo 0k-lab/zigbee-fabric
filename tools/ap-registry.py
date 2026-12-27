@@ -322,6 +322,10 @@ def backup(output, recipient, count, raw):
 
 def verify_backup(args, count, expected):
     """Compare the whole archive with a stopped reference. Never extract tar paths."""
+    if args.state_sha256 is not None:
+        require(re.fullmatch("[0-9a-f]{64}", args.state_sha256) and
+                hmac.compare_digest(hashlib.sha256(expected).hexdigest(), args.state_sha256),
+                "stopped state differs from independent record")
     require(re.fullmatch("[0-9a-f]{64}", args.sha256), "expected a lowercase archive SHA-256")
     # Hash and decrypt the same bytes. Bound input to the current tar plus
     # ample room for the single-recipient CMS envelope.
@@ -338,6 +342,8 @@ def verify_backup(args, count, expected):
     require(result.returncode == 0, "archive decryption or authentication failed")
     require(hmac.compare_digest(result.stdout, expected), "archive differs from stopped coordinator")
     print(count, "coordinator records match stopped state. No ownership transferred.")
+    if args.state_sha256 is None:
+        print("No independent state digest checked.")
 
 
 def main():
@@ -351,17 +357,20 @@ def main():
     report.add_argument("--reservation-size", type=int,
                         help="assume this build-specific reservation size instead of the source default")
     export = actions.add_parser("backup", help="requires a stopped coordinator and OpenSSL 3")
+    fingerprint = actions.add_parser("state-digest", help="hash all cold records of a stopped transferred PAN")
     verify = actions.add_parser("verify-backup", help="compare a cold backup with a stopped transferred PAN")
     for action in (export, verify):
         action.add_argument("--recipient", type=Path, required=True, help="trusted RSA public certificate")
     verify.add_argument("--archive", type=Path, required=True)
     verify.add_argument("--sha256", required=True, help="independently recorded ciphertext digest")
+    verify.add_argument("--state-sha256", help="latest independently retained state-digest")
     verify.add_argument("--key", type=Path, required=True, help="private RSA key on the recovery host")
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--importer", type=Path, help="validate transferred state or include a converted legacy PAN")
     check = actions.add_parser("check")
     inspector = dict(type=Path, help="trusted fabric-coordinator executable, required for transferred PANs")
-    verify.add_argument("--importer", required=True, **inspector)
+    for action in (verify, fingerprint):
+        action.add_argument("--importer", required=True, **inspector)
     for action in (listing, report, check):
         action.add_argument("--importer", **inspector)
     check.add_argument("--client", type=Path, help="also compare with staged loopback adapter")
@@ -377,7 +386,7 @@ def main():
     root = private(args.fabric, True)
     if args.action == "counters":
         return counters(root, args)
-    cold = args.action in ("backup", "verify-backup")
+    cold = args.action in ("backup", "verify-backup", "state-digest")
     if args.action == "backup":
         require(not args.output.resolve().is_relative_to(root.resolve()), "keep backups outside the fabric")
         require(not os.path.lexists(args.output), "destination exists")
@@ -432,7 +441,9 @@ def main():
                 candidate = convert(root, records, rows, conf, args.importer, archive=args.action == "backup")
         if cold:
             count, raw = cold_archive(root, records, conf, candidate=candidate, state_hash=state_hash)
-            if args.action == "verify-backup":
+            if args.action == "state-digest":
+                print(hashlib.sha256(raw).hexdigest())
+            elif args.action == "verify-backup":
                 verify_backup(args, count, raw)
             else:
                 backup(args.output, args.recipient, count, raw)

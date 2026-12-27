@@ -29,6 +29,9 @@ struct Args {
     /// Trusted fabric-coordinator executable for a stopped, transferred PAN.
     #[arg(long, requires = "fabric")]
     importer: Option<PathBuf>,
+    /// Initialize a never-started PAN for the standalone host before issuing its first AP.
+    #[arg(long, requires = "importer", conflicts_with = "hub_radio_eui")]
+    new_standalone: bool,
     /// Slot 2 factory EUI. Must match the migrated coordinator identity.
     #[arg(long, requires = "fabric", value_parser = Eui64::try_from_hex)]
     hub_radio_eui: Option<Eui64>,
@@ -212,6 +215,9 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
     if epid.0 == [0; 8] || epid.0 == [0xff; 8] || key.0 == [0; 16] {
         return Err("invalid random material".into());
     }
+    // A fresh standalone PAN uses the same sealed v2 origin as a handover.
+    // Reserve counter zero permanently. No legacy owner ever starts.
+    let floor = u32::from(args.new_standalone);
     let state = proto::NetworkState {
         channel: args.channel,
         nwk_update_id: 0,
@@ -221,16 +227,20 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
         ieee_address: args.coordinator_eui,
         network_key: key,
         network_key_seq: 0,
-        network_key_tx_counter: 0,
+        network_key_tx_counter: floor,
         tc_link_key: Key(*b"ZigBeeAlliance09"),
         has_tclk_seed: false,
         tclk_seed: Key([0; 16]),
         tclk_flavor: proto::TclkFlavorId::ZStack,
         tx_power: -10,
-        aps_frame_counter: 0,
+        aps_frame_counter: floor,
     };
     let snapshot = proto::RouterSnapshot {
-        version: proto::ROUTER_SNAPSHOT_VERSION,
+        version: if args.new_standalone {
+            proto::COORDINATOR_SNAPSHOT_VERSION
+        } else {
+            proto::ROUTER_SNAPSHOT_VERSION
+        },
         config: proto::ConfigurePayload {
             role: proto::NodeRole::Coordinator,
             source_routing: true,
@@ -242,7 +252,7 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
         addresses: vec![],
         routes: vec![],
         replay: vec![],
-        aps_seq: None,
+        aps_seq: args.new_standalone.then_some(0),
     };
     let encoded = proto::encode_router_snapshot(&snapshot).ok_or("cannot encode snapshot")?;
     DirBuilder::new().mode(0o700).create(dir)?;
@@ -253,9 +263,18 @@ fn create_network(args: &Args, dir: &Path, rng: &mut File) -> Result<proto::Netw
     )?;
     write_new(dir, "coordinator.snapshot", &encoded)?;
     if args.fabric.is_some() {
-        let floor = format!("{} 0 0\n", hex(&args.coordinator_eui.to_be_bytes()));
+        let floor = format!(
+            "{} {floor} {floor}\n",
+            hex(&args.coordinator_eui.to_be_bytes())
+        );
         write_new(dir, "coordinator.floor", floor.as_bytes())?;
         write_new(dir, "aps.txt", b"v1\n")?;
+    }
+    if args.new_standalone {
+        // Seal only bytes just generated in this exclusively created directory.
+        // Never accept a checkpoint, key or floor from the caller.
+        let seal = ring::digest::digest(&ring::digest::SHA256, &encoded);
+        write_new(dir, "coordinator.final", seal.as_ref())?;
     }
     File::open(dir)?.sync_all()?;
     Ok(state)
@@ -302,7 +321,31 @@ fn provision(args: Args) -> Result<(), Error> {
         if args.output != dir.join(&eui) || present(&args.output)? {
             return Err("need a new --output FABRIC/<lowercase router EUI>".into());
         }
-        if !dir.try_exists()? {
+        if args.new_standalone {
+            let host = args
+                .importer
+                .as_ref()
+                .ok_or("missing standalone host")?
+                .canonicalize()?;
+            if !args.coordinator_ip.is_private()
+                || matches!(args.coordinator_ip.octets()[3], 0 | 255)
+            {
+                return Err("expected a private LAN host address".into());
+            }
+            create_network(&args, dir, &mut rng)?;
+            // Transfer with an empty inventory. Existing APs must always have
+            // their original authenticated floors. First issuance follows below.
+            if !std::process::Command::new(host)
+                .arg("transfer")
+                .arg(dir)
+                .arg(hex(&args.coordinator_eui.to_be_bytes()))
+                .arg(args.coordinator_ip.to_string())
+                .status()?
+                .success()
+            {
+                return Err("standalone initialization failed".into());
+            }
+        } else if !dir.try_exists()? {
             if args.hub_radio_eui.is_some() || args.importer.is_some() {
                 return Err("Slot 2 and --importer require an existing fabric".into());
             }
@@ -411,6 +454,7 @@ mod tests {
         let args = |eui: &str, nwk: u16| Args {
             fabric: Some(dir.clone()),
             importer: None,
+            new_standalone: false,
             hub_radio_eui: None,
             probed_ap_eui: None,
             output: dir.join(eui),
@@ -422,6 +466,14 @@ mod tests {
         };
         let first = "0011223344556688";
         let next = "00112233445566aa";
+        let mut fresh = args(first, 0x1234);
+        fresh.new_standalone = true;
+        fresh.importer = Some(std::env::current_exe().unwrap());
+        fresh.coordinator_ip = Ipv4Addr::new(10, 2, 3, 4);
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        assert!(provision(fresh).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir(&dir).unwrap();
         let mut bad = args(first, 0x1234);
         bad.output = dir.join("ap");
         assert!(provision(bad).is_err());
@@ -518,6 +570,7 @@ mod tests {
         let args = || Args {
             fabric: None,
             importer: None,
+            new_standalone: false,
             hub_radio_eui: None,
             probed_ap_eui: None,
             output: dir.clone(),

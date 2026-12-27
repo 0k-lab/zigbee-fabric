@@ -32,6 +32,16 @@ pub(crate) struct Store {
     replay: Replay,
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // The lock belongs to this owner. Closing the file alone can leave
+        // it held by a transient duplicate across a concurrent fork/exec.
+        if let Err(error) = self.directory.unlock() {
+            let _ = writeln!(io::stderr(), "Coordinator directory unlock failed: {error}");
+        }
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid coordinator state")
 }
@@ -195,6 +205,18 @@ impl Store {
                 {
                     return Err(invalid());
                 }
+                // LinkKey rows are indexed by peer. Only a replacement key
+                // may start a new receive counter for that peer.
+                (
+                    Persisted::LinkKey {
+                        key: old_key,
+                        rx_counter: a,
+                        ..
+                    },
+                    Persisted::LinkKey {
+                        key, rx_counter: b, ..
+                    },
+                ) if key == old_key && b < a => return Err(invalid()),
                 _ => {}
             }
             *old = row;
@@ -229,21 +251,6 @@ impl Storage {
             limits,
         })
     }
-
-    pub(crate) fn ingress(
-        &self,
-        events: Option<tokio::sync::broadcast::Sender<fabric_wire::IngressPayload>>,
-    ) -> impl Fn(Option<ziggurat_ieee_802154::types::Eui64>, &[u8]) -> bool + Send + Sync + 'static
-    {
-        let owner = Arc::downgrade(&self.inner);
-        move |peer, psdu| {
-            let Some(store) = owner.upgrade() else {
-                return false;
-            };
-            let mut locked = store.lock().unwrap();
-            require_durable(locked.receive_from(psdu, peer.zip(events.as_ref())))
-        }
-    }
 }
 
 impl Nvram for Storage {
@@ -261,6 +268,8 @@ impl Nvram for Storage {
         let mut store = self.inner.lock().unwrap();
         let entries = store.entries.clone();
         require_durable(store.filter_routes(|_| false));
+        #[cfg(feature = "linux-ap")]
+        let entries = router::with_backbone_route(entries);
         entries
     }
 

@@ -91,6 +91,29 @@ fn all_rows_roundtrip_and_detect_corruption() {
     assert!(codec::decode(&duplicate).is_none());
 }
 
+#[test]
+fn store_releases_lock_even_with_a_duplicated_directory_handle() {
+    let f = Fixture::new();
+    let dir = f.path();
+    let first = Store::create(&dir, vec![P::NwkFrameCounter(42)]).unwrap();
+    // A process being spawned can still hold a duplicate until exec.
+    let inherited = first.directory.try_clone().unwrap();
+    assert_eq!(
+        Store::open(&dir).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(first);
+    let second = Store::open(&dir).unwrap();
+    assert!(matches!(second.entries(), [P::NwkFrameCounter(42)]));
+    drop(inherited);
+    assert_eq!(
+        Store::open(&dir).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(second);
+    Store::open(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn durable_updates_and_single_owner() {
     let fixture = Fixture::new();
@@ -140,6 +163,39 @@ async fn durable_updates_and_single_owner() {
     reopened.erase_all().await;
     drop(reopened);
     assert!(Store::open(&dir).unwrap().entries().is_empty());
+}
+
+#[test]
+fn retained_link_key_cannot_lose_its_replay_floor_on_restart() {
+    let fixture = Fixture::new();
+    let dir = fixture.path();
+    let link = |peer, key, rx_counter| P::LinkKey {
+        ieee: Eui64([peer; 8]),
+        key: Key([key; 16]),
+        rx_counter,
+    };
+    let mut store = Store::create(&dir, vec![link(2, 7, 10)]).unwrap();
+    store.upsert(link(2, 7, 12)).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir).unwrap();
+    let saved = fs::read(dir.join(STATE)).unwrap();
+    for stale in [11, 0] {
+        assert!(store.upsert(link(2, 7, stale)).is_err());
+        assert_eq!(fs::read(dir.join(STATE)).unwrap(), saved);
+    }
+    assert!(matches!(
+        store.entries(),
+        [P::LinkKey { rx_counter: 12, .. }]
+    ));
+    store.upsert(link(2, 7, 12)).unwrap();
+    store.upsert(link(3, 7, 1)).unwrap();
+    store.upsert(link(2, 8, 0)).unwrap();
+    drop(store);
+    assert!(matches!(
+        Store::open(&dir).unwrap().entries(),
+        [P::LinkKey { key, rx_counter: 0, .. }, P::LinkKey { rx_counter: 1, .. }]
+            if key.0 == [8; 16]
+    ));
 }
 
 #[test]
@@ -347,6 +403,66 @@ fn replay_is_authenticated_and_scoped_to_sender_and_key() {
     .unwrap();
     assert!(!db.receive(&secured(2, 18, &first, 1)).unwrap());
     assert!(db.receive(&secured(2, 19, &first, 1)).unwrap());
+}
+
+#[test]
+fn concurrent_replay_floors_survive_sigkill() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+    use ziggurat_sim::network::CREDENTIALS;
+
+    const MODE: &str = "FABRIC_REPLAY_CRASH_TEST";
+    if let Ok(mode) = std::env::var(MODE) {
+        // Separate processes also isolate the simulator's crypto backend.
+        let dir = Path::new("store");
+        let packet = |id, n| secured(id, n, &CREDENTIALS.network_key, 0);
+        if mode == "write" {
+            crate::tests::create_pan(dir);
+            let db = storage(Store::open(dir).unwrap());
+            let receive = db.ingress(None);
+            std::thread::scope(|scope| {
+                for worker in 0..4 {
+                    let receive = &receive;
+                    let packet = &packet;
+                    scope.spawn(move || {
+                        for n in 1..=4 {
+                            for id in (2 + worker..66).step_by(4) {
+                                assert!(receive(None, &packet(id, n)));
+                            }
+                        }
+                    });
+                }
+            });
+            // SAFETY: send SIGKILL only to this test child, still holding
+            // its owner lock. No shutdown handler or destructor can flush.
+            unsafe { libc::raise(libc::SIGKILL) };
+            panic!("SIGKILL returned");
+        }
+        assert_eq!(mode, "recover");
+        let mut db = Store::open(dir).unwrap();
+        assert_eq!(db.replay.len(), 64);
+        for id in 2..66 {
+            for n in 1..=4 {
+                assert!(!db.receive(&packet(id, n)).unwrap());
+            }
+            assert!(db.receive(&packet(id, 5)).unwrap());
+        }
+        return;
+    }
+    let fixture = Fixture::new();
+    let run = |mode| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::concurrent_replay_floors_survive_sigkill",
+            ])
+            .env(MODE, mode)
+            .current_dir(&fixture.0)
+            .status()
+            .unwrap()
+    };
+    assert_eq!(run("write").signal(), Some(libc::SIGKILL));
+    assert!(run("recover").success());
 }
 
 #[test]
@@ -632,15 +748,26 @@ fn ingress_only_publishes_durable_authenticated_arrivals() {
     };
     let mut bad = packet(5);
     *bad.last_mut().unwrap() ^= 1;
-    assert!(!db.receive_from(&bad, tap).unwrap());
-    assert!(db.receive_from(&[2, 0, 37], tap).unwrap()); // unsecured MAC ACK
-    assert!(db.receive_from(&packet(4), None).unwrap()); // no Ethernet peer
+    let ack = [2, 0, 37]; // unsecured MAC ACK
+    assert_eq!(
+        db.receive_frames(&[&bad, &ack], tap).unwrap(),
+        [false, true]
+    );
+    assert!(db.receive(&packet(4)).unwrap()); // no Ethernet peer
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
-    assert!(db.receive_from(&packet(5), tap).unwrap());
+    // Later frames in the same commit must see the updated floor.
+    assert_eq!(
+        db.receive_frames(&[&packet(5), &packet(5), &packet(4), &bad], tap)
+            .unwrap(),
+        [true, false, false, false]
+    );
     let event = rx.try_recv().unwrap();
     assert_eq!((event.ap, event.source, event.sequence), (ap, Nwk(2), 4));
-    assert!(!db.receive_from(&packet(5), tap).unwrap());
+    assert!(!db.receive(&packet(5)).unwrap());
     fs::rename(&dir, fixture.0.join("moved")).unwrap();
-    assert!(db.receive_from(&packet(6), tap).is_err());
+    assert!(
+        db.receive_frames(&[&packet(6), &ack, &packet(7)], tap)
+            .is_err()
+    );
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }

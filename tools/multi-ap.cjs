@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {spawn, spawnSync, execFileSync} = require("node:child_process");
 const {once} = require("node:events");
+const {monitorEventLoopDelay} = require("node:perf_hooks");
 const {setTimeout: sleep} = require("node:timers/promises");
 const dgram = require("node:dgram");
 const net = require("node:net");
@@ -12,18 +13,21 @@ const Adapter = require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cj
 const count = Number(process.argv[2]);
 const devices = Number(process.argv[3] ?? 0);
 const rounds = Number(process.argv[4] ?? 1);
+const standalone = process.argv[5] === "--standalone";
 assert(Number.isInteger(rounds) && rounds >= 1 && rounds <= 127 && (devices || rounds === 1));
 const base = 0x3140;
-assert(Number.isInteger(count) && (count >= 3 || (count === 1 && !devices)) && base + count < 0xfff8);
+assert(Number.isInteger(count) && base + count < 0xfff8);
+assert(standalone ? count >= 2 && devices > 0 : count >= 3 || (count === 1 && !devices));
 assert(Number.isInteger(devices) && devices >= 0 && devices * count <= base,
     "Use distinct synthetic device addresses below the AP range");
 const root = fs.mkdtempSync("/tmp/test-");
 const dir = root+"/path1";
-const pin = "0200000000000abc";
+let pin = "0200000000000abc";
 const url = "ws://127.0.0.1:9999";
-const bin = "/srv/ziggurat";
+const bin = standalone ? "/srv/fabric-coordinator" : "/srv/ziggurat";
 const port = 19790;
-const args = ["--fabric",dir,"--coordinator-eui",pin,"--zloe-security","psk","--zloe-port",String(port),
+const args = standalone ? ["serve",dir,String(port),"9999"] :
+    ["--fabric",dir,"--coordinator-eui",pin,"--zloe-security","psk","--zloe-port",String(port),
     "--listen","127.0.0.1:9999","--log-level","info"];
 const aps = [];
 const read = name => fs.readFileSync(dir+"/"+name);
@@ -35,15 +39,26 @@ async function provision(i,mixed) {
     const id = "020000000001" + hex(i);
     const nwk = base + i;
     const output = mixed ?? dir+"/"+id;
-    execFileSync("/srv/zloe-provision",[...(mixed ? [] : ["--fabric",dir]),"--output",output,
-        "--coordinator-eui",pin,"--coordinator-ip",mixed ? "10.0.0.1" : "127.0.0.1","--channel","25",
-        "--router-eui",id,"--router-nwk",hex(nwk)]);
+    let key;
+    if (standalone) {
+        // Same synthetic, unused ZLS2 session as coordinator/src/tests.rs.
+        fs.mkdirSync(output,{mode:0o700});
+        key = crypto.randomBytes(32);
+        const state = Buffer.concat([key, Buffer.alloc(32)]);
+        state.writeBigUInt64BE(BigInt(i),32);
+        fs.writeFileSync(output+"/linux.state",state,{mode:0o600,flag:"wx"});
+    } else {
+        execFileSync("/srv/zloe-provision",[...(mixed ? [] : ["--fabric",dir]),"--output",output,
+            "--coordinator-eui",pin,"--coordinator-ip",mixed ? "10.0.0.1" : "127.0.0.1","--channel","25",
+            "--router-eui",id,"--router-nwk",hex(nwk)]);
+        key = fs.readFileSync(output+"/backbone.key");
+    }
     const socket = dgram.createSocket("udp4");
     socket.bind(0,"127.0.0.1");
     await once(socket,"listening");
-    const key = fs.readFileSync(output+"/backbone.key");
+    if (standalone) args.push(id,hex(nwk),String(socket.address().port),output+"/linux.state");
     const ap = {id,nwk,socket,key,row:id+" 127.0.0.1:"+socket.address().port+"\n",acks:new Map(),ackCount:0,tx:0};
-    if (i === 1) ap.firstState = fs.readFileSync(output+"/linux.state");
+    if (!standalone && i === 1) ap.firstState = fs.readFileSync(output+"/linux.state");
     socket.on("message", wire => {
         const aad = wire.subarray(0,23);
         assert.equal(aad.subarray(0,5).toString(),"ZLS2\x02");
@@ -88,8 +103,8 @@ function packet(ap,as,frame,seq=ap.tx+1) {
 }
 const probe = (ap, as=ap) => packet(ap,as);
 const send = (ap,wire) => ap.socket.send(wire,port,"127.0.0.1");
-async function until(check,label) {
-    for (let i=0;i<100;i++) {
+async function until(check,label,attempts=100) {
+    for (let i=0;i<attempts;i++) {
         if (await check()) return;
         await sleep(50);
     }
@@ -137,7 +152,7 @@ function latency(times) {
     return {p50_ms:p(0.5),p95_ms:p(0.95),max_ms:p(1)};
 }
 const udp = table => table.split("\n").map(row=>row.trim().split(/\s+/))
-    .find(fields=>fields[1]==="00000000:"+hex(port).toUpperCase());
+    .find(fields=>fields[1]===(standalone?"0100007F:":"00000000:")+hex(port).toUpperCase());
 
 // Compete for durable writes on the same disposable volume. Bound the file to
 // one page. The sampled Linux socket backlog excludes user-space queues.
@@ -147,7 +162,8 @@ async function withPressure(work) {
     const throttled = ()=>Number(group("cpu.stat").match(/^nr_throttled (\d+)/m)[1]);
     const before=throttled();
     const file=await fs.promises.open(root+"/load","wx",0o600);
-    const page=Buffer.alloc(4096), times=[];
+    const loop=monitorEventLoopDelay({resolution:5});
+    const page=Buffer.alloc(4096), times=[], syncs=[];
     let done=false, peak=0;
     async function writer() {
         try {
@@ -156,16 +172,22 @@ async function withPressure(work) {
                 const start=performance.now();
                 const {bytesWritten}=await file.write(page,0,page.length,0);
                 assert.equal(bytesWritten,page.length);
+                const written=performance.now();
                 await file.sync();
-                times.push(performance.now()-start);
+                const end=performance.now();
+                times.push(end-start);
+                syncs.push(end-written);
                 const socket=udp(await fs.promises.readFile("/proc/net/udp","utf8"));
                 peak=Math.max(peak,parseInt(socket[4].split(":")[1],16));
                 await sleep(5);
             }
         } finally { await file.close(); }
     }
+    loop.enable();
     await Promise.all([writer(),work().finally(()=>{done=true;})]).finally(()=>{
+        loop.disable();
         console.log("Pressure",JSON.stringify({writes:times.length,write_sync:latency(times),
+            sync_wait:latency(syncs),loop_p95_ms:loop.percentile(95)/1e6,loop_max_ms:loop.max/1e6,
             sampled_rx_peak_bytes:peak,throttled_periods:throttled()-before,
             cpu_max:group("cpu.max"),memory_limit:Number(group("memory.max")),
             memory_peak:Number(group("memory.peak"))}));
@@ -215,7 +237,6 @@ async function load(key,tsn,pressure) {
     }));
     // Keep observing for late or duplicate reports. Record actual arrival times.
     await sleep(500);
-    client.off("zclPayload",observe);
     const items = [...reports.values()];
     const acked = items.filter(r=>r.ap.acks.has(r.seq));
     const delivered = items.filter(r=>r.arrival);
@@ -229,9 +250,20 @@ async function load(key,tsn,pressure) {
         reports_per_s:delivered.length ? Math.round(delivered.length*1000/elapsed) : 0,
         adapter:latency(delivered.map(r=>r.arrival-r.sent)),
         missing_acks:items.length-acked.length,
+        // Timers can fire late under CPU pressure. Count wall-clock outliers
+        // independently of whether the third timer actually expired.
+        acks_over_150_ms:acked.filter(r=>r.ap.acks.get(r.seq)-r.sent>150).length,
         transport:latency(acked.map(r=>r.ap.acks.get(r.seq)-r.sent)),
         burst:burst.length, burst_acks:burst.filter((_,i)=>hot.acks.has(first+i)).length
     }));
+    // Preserve the failed verdict above even if the coordinator catches up.
+    if (delivered.length < items.length || acked.length < items.length) {
+        await sleep(2000);
+        console.log("Late arrivals",JSON.stringify({tsn,extra_ms:2000,
+            reports:items.filter(r=>r.arrival).length-delivered.length,
+            acks:items.filter(r=>r.ap.acks.has(r.seq)).length-acked.length}));
+    }
+    client.off("zclPayload",observe);
     assert(client.ready,"Adapter disconnected during load");
     assert.equal(delivered.length,items.length,"Missing ZCL reports from healthy APs");
     assert.equal(acked.length,items.length,"Missing transport ACKs from healthy APs");
@@ -260,7 +292,7 @@ async function start() {
             socket.once("connect",()=>{socket.destroy(); resolve(true);});
             socket.once("error",()=>resolve(false));
         });
-    },"managed startup");
+    },"managed startup",standalone ? 400 : 100); // Allow the APS duplicate cache to expire.
     client = new Adapter(network,{path:url,adapter:"ziggurat"},null,{});
     assert.equal(await client.start(),"resumed");
     assert.equal(await client.getCoordinatorIEEE(),"0x"+pin);
@@ -280,16 +312,16 @@ function rejectStart(argv,reason) {
 }
 function configureClient(config) {
     const conf = Object.fromEntries(config.toString().trim().split("\n").map(row=>row.split("=")));
-    ext = le(conf.epid);
-    network = {panID:parseInt(conf.pan,16),extendedPanID:[...ext],networkKey:Array(16).fill(0),channelList:[25]};
-    Object.assign(process.env,{ZIGGURAT_LIGHTING:"1",ZIGGURAT_EXPECTED_IEEE:"0x"+pin,
-        ZIGGURAT_URL:url,ZIGGURAT_PAN_ID:String(network.panID),ZIGGURAT_EXT_PAN_ID:ext.toString("hex")});
+    setNetwork(parseInt(conf.pan,16),le(conf.epid));
     return Buffer.from(conf.key,"hex");
 }
-async function checkBridge() {
-    const mqtt = spawn(process.execPath,["-e","require('./mqtt.test.cjs')"],{stdio:"inherit"});
-    assert.equal((await once(mqtt,"exit"))[0],0);
+function setNetwork(panID,extended) {
+    ext = extended;
+    network = {panID,extendedPanID:[...ext],networkKey:Array(16).fill(0),channelList:[25]};
+    Object.assign(process.env,{ZIGGURAT_LIGHTING:"1",ZIGGURAT_EXPECTED_IEEE:"0x"+pin,
+        ZIGGURAT_URL:url,ZIGGURAT_PAN_ID:String(network.panID),ZIGGURAT_EXT_PAN_ID:ext.toString("hex")});
 }
+const checkBridge = require("./mqtt.test.cjs");
 
 // A synthetic fenced export. No external state paths or live inputs.
 async function handover() {
@@ -383,7 +415,75 @@ async function handover() {
     console.log("Single-AP mixed handover, advancing leases, both replay checks and fresh report OK");
 }
 
+async function exerciseLoad(key) {
+    await withPressure(async()=>{
+        for (let i=0;i<rounds;i++) {
+            await load(key,2*i+1,false);
+            await load(key,2*i+2,true);
+        }
+    });
+}
+
+function initStandalone() {
+    execFileSync(bin,["init",dir,"25"]);
+    // Read only this newly generated fixture. Check the FABN2 empty replay
+    // table and initial row tags before using its random PAN and key.
+    const state = read("pan.state");
+    assert(state.subarray(0,5).equals(Buffer.from("FABN\x02")) && state.readUInt32LE(5)===0);
+    let offset = 9;
+    function row(tag,length) {
+        assert(state[offset++]===tag && offset+length<=state.length,"Unexpected initial PAN format");
+        const value = state.subarray(offset,offset+length);
+        offset += length;
+        return value;
+    }
+    assert(row(1,1)[0]===0 && row(2,1)[0]===0); // coordinator at depth zero
+    const pan = row(3,2).readUInt16LE();
+    const epid = row(4,8);
+    assert(row(5,2).readUInt16LE()===0);
+    pin = Buffer.from(row(6,8)).reverse().toString("hex");
+    setNetwork(pan,epid);
+    const active = row(7,17);
+    assert(active[0]===0);
+    return active.subarray(1);
+}
+
+async function localEndpoints() {
+    const query = (cluster,...body)=>client.sendZdo("0x"+pin,0,cluster,Buffer.from([0,...body]),false);
+    assert.deepEqual(await query(5,0,0),[0,{nwkAddress:0,endpointList:[1]}]);
+    assert.deepEqual(await query(4,0,0,1),[0,{nwkAddress:0,length:8,endpoint:1,
+        profileId:260,deviceId:8,deviceVersion:0,inClusterList:[],outClusterList:[]}]);
+    assert.equal((await query(4,0,0,0))[0],0x82); // INVALID_EP
+    assert.equal((await query(4,0,0,2))[0],0x83); // NOT_ACTIVE
+    for (const fields of [[5,0],[5,0,0,0],[5,1,0],[4,0,0],[4,0,0,1,0],[4,1,0,1]])
+        await assert.rejects(query(...fields),/command 48 status 1$/);
+}
+
+async function standaloneLoad() {
+    const key = initStandalone();
+    for (let i=1;i<=count;i++) await provision(i);
+    await start();
+    await inventory(aps);
+    await localEndpoints();
+    await Promise.all(aps.map(ping));
+    const last = await ping(aps[0]);
+    console.log("Standalone coordinator, authenticated APs",aps.length);
+    await exerciseLoad(key);
+    await checkBridge(async()=>{
+        await stop();
+        const restart=performance.now();
+        await start();
+        await inventory(aps);
+        await denied(aps[0],last);
+        await Promise.all(aps.map(ping));
+        console.log("Standalone SIGKILL restart, replay rejection and all AP probes, ms",
+            Math.round(performance.now()-restart));
+    });
+    await stop();
+}
+
 async function run() {
+    if (standalone) return standaloneLoad();
     if (count === 1) return handover();
     await provision(1);
     const initial = read("coordinator.snapshot");
@@ -436,12 +536,7 @@ async function run() {
     await denied(aps[0],old);
     const last = await ping(aps[0]);
     console.log("Rejected duplicate, spoof, replay and revoked AP. Healthy peer and re-enrollment OK");
-    if (devices) await withPressure(async()=>{
-        for (let i=0;i<rounds;i++) {
-            await load(key,2*i+1,false);
-            await load(key,2*i+2,true);
-        }
-    });
+    if (devices) await exerciseLoad(key);
     await checkBridge();
     await stop();
     const restart=performance.now();

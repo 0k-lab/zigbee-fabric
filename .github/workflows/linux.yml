@@ -1,0 +1,108 @@
+name: Linux alpha
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v0.1.0-alpha.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan history for credentials
+        if: matrix.arch == 'amd64'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o scan.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scan.tgz' | sha256sum -c -
+          tar -xzf scan.tgz gitleaks
+          ./gitleaks git --redact=100 --log-opts=--all "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Prepare locked build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools libmbedtls-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path coordinator/Cargo.toml
+      - name: Test clients and standalone host
+        run: |
+          sh tools/test-client.sh
+          cargo test --locked --offline -p ziggurat-server --bin zloe-provision
+          cargo test --locked --offline --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml
+          python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer
+          sh firmware/esp32-slzb/test-host.sh
+          export MBEDTLS_INCLUDE=/usr/include
+          MBEDCRYPTO_LIB=$(cc -print-file-name=libmbedcrypto.a)
+          export MBEDCRYPTO_LIB
+          sh tools/test-compat.sh
+      - name: Build package and run isolated smoke test
+        run: sh tools/package-linux.sh ${{ matrix.arch }}
+      - name: Test AP registry and backup against release binaries
+        env:
+          FABRIC_IMPORTER: ${{ github.workspace }}/coordinator/target/${{ matrix.target }}/release/fabric-coordinator
+          FABRIC_PROVISIONER: ${{ github.workspace }}/target/${{ matrix.target }}/release/zloe-provision
+        run: python3 -B tools/test_ap_registry.py -v
+      - name: Collect project and client sources
+        if: matrix.arch == 'amd64' && github.event_name == 'push' && github.ref_type == 'tag'
+        run: sh tools/package-sources.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: linux-${{ matrix.arch }}
+          path: build/release/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: linux
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: release
+      - name: Create unpublished alpha draft
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.0-alpha\.[0-9]+$ ]] || exit 1
+          files=(zigbee-fabric-linux-{amd64,arm64}.tar.gz zigbee-fabric-source.tar.gz
+                 zigbee2mqtt-2.14.4-source.tar.gz zigbee2mqtt-windfront-2.15.5-source.tar.gz)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --prerelease --title "Zigbee Fabric $GITHUB_REF_NAME" \
+            --notes "Debian 13. Includes Zigbee2MQTT. Requires an existing MQTT broker. AP firmware is separate. Review licenses and guest tests before publication." \
+            SHA256SUMS "${files[@]}"

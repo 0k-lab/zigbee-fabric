@@ -258,15 +258,17 @@ async fn next_frame(rx: &mut impl Receiver<ziggurat_phy::RxFrame>) -> ziggurat_p
         .expect("simulated radio closed")
 }
 
-async fn wait_for_join(stack: &Stack, expected_parent: Nwk, child_eui: Eui64) {
+async fn wait_for_join(stack: &Stack, expected_parent: Nwk, child_eui: Eui64) -> Nwk {
     timeout(Duration::from_secs(3), async {
         loop {
             for event in stack.next_notifications().await {
-                if let ZigbeeNotification::DeviceJoined { ieee, parent, .. } = event
+                if let ZigbeeNotification::DeviceJoined {
+                    ieee, nwk, parent, ..
+                } = event
                     && ieee == child_eui
                 {
                     assert_eq!(parent, expected_parent);
-                    return;
+                    return nwk;
                 }
             }
         }
@@ -277,7 +279,7 @@ async fn wait_for_join(stack: &Stack, expected_parent: Nwk, child_eui: Eui64) {
             "node {:?} did not see {child_eui:?} via {expected_parent:?}",
             stack.state.network_address
         )
-    });
+    })
 }
 
 async fn wait_for_payload<P: RadioPhy>(
@@ -354,6 +356,16 @@ async fn poll_pending(
     );
 }
 
+async fn wait_for_permit(ap: &Stack) {
+    timeout(Duration::from_secs(4), async {
+        while ap.state.core.lock().permitting_joins_until.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("missing coordinator permit-join broadcast");
+}
+
 async fn join_child(
     coordinator: &Stack,
     satellite_a: &Stack,
@@ -361,8 +373,30 @@ async fn join_child(
     child_eui: Eui64,
     device_type: AssociationRequestDeviceType,
 ) -> Arc<Child> {
+    // Update Device and the key tunnel need a path in both directions.
+    // One timer tick cannot guarantee both routers have exchanged costs.
+    let ready = |a: &Stack, b: &Stack| {
+        a.state
+            .core
+            .lock()
+            .nib
+            .neighbors
+            .link(b.state.network_address)
+            .is_some_and(|link| {
+                link.eui64 == b.state.ieee_address
+                    && link.incoming_cost > 0
+                    && link.outgoing_cost > 0
+            })
+    };
+    timeout(3 * coordinator.tunables.link_status_period(), async {
+        while !ready(coordinator, satellite_a) || !ready(satellite_a, coordinator) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("no bidirectional link before permitting joins");
     coordinator.permit_joins(30, false);
-    sleep(Duration::from_millis(500)).await;
+    wait_for_permit(satellite_a).await;
     let child = associate(
         satellite_a,
         child_radio,
@@ -371,7 +405,10 @@ async fn join_child(
         fast_tunables(),
     )
     .await;
-    wait_for_join(coordinator, satellite_a.state.network_address, child_eui).await;
+    assert_eq!(
+        wait_for_join(coordinator, satellite_a.state.network_address, child_eui).await,
+        child.state.network_address
+    );
     child
 }
 
@@ -1373,13 +1410,13 @@ async fn move_child(
         child.radio.transmit(tx).await.unwrap(),
         ziggurat_phy::TxResult::Acked
     );
-    wait_for_join(new, destination, ieee).await;
+    assert_eq!(wait_for_join(new, destination, ieee).await, source);
     assert!(
         protocol::child_entries(new)
             .iter()
             .any(|e| e.ieee == ieee && e.nwk == source && !e.flags.rx_on_when_idle)
     );
-    wait_for_join(coordinator, destination, ieee).await;
+    assert_eq!(wait_for_join(coordinator, destination, ieee).await, source);
 }
 
 async fn concurrent_downlinks(
@@ -1498,13 +1535,29 @@ async fn managed_two_zones_join_and_exchange() {
             if offset == 2 {
                 coordinator.radio.replace_peers(registry.clone()).unwrap();
             }
+            let before = sleepy
+                .state
+                .core
+                .lock()
+                .nib
+                .nwk_security
+                .outgoing_frame_counter();
             let started = std::time::Instant::now();
             move_child(&medium, &coordinator, old, new, sleepy).await;
             exchange(&coordinator, new, sleepy, seq + offset).await;
             let recovery = started.elapsed();
             concurrent_downlinks(&coordinator, new, sleepy, awake, seq + offset).await;
+            assert!(!coordinator.trust_center_permitting_joins());
+            {
+                let core = sleepy.state.core.lock();
+                assert!(core.nib.nwk_security.network_key() == NETWORK_KEY);
+                assert!(core.nib.nwk_security.outgoing_frame_counter() > before);
+            }
+            let old_claim = protocol::child_entries(old)
+                .iter()
+                .any(|entry| entry.ieee == sleepy.state.ieee_address);
             eprintln!(
-                "cycle={cycle} destination={:?} recovery_ms={}",
+                "cycle={cycle} destination={:?} recovery_ms={} old_claim={old_claim}",
                 new.state.network_address,
                 recovery.as_millis()
             );
@@ -1570,13 +1623,7 @@ async fn pilot_ap_peer() {
     }
     let mut zones = Vec::new();
     for (index, (ap, radio, kind)) in aps.into_iter().enumerate() {
-        timeout(Duration::from_secs(4), async {
-            while ap.state.core.lock().permitting_joins_until.is_none() {
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("missing coordinator permit-join broadcast");
+        wait_for_permit(&ap).await;
         let child = associate(
             &ap,
             radio,

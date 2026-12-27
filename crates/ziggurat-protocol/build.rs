@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use time::{macros::format_description, OffsetDateTime};
 
 fn git(args: &[&str]) -> Option<String> {
     // Git must not rewrite the index we watch, or every build would rerun this script
@@ -57,11 +57,15 @@ fn main() {
         git(&["log", "-1", "--format=%ct"])
     });
     let datetime = match epoch {
-        Some(epoch) => DateTime::from_timestamp(epoch.parse().unwrap(), 0).unwrap(),
-        None => Utc::now(),
+        Some(epoch) => OffsetDateTime::from_unix_timestamp(epoch.parse().unwrap()).unwrap(),
+        None => OffsetDateTime::now_utc(),
     };
     println!(
         "cargo:rustc-env=ZIGGURAT_BUILD_DATETIME={}",
-        datetime.format("%b %e %Y %H:%M:%S")
+        datetime
+            .format(format_description!(
+                "[month repr:short] [day padding:space] [year] [hour]:[minute]:[second]"
+            ))
+            .unwrap()
     );
 }

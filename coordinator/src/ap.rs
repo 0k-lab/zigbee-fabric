@@ -5,6 +5,7 @@ mod enrollment;
 #[path = "../../crates/ziggurat-server/src/slot2_uart.rs"]
 mod slot2_uart;
 
+use crate::store::router::RouteCheckpoint;
 use crate::{Error, Storage, Store, store};
 use clap::Parser;
 use fabric_rcp::{ApIdentity, SpinelPhy};
@@ -23,6 +24,7 @@ use ziggurat_ieee_802154::types::Nwk;
 use ziggurat_phy::RadioPhy;
 
 type Phy = ZloePhy<SpinelPhy<TokioRuntime>>;
+type Driver<P> = Ziggurat<ZloePhy<P>, TokioRuntime, Storage>;
 
 #[derive(Parser)]
 struct Options {
@@ -39,44 +41,27 @@ struct Options {
 pub(crate) fn driver<P: RadioPhy>(
     phy: Arc<ZloePhy<P>>,
     db: Store,
-) -> Result<Ziggurat<ZloePhy<P>, TokioRuntime, Storage>, Error> {
+) -> Result<(Driver<P>, RouteCheckpoint), Error> {
     let store = Storage::arm(db)?;
+    let routes = store.ap_routes();
     phy.set_ingress_guard(store.ingress(None))?;
-    Ok(Ziggurat::new(
-        phy,
-        TokioSpawner::default(),
-        Application::default,
-        |_| store,
+    Ok((
+        Ziggurat::new(phy, TokioSpawner::default(), Application::default, |_| {
+            store
+        }),
+        routes,
     ))
 }
 
-// Router neighbors are relearned through periodic link status. Preserve
-// confirmed one-hop paths for the first replies after a planned restart.
-// Storage::load consumes these hints once. Never force sleepy children
-// onto direct routes or bypass the indirect queue.
+// Take a final snapshot after the driver stops changing its tables.
 pub(crate) async fn shutdown<P: RadioPhy>(
-    z: &Ziggurat<ZloePhy<P>, TokioRuntime, Storage>,
+    z: &Driver<P>,
+    routes: &RouteCheckpoint,
 ) -> Result<(), Error> {
     let stack = z.stack();
     z.shutdown().await?;
     if let Some(stack) = stack {
-        let routes = stack
-            .state
-            .core
-            .lock()
-            .nib
-            .neighbors
-            .entries()
-            .filter(|n| n.is_in_link_status() && (1..=7).contains(&n.outgoing_cost))
-            .map(|n| crate::Row::Route {
-                destination: n.network_address,
-                next_hop: n.network_address,
-                path_cost: n.outgoing_cost,
-            })
-            .collect::<Vec<_>>();
-        for route in routes {
-            z.write(route).await?;
-        }
+        routes.save(&stack)?;
     }
     Ok(())
 }
@@ -86,7 +71,7 @@ async fn operate(phy: &Arc<Phy>, db: Store, kit: &enrollment::Args) -> Result<()
     radio.verify_idle().await?;
     radio.diagnostics().await?;
     ApIdentity::new(kit.factory_eui, kit.ap_eui)?.check(radio.hw_address().await?, kit.ap_eui)?;
-    let z = driver(phy.clone(), db)?;
+    let (z, routes) = driver(phy.clone(), db)?;
     let serve = async {
         let result = async {
             timeout(Duration::from_secs(25), z.start()).await??;
@@ -96,9 +81,11 @@ async fn operate(phy: &Arc<Phy>, db: Store, kit: &enrollment::Args) -> Result<()
             let mut count = 0;
             loop {
                 ticks.tick().await;
-                if radio.access_point_failed() || z.stack().is_none() {
+                if radio.access_point_failed() {
                     return Err::<(), Error>("AP stack or radio fault".into());
                 }
+                let stack = z.stack().ok_or("AP stack stopped")?;
+                routes.save(&stack)?;
                 if count == 0 {
                     println!("AP_HEALTH {}", phy.stats().ok_or("missing transport")?);
                 }
@@ -109,7 +96,7 @@ async fn operate(phy: &Arc<Phy>, db: Store, kit: &enrollment::Args) -> Result<()
             }
         }
         .await;
-        let stopped = timeout(Duration::from_secs(8), shutdown(&z)).await;
+        let stopped = timeout(Duration::from_secs(8), shutdown(&z, &routes)).await;
         timeout(Duration::from_secs(20), radio.stop_access_point()).await??;
         println!("AP_IDLE");
         result?;

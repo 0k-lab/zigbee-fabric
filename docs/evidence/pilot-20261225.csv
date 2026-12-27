@@ -1,0 +1,13 @@
+window_end_utc,device,complete_surveys,incomplete_surveys,frames,joins_or_rejoins,leaves,neighbor_table_failures,last_next_hop
+2026-12-16T20:07:51Z,Original plug,288,0,278,0,0,0,Slot 2
+2026-12-16T20:07:51Z,Zbeacon plug,288,0,903,0,0,0,unknown
+2026-12-16T20:07:51Z,LED controller,288,0,12,0,0,0,unknown
+2026-12-16T20:07:51Z,Two-channel switch,288,0,354,0,0,,unknown
+2026-12-16T20:07:51Z,Single switch,288,0,36,2,0,,unknown
+2026-12-16T20:07:51Z,TS0201,288,0,111,0,0,,unknown
+2026-12-25T15:29:33Z,Original plug,0,288,271,0,0,0,SLZB
+2026-12-25T15:29:33Z,Zbeacon plug,0,288,885,0,0,0,SLZB
+2026-12-25T15:29:33Z,LED controller,0,288,0,0,0,1,SLZB
+2026-12-25T15:29:33Z,Two-channel switch,0,288,310,0,0,,unknown
+2026-12-25T15:29:33Z,Single switch,0,288,19,2,0,,unknown
+2026-12-25T15:29:33Z,TS0201,0,288,105,0,0,,SLZB

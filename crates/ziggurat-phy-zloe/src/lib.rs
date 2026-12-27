@@ -325,7 +325,7 @@ impl Group {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Identity {
     eui64: Eui64,
     nwk: Nwk,
@@ -350,7 +350,7 @@ struct Shared {
     #[cfg(public_phy)]
     observers: Vec<(mpsc::Sender<RxFrame>, u64)>,
     #[cfg(public_phy)]
-    ingress: Option<Box<dyn Fn(Option<Eui64>, &[u8]) -> bool + Send + Sync>>,
+    ingress: Option<Arc<dyn Fn(Option<Eui64>, &[u8]) -> bool + Send + Sync>>,
     mdns_fullname: Option<String>,
     /// Coordinators seen on the backbone (mDNS `role=coordinator`), kept even before
     /// we have an identity of our own: satellites bootstrap from them
@@ -376,14 +376,7 @@ impl Shared {
     // Reserve the driver's queue first, then validate once for every
     // listener. A lagging diagnostic client cannot stall a device poll.
     #[cfg(public_phy)]
-    fn accept(&mut self, peer: Option<Eui64>, frame: &RxFrame) -> bool {
-        if self
-            .ingress
-            .as_ref()
-            .is_some_and(|accept| !accept(peer, &frame.psdu))
-        {
-            return false;
-        }
+    fn observe(&mut self, frame: &RxFrame) {
         self.observers
             .retain_mut(|(tx, dropped)| match tx.try_send(frame.clone()) {
                 Ok(()) => true,
@@ -394,7 +387,6 @@ impl Shared {
                     true
                 }
             });
-        true
     }
 
     /// What frames from a backbone peer report: a datagram arrived, so the link works,
@@ -547,6 +539,7 @@ impl LinkSocket {
         self: &Arc<Self>,
         shared: Arc<Mutex<Shared>>,
         pending: Arc<Pending>,
+        workers: Arc<tokio::sync::Semaphore>,
         from: SocketAddr,
         generation: u64,
     ) -> mpsc::Sender<Vec<u8>> {
@@ -555,14 +548,20 @@ impl LinkSocket {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
-                // Drain only datagrams already waiting. No batching delay on idle links.
-                let mut batch = Vec::new();
-                if rx.recv_many(&mut batch, CAPACITY).await == 0 {
-                    break;
+                let Some(first) = rx.recv().await else { break };
+                // Drain packets accumulated while other peers were writing.
+                // Never delay the first frame just to fill a batch.
+                let permit = workers.clone().acquire_owned().await.unwrap();
+                let mut batch = vec![first];
+                while batch.len() < CAPACITY
+                    && let Ok(next) = rx.try_recv()
+                {
+                    batch.push(next);
                 }
                 let Some(socket) = weak.upgrade() else { break };
                 let (link, state, requests) = (socket.clone(), shared.clone(), pending.clone());
                 let replies = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
                     link.receive_managed(&state, &requests, &mut batch, from, generation)
                 })
                 .await;
@@ -697,7 +696,7 @@ impl<P: RadioPhy> ZloePhy<P> {
         {
             return Err(std::io::Error::other("guard requires an idle managed PHY"));
         }
-        state.ingress = Some(Box::new(check));
+        state.ingress = Some(Arc::new(check));
         Ok(())
     }
 
@@ -1380,11 +1379,20 @@ fn process_datagram(
             };
             #[cfg(public_phy)]
             {
-                let state = &mut *shared;
-                let slot = state.rx_tx.as_ref()?.clone().try_reserve_owned().ok()?;
-                if !state.accept(Some(header.eui64), &frame) {
-                    return None;
+                let tx = shared.rx_tx.clone()?;
+                let slot = tx.try_reserve().ok()?;
+                if let Some(check) = shared.ingress.clone() {
+                    // Each managed peer has one FIFO. Its registry read lock
+                    // pins the binding through delivery. Let independent APs
+                    // commit together without holding the whole PHY lock.
+                    let accepted = parking_lot::MutexGuard::unlocked(&mut shared, || {
+                        check(Some(header.eui64), &frame.psdu)
+                    });
+                    if !accepted || shared.identity != Some(identity) || tx.is_closed() {
+                        return None;
+                    }
                 }
+                shared.observe(&frame);
                 slot.send(frame);
             }
             #[cfg(not(public_phy))]
@@ -1574,6 +1582,9 @@ impl Backbone {
         let pending = Arc::clone(&self.pending);
         let dual_stack = self.dual_stack;
         let secure = self.quic.is_some();
+        // Bound simultaneous filesystem commits across managed APs. One
+        // permit per batch lets a waiting peer run before a hot peer refills.
+        let workers = Arc::new(tokio::sync::Semaphore::new(12));
 
         tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
@@ -1601,7 +1612,13 @@ impl Backbone {
                     let registry = peers.read();
                     if let Some(entry) = registry.entries.get(&from) {
                         let tx = entry.inbox.get_or_init(|| {
-                            socket.inbox(shared.clone(), pending.clone(), from, entry.binding)
+                            socket.inbox(
+                                shared.clone(),
+                                pending.clone(),
+                                workers.clone(),
+                                from,
+                                entry.binding,
+                            )
                         });
                         if let Ok(slot) = tx.try_reserve() {
                             slot.send(buf[..len].to_vec());
@@ -2490,8 +2507,16 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                 }
                 let Ok(slot) = tx.reserve().await else { break };
                 #[cfg(public_phy)]
-                if !shared.lock().accept(None, &frame) {
-                    continue;
+                {
+                    let mut state = shared.lock();
+                    if state
+                        .ingress
+                        .as_ref()
+                        .is_some_and(|check| !check(None, &frame.psdu))
+                    {
+                        continue;
+                    }
+                    state.observe(&frame);
                 }
                 slot.send(frame);
             }
@@ -2798,6 +2823,57 @@ fn rand_u32() -> u32 {
 #[cfg(test)]
 mod peer_tests {
     use super::*;
+
+    #[cfg(public_phy)]
+    #[test]
+    fn ingress_releases_phy_and_rechecks_identity_before_delivery() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (observer, mut observed) = mpsc::channel(1);
+        let id = Identity {
+            eui64: Eui64([1; 8]),
+            nwk: Nwk(0),
+            epan: Eui64([3; 8]),
+            channel: 15,
+        };
+        let shared = Arc::new(Mutex::new(Shared {
+            identity: Some(id),
+            rx_tx: Some(tx),
+            observers: vec![(observer, 0)],
+            zls2: true,
+            ..Shared::default()
+        }));
+        let weak = Arc::downgrade(&shared);
+        shared.lock().ingress = Some(Arc::new(move |_, _| {
+            let phy = weak.upgrade().unwrap();
+            let mut state = phy.try_lock().expect("guard holds PHY lock");
+            state.identity = None;
+            true
+        }));
+        let mut data = WireHeader {
+            kind: KIND_DATA,
+            flags: FLAG_ACK_REQUEST,
+            seq: 1,
+            eui64: Eui64([2; 8]),
+            nwk: Nwk(2),
+            epan: id.epan,
+        }
+        .to_bytes();
+        data.extend_from_slice(&[0x41, 0x88, 1, 0x2b, 0x1a, 0, 0, 2, 0]);
+        let pending = Pending::default();
+        let from = ([127, 0, 0, 1], 9999).into();
+        let send = || process_datagram(&shared, &pending, &data, from, false);
+        assert!(send().is_none());
+        assert!(shared.lock().identity.is_none());
+        assert!(rx.try_recv().is_err() && observed.try_recv().is_err());
+
+        // The abandoned reservation did not mark this sequence delivered.
+        shared.lock().identity = Some(id);
+        shared.lock().ingress = Some(Arc::new(|_, _| true));
+        assert!(send().is_some());
+        assert!(send().is_some());
+        assert!(rx.try_recv().is_ok() && observed.try_recv().is_ok());
+        assert!(rx.try_recv().is_err() && observed.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn late_ack_survives_retry_and_cancel_releases_only_its_binding() {

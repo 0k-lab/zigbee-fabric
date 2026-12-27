@@ -1,8 +1,9 @@
-"""Offline amd64 smoke test. Synthetic PAN and loopback only."""
+"""Offline Linux smoke test. Synthetic PAN and loopback only."""
 import hashlib
 import io
 import json
 import os
+import platform
 from pathlib import Path
 import runpy
 import shlex
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 if [p.name for p in Path("/sys/class/net").iterdir()] != ["lo"]:
     raise SystemExit("Run in a network-isolated container")
@@ -23,7 +25,11 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     stage = root / "release"
     stage.mkdir()
-    app.unpack(stage)
+    with tarfile.open(source / "payload.tar", "r:") as archive:
+        for member in archive:
+            assert member.uid == member.gid == 0 and not member.uname and not member.gname, member.name
+            assert not any(k.startswith(("SCHILY.", "LIBARCHIVE.")) for k in member.pax_headers), member.name
+    app.unpack(stage, platform.machine())
     client = stage / "build/zigbee2mqtt"
     packages = json.loads((client / "package-lock.json").read_text())["packages"]
     for path, package in packages.items():
@@ -40,16 +46,44 @@ require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
                            router_eui="0200000000000002", router_ip="10.2.3.5", router_nwk="3141")
     app.provision(stage, pan, args)
     registry = [sys.executable, "-IB", stage / "bin/ap-registry.py", "--fabric", pan, "check"]
+    standalone = app.host_name(stage) == "fabric-coordinator"
+    if standalone:
+        host = stage / "bin/fabric-coordinator"
+        registry.extend(["--importer", host])
     subprocess.run(registry, check=True)
     assert (pan / "aps.txt").read_text() == f"v1\n{args.router_eui} 10.2.3.5:19790\n"
     assert (pan / args.router_eui / "peer.bin").read_bytes()[31:35] == bytes([10, 2, 3, 4])
+    assert "mosquitto" not in (stage / "ziggurat-z2m@.service").read_text()
+    args.mqtt_server = "mqtts://broker.example:8883"
+    args.mqtt_user = args.base_topic = None
+    assert app.mqtt_settings(args) == {"server": args.mqtt_server, "base_topic": "ziggurat_" + args.eui}
+    args.mqtt_server = "mqtt://127.0.0.1:28884"
+    args.mqtt_user = "fabric-test"
+    args.base_topic = "test/zigbee2mqtt"
+    def read_settings(password="synthetic", **changes):
+        values = SimpleNamespace(**(vars(args) | changes))
+        with patch("sys.stdin", io.StringIO(password + "\n")):
+            return app.mqtt_settings(values)
+    for bad in ({"mqtt_server": "mqtt://user:synthetic@localhost"}, {"mqtt_server": "http://localhost"},
+                {"mqtt_server": "mqtt://localhost:65536"}, {"mqtt_server": "mqtt://localhost/?user=x"},
+                {"base_topic": "test/#"}, {"base_topic": "homeassistant"}, {"password": ""},
+                {"password": "!secret synthetic"}):
+        try:
+            read_settings(**bad)
+        except SystemExit as error:
+            assert "synthetic" not in str(error)
+        else:
+            raise AssertionError("Invalid broker settings accepted")
+    mqtt_settings = read_settings()
     for enabled in (False, True):
-        config, acl = app.client_config(pan, args.eui, "synthetic", enabled)
+        config = app.client_config(pan, args.eui, mqtt_settings, enabled, standalone)
+        assert config["mqtt"] == {"server": args.mqtt_server, "base_topic": args.base_topic,
+                                  "user": args.mqtt_user, "password": "synthetic"}
+        assert config["serial"]["adapter"] == ("fabric" if standalone else "ziggurat")
         assert config["advanced"]["network_key"] == [0] * 16
-        assert bytes(config["advanced"]["ext_pan_id"]) == (pan / "coordinator.snapshot").read_bytes()[7:15]
-        assert config["homeassistant"]["enabled"] == enabled
-        assert ("user homeassistant" in acl) == enabled
-        assert not config["frontend"]["enabled"] and "bridge/request" not in acl
+        assert bytes(config["advanced"]["ext_pan_id"]) == (pan / ("coordinator.retired" if standalone else "coordinator.snapshot")).read_bytes()[7:15]
+        assert config["homeassistant"] == {"enabled": enabled}
+        assert not config["frontend"]["enabled"]
     live = root / "current"
     app.publish(stage, live)
     assert live.resolve() == stage
@@ -61,15 +95,15 @@ require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
     before = durable()
     try:
         app.provision(stage, pan, args)
-    except subprocess.CalledProcessError:
-        pass
+    except SystemExit as error:
+        assert "existing PAN" in str(error)
     else:
         raise AssertionError("Second initialization succeeded")
     other = root / "replacement"
     other.mkdir()
     app.publish(other, live)
     assert live.resolve() == other and before == durable()
-    print("Payload, Node, adapter, PAN, HA policy, duplicate refusal and release switch OK")
+    print("Payload, Node, adapter, PAN, broker settings, HA discovery flag, duplicate refusal and release switch OK")
 
     observer = root / "observer"
     observer.mkdir()
@@ -96,7 +130,76 @@ for (let i=0;i<10;i++) write("test",{id,i});
         cmd, = [line.removeprefix("ExecStart=") for line in lines if line.startswith("ExecStart=")]
         return shlex.split(cmd.replace("%i", args.eui).replace("/usr/local/bin", str(stage / "bin"))
                            .replace("/var/lib/ziggurat", str(pan)).replace("/opt/zigbee-fabric", str(stage)))
+    def test_client():
+        data = root / "client-data"
+        data.mkdir()
+        settings = app.client_config(pan, args.eui, mqtt_settings, False, True)
+        (data / "configuration.yaml").write_text(json.dumps(settings))
+        env = dict(os.environ, ZIGBEE2MQTT_DATA=str(data), ZIGGURAT_EXPECTED_IEEE=ident["coordinator"],
+                   NODE_ENV="production", PATH=f"{stage}/bin:{os.environ['PATH']}", ZIGGURAT_ZCL="1")
+        def wait_for(path, *children):
+            for _ in range(300):
+                assert all(c.poll() is None for c in children), f"Process stopped before {path}"
+                if (data / path).exists():
+                    return
+                time.sleep(0.1)
+            raise TimeoutError(path)
+        broker = [node, Path(__file__).with_name("test-broker.cjs"), "/test-client", ident["coordinator"]]
+        with subprocess.Popen(broker, cwd=data) as mqtt:
+            try:
+                wait_for("listening", mqtt)
+                with subprocess.Popen(command("ziggurat-z2m@.service"), cwd=client, env=env) as bridge:
+                    try:
+                        wait_for("verified", mqtt, bridge)
+                        bridge.terminate()
+                        assert bridge.wait(20) == 0
+                    finally:
+                        bridge.kill()
+            finally:
+                mqtt.kill()
+        print("Packaged Zigbee2MQTT online with correct PAN, coordinator and closed admission")
+
     start = command("ziggurat@.service")
+    if standalone:
+        assert start == [str(host), "serve-lan", str(pan), args.eui, "${FABRIC_IPV4}", "9999"]
+        start[4] = args.coordinator_ip
+        # A fresh setup must refuse an occupied directory even for a new AP.
+        retry = subprocess.run([stage / "bin/zloe-provision", "--new-standalone", "--importer", host,
+            "--fabric", pan, "--output", pan / "0200000000000003", "--router-eui", "0200000000000003",
+            "--coordinator-eui", args.eui, "--coordinator-ip", args.coordinator_ip, "--channel", "25",
+            "--router-nwk", "3142"], capture_output=True)
+        assert retry.returncode and before == durable()
+        assert not (pan / "coordinator.snapshot").exists()
+        assert (pan / "coordinator.transferred").is_file()
+        assert (pan / "pan.state").is_file()
+        assert not (pan / args.router_eui / "linux.state.floor").exists()
+        def limits():
+            result = subprocess.check_output([host, "inspect-lan", pan, args.eui, args.coordinator_ip, "counters"])
+            return list(map(int, result.split()[1:3]))
+        previous = limits()
+        assert previous == [1, 1]
+        for attempt in range(2):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+                notify.bind(str(root / f"notify-{attempt}"))
+                notify.settimeout(30)
+                env = dict(os.environ, NOTIFY_SOCKET=notify.getsockname(), ZIGGURAT_ZCL="1")
+                with subprocess.Popen(start, cwd=pan, env=env) as server:
+                    try:
+                        assert notify.recv(128) == b"READY=1"
+                        now = limits()
+                        assert all(n > p for n, p in zip(now, previous, strict=True))
+                        previous = now
+                        subprocess.run([*registry, "--client", client], check=True,
+                                       env=dict(os.environ, PATH=f"{stage}/bin:{os.environ['PATH']}"))
+                        assert subprocess.run(start, cwd=pan, capture_output=True, timeout=10).returncode
+                        if attempt == 0:
+                            test_client()
+                        server.terminate()
+                        assert server.wait(15) == 0
+                    finally:
+                        server.kill()
+        print("Standalone service, AP registry, client identity, single owner and restart OK")
+        sys.exit(0)
     assert start[start.index("--fabric")+1] == str(pan)
     cert, key, bundle = root / "recipient.pem", root / "secret.pem", root / "backup.cms"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",

@@ -3,12 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "dependencies": {
-    "mqtt": "5.17.0",
-    "ws": "8.22.0",
-    "zigbee-herdsman": "11.2.0",
-    "zigbee2mqtt": "2.14.3"
+    "mqtt": "5.18.1",
+    "ws": "8.23.4",
+    "zigbee-herdsman": "11.3.0",
+    "zigbee2mqtt": "2.14.4"
   },
   "devDependencies": {
-    "aedes": "0.51.3"
+    "aedes": "2.2.1"
   }
 }

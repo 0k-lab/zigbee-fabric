@@ -188,3 +188,127 @@ The drill used no sockets or real credentials. It did not start a
 replacement coordinator. A trusted current reference and exclusive
 ownership remain external requirements. A common rollback of the archive
 and reference can still defeat this comparison.
+
+## Replay after process loss
+
+**Host simulation, 2026-12-16.** Fabric `2429345` plus these changes,
+Darwin 27.3.0 arm64, Rust 1.100.1, locked dependencies. The pinned
+[driver](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/nvram.rs#L284-L292)
+writes the incoming APS counter in a link-key row indexed by peer
+(checked 2026-12-16). The [store](../../coordinator/src/store.rs) checked
+outgoing limits but accepted a lower receive floor for a retained key.
+The new [test](../../coordinator/src/store/tests.rs) failed on that write
+before the fix. After reopening with floor 12, writes of 11 and 0 now
+fail without changing memory or disk. Equal values, another peer and
+a replacement key pass. This covers adjacent writes for a retained key.
+It cannot detect erasure followed by reinstallation of an old key.
+
+Separately, four threads submitted four authenticated NWK frames each
+for 64 synthetic senders through the storage ingress guard. The child
+process killed itself with SIGKILL after all 256 positive decisions while
+holding the owner lock. Concurrent arrivals can now share a
+[durable write](load.md#grouped-replay-writes). A fresh process rejected all 256 replays and accepted
+counter 5 from every sender. This exercises recovery after acknowledged
+writes. It does not simulate a power cut during sync or measure AP capacity.
+
+From the root with the [offline prerequisites](../../tools/README.md#integration-tests),
+Node 24.13.0 and both Cargo caches populated, run
+
+```sh
+export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator retained_link_key
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator concurrent_replay_floors_survive_sigkill -- --nocapture
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --workspace --all-targets --features linux-ap
+npm_config_offline=true sh tools/test-client.sh
+sh tools/test-host.sh
+sh tools/test-compat.sh
+```
+
+76 standalone workspace tests passed, with the ignored compatibility
+test passing separately. The root suite passed 380 tests including six
+distributed simulations. The client passed 43 Node and five TLS tests.
+Both compatibility runs delivered reports and acknowledgements across
+restart. Local logs are `build/recovery-{red,store,crash,standalone,client,host,compat}.log`.
+Docker was unavailable during that run. The subsequent
+[Linux load tests](load.md#standalone-coordinator-load) covered both hosts.
+
+## Independent stopped state digest
+
+**Host simulation, 2026-12-16.** Same revision and environment, Python
+3.15.2 and OpenSSL 4.1.1. Repeat the [registry commands](#transferred-backup-verification)
+above. All 15 tests passed (`build/recovery-registry-final.log`).
+
+The [state-digest command](../operations.md#verify-a-transferred-backup)
+hashes the same canonical tar bytes as the encrypted export under the
+same locks, without writing an archive. A later stop can therefore
+invalidate a previous backup even if no second export is made. A change
+to the APS limit alone, a peer receive counter alone or revoking an AP
+changed the digest. Pending writes and held locks prevented issuance.
+
+Restoring both old directory and matching archive passed the original
+comparison. Supplying either newer digest from the APS or revocation
+trial rejected the same pair. This needs a trusted independent record
+of the latest stop. It cannot detect rollback of that record too, or
+activity after the stop. Neither the running coordinator nor its startup
+path maintains this digest.
+
+## Linux verification after the storage changes
+
+**Host simulation, 2026-12-16.** Same source and [cross-builds](load.md#standalone-coordinator-load).
+From the repository root run `sh tools/test-transfer.sh` and
+`sh tools/test-linux.sh --amd64 1`. Both passed. The sealed transfer
+kept two UDP peers, retained the inventory after an invalid reload and
+advanced NWK/APS from 65538/65536 to 69634/69632 after SIGKILL. The
+single-AP mixed handover also rejected replay and accepted a fresh
+report. The updated macOS standalone suite passed 77 tests including
+the [cold AP case](linux-ap.md#cold-ap-restart). Compatibility runs
+separately as above.
+
+All 15 registry checks passed on emulated Debian 13.8 amd64, Python
+3.13.18 and OpenSSL 3.5.9. Set `image` to a Debian 13 image with Python
+and OpenSSL. The cached test image ID was
+`sha256:8ef65c52886998744e137335daac7b8c3be264654782b22b7d8aa59800537005`.
+
+```sh
+docker run --rm --platform linux/amd64 --network none --read-only --tmpfs /tmp:mode=1777 \
+  --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/tools:/check:ro" \
+  -v "$PWD/target/x86_64-unknown-linux-musl/release/zloe-provision:/bin/zloe-provision:ro" \
+  -v "$PWD/coordinator/target/x86_64-unknown-linux-musl/release/fabric-coordinator:/bin/fabric-coordinator:ro" \
+  -e FABRIC_IMPORTER=/bin/fabric-coordinator -e FABRIC_PROVISIONER=/bin/zloe-provision \
+  "$image" python3 -IB /check/test_ap_registry.py -v
+```
+
+Local logs are `build/isolated-{transfer,old-handover,standalone,registry}.log`.
+No guest, production PAN, live credentials or physical power switches participated.
+
+## Directory lock lifetime
+
+2026-12-16, Darwin 27.3.0 arm64, Rust 1.100.1, working tree on
+`2429345`. A live [store](../../coordinator/src/store.rs) must exclude
+other owners. On release, a copy of its file descriptor can keep an
+advisory lock alive. The [regression](../../coordinator/src/store/tests.rs)
+holds a duplicate across the first owner's drop. Reopening failed with
+`WouldBlock` before the fix. Explicit unlock on drop permits the second
+owner to open immediately. Contenders still fail while either owner is
+live, even after closing the first owner's duplicate. No lock retry,
+state format change or change to crash recovery.
+
+From the root with the [cached toolchain](../../tools/README.md), use
+the binary Cargo prints for the coordinator. Run the group before and
+after the fix, retaining the output of each invocation.
+
+```sh
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap \
+  --bin fabric-coordinator store_releases_lock_even_with_a_duplicated_directory_handle
+for trial in $(seq 1 50); do
+  "$binary" store::tests --test-threads=10 >"$logs/$trial.log" 2>&1 || echo "failed $trial"
+done
+```
+
+Before the fix, five of 50 runs failed on immediate reopen (3, 8, 17,
+28, 38). Afterward all 50 runs of 16 tests passed. A temporary duplicate
+during concurrent process creation could explain the intermittent
+failures. The original descriptor lifetime was not traced. Local evidence
+under `build/reliability-dec16/` includes `before-store`, `after-store`,
+`{red,green}-lock.log` and `{store,green}-N.log`.

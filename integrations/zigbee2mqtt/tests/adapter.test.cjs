@@ -197,6 +197,7 @@ test("ignore stale, group, wrong endpoint/direction and successful generic repli
         group[7] |= 1;
         for (const frame of [group,aps(addr+1,6,1,1,data),aps(addr,6,2,1,data),aps(addr,6,1,2,data),
             aps(addr,6,1,1,[24,21,...data.slice(2)]),aps(addr,6,1,1,[16,...data.slice(1)]),
+            aps(addr,6,1,1,[25,...data.slice(1)]), // same command ID, cluster-specific frame
             aps(addr,6,1,1,[24,22,11,0,0])]) ws.send(frame);
         confirm(17); confirm(18); reply(1);
         ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,0]));
@@ -230,7 +231,7 @@ test("silent sender times out, request IDs wrap without reusing timed out IDs",a
     const {adapter:a,lab,send} = await setup(t);
     a.nextId=16383;
     lab.override = ()=>{};
-    await assert.rejects(send("read",60),/timeout|timed out/);
+    await assert.rejects(send("read",60),{code:"ETIMEDOUT",message:/timeout|timed out/});
     await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(a.pending.size,0);
     assert.equal(a.waiters.size,0);
@@ -517,20 +518,30 @@ test("pilot LQI follows a unique parent, expires and excludes foreign, partial a
     sample(6,{relationship:4});
     sample(7,{nwkAddress:addr+1});
     sample(8,{},2);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     sample(9);
-    assert.equal(a.pilotLqi(device),47);
+    assert.equal(a.pilotLinks(device).linkquality,47);
+    const last=a.pilotLinks(device).fabric_lqi.parents[0];
+    sample(9,{lqi:0},2); // a partial update must not replace the complete table
+    assert.deepEqual(a.pilotLinks(device).fabric_lqi.parents,[last]);
     sample(10);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     a.neighborTables.get(9).at-=331000;
-    assert.equal(a.pilotLqi(device),47);
+    assert.equal(a.pilotLinks(device).linkquality,47);
+    assert.equal(a.pilotLinks(device).fabric_lqi.stale,false);
+    a.recordNeighbors(10,{startIndex:0,entryList:[],neighborTableEntries:0});
+    assert.deepEqual(a.pilotLinks(device),{linkquality:null,fabric_lqi:{parents:[{...last,sampled_at:new Date(Date.parse(last.sampled_at)-331000).toISOString()}],stale:true}});
+    sample(9,{lqi:0});
+    assert.equal(a.pilotLinks(device).linkquality,0);
+    assert.equal(a.pilotLinks(device).fabric_lqi.stale,false);
     a.forgetNeighbor(device);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     device.type="Router";
     sample(10,{deviceType:1});
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     sample(0x1111,{deviceType:1,relationship:2,lqi:223});
-    assert.equal(a.pilotLqi(device),223);
+    assert.equal(a.pilotLinks(device).fabric_lqi.aps[0].at_ap,223);
+    assert.equal(a.pilotLinks(device).linkquality,null); // AP reception is not the downlink
     assert.deepEqual(await a.pilotRouters([{networkAddress:0x1111}]),[]);
 });
 
@@ -552,29 +563,56 @@ test("managed inventory updates map and LQI without a restart or a fixed AP addr
     const sample=(source,lqi)=>a.recordNeighbors(source,{startIndex:0,neighborTableEntries:1,
         entryList:[{eui64:plug,nwkAddress:addr,relationship:2,deviceType:1,lqi,extendedPanId:network.extendedPanID}]});
     sample(0x1111,120);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     sample(33,82);
-    assert.equal(a.pilotLqi(device),82);
+    assert.equal(a.pilotLinks(device).fabric_lqi.aps[0].at_ap,82);
     lab.inventory=Buffer.from([1,...first,...second]);
     const nodes=await a.pilotRouters([]);
     assert.deepEqual(nodes.map(({node})=>node.networkAddress),[33,44]);
     assert(nodes.every(({node})=>node.failed.length===0));
     sample(33,82);
     sample(44,144);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
     lab.inventory=Buffer.from([1,...second,...first]);
+    const row=(nwk,id,lqi)=>({nwkAddress:nwk,eui64:id,deviceType:1,relationship:2,lqi,extendedPanId:network.extendedPanID});
+    const rows=[row(33,a.accessPoints.get(33),0),row(44,a.accessPoints.get(44),111),
+        row(55,"0x5555555555555555",172),row(66,"0x6666666666666666",255)];
+    const page=(startIndex,entryList)=>a.recordNeighbors(addr,{startIndex,entryList,neighborTableEntries:4});
+    const links=()=>a.pilotLinks(device,{"0x0907060504030201":"North"},
+        nwk=>({name:"desk",ieeeAddr:"0x5555555555555555"}));
+    page(0,rows.slice(0,2));
+    assert.equal(links().linkquality,null);
+    page(2,rows.slice(2));
+    assert.equal(links().linkquality,111);
+    assert.deepEqual(links().fabric_lqi.aps.map(x=>[x.name,x.at_device,x.at_ap]),
+        [["North",0,82],["AP 002c",111,144]]);
+    assert.deepEqual(links().fabric_lqi.best_peer,{name:"desk",lqi:172});
+    assert.ok(Date.parse(links().fabric_lqi.device_sampled_at));
+    a.neighborTables.get(addr).at-=331000;
+    assert.equal(links().linkquality,null);
+    assert.equal(links().fabric_lqi.stale,true);
+    assert.deepEqual(links().fabric_lqi.aps.map(a=>a.at_device),[0,111]);
+    page(0,rows.slice(0,2));
+    assert.equal(links().fabric_lqi.stale,true);
+    a.neighborTables.get(addr).at-=300000;
+    assert.equal(links().fabric_lqi.best_peer,null);
+    assert.equal(links().fabric_lqi.stale,false);
+    page(0,[rows[0],{...rows[1],nwkAddress:45},...rows.slice(2)]);
+    assert.equal(links().linkquality,0);
+    page(0,rows);
     const old=a.accessPoints;
     assert.equal(await a.refreshAccessPoints(),old);
+    assert.equal(links().linkquality,111);
     assert.equal((await a.pilotRouters([nodes[0].node])).length,1);
     sample(44,144);
     lab.inventory=Buffer.from([1,44,0,...first.slice(2)]);
     await a.refreshAccessPoints();
-    assert.equal(a.pilotLqi(device),null); // former owner of address 44
+    assert.equal(a.pilotLinks(device).linkquality,null); // former owner of address 44
     sample(44,201);
-    assert.equal(a.pilotLqi(device),201);
+    assert.equal(a.pilotLinks(device).fabric_lqi.aps[0].at_ap,201);
     lab.inventory=Buffer.from([1]);
     assert.deepEqual(await a.pilotRouters([]),[]);
-    assert.equal(a.pilotLqi(device),null);
+    assert.equal(a.pilotLinks(device).linkquality,null);
 });
 
 test("pilot start requires inventory even on the retired Slot 2 revision",async t=>{
@@ -676,4 +714,158 @@ test("ingress requires negotiation, fixed metadata and a valid AP, kind and time
     a.receive(frame);
     assert.deepEqual(logged,[{ap:"0x0907060504030201",address:addr,source:plug,sequence:9,kind:"read_response",
         endpoint:2,clusterID:6,observedAt:"1970-01-01T00:00:01.001Z"}]);
+});
+
+async function zclClient(t) {
+    const lab=await fixture();
+    t.after(()=>lab.close());
+    lab.revision=fabric;
+    lab.zcl=true;
+    process.env.ZIGGURAT_TEST_WRITES="0";
+    process.env.ZIGGURAT_ZCL="1";
+    t.after(()=>delete process.env.ZIGGURAT_ZCL);
+    const adapter=await create(lab.url);
+    t.after(()=>adapter.stop());
+    await adapter.start();
+    return {lab,adapter};
+}
+
+test("general ZCL requires a compatible server and exclusive policy",async t=>{
+    const {lab,adapter:a}=await zclClient(t);
+    assert.equal(a.zclEnabled,true);
+    await assert.rejects(a.permitJoin(61));
+    lab.channel=20;
+    await assert.rejects((await create(lab.url)).start(),/mismatch/);
+    const another=await create(lab.url,{channelList:[20]});
+    await another.start();
+    await another.stop();
+    lab.channel=27;
+    await assert.rejects((await create(lab.url,{channelList:[27]})).start(),/mismatch/);
+    lab.zcl=false;
+    await assert.rejects((await create(lab.url)).start(),/did not enable/);
+    for (const name of ["ZIGGURAT_PILOT","ZIGGURAT_LIGHTING","ZIGGURAT_TEST_WRITES"]) {
+        process.env[name]="1";
+        try { await assert.rejects(create(lab.url),/Conflicting/); }
+        finally { delete process.env[name]; }
+    }
+});
+
+test("manufacturer write preserves bytes and matches profile, manufacturer, endpoints and TSN",async t=>{
+    const {lab,adapter:a}=await zclClient(t);
+    const frame=Zcl.Frame.create(0,0,true,0x115f,72,"write",6,[{attrId:0x8001,dataType:32,attrData:7}],{});
+    lab.override=({ws,reply,confirm,cluster,src,dst,profile,data})=>{
+        assert.deepEqual([cluster,src,dst,profile],[6,3,2,0xc05e]);
+        assert.deepEqual([...data],[20,95,17,72,2,1,128,32,7]);
+        const response=[28,95,17,72,4,0];
+        for(const wrong of [aps(addr,6,2,3,[28,96,17,72,4,1],profile),
+            aps(addr,6,2,3,[28,95,17,72,4,1]),aps(addr,6,2,1,response,profile),
+            aps(addr,6,2,3,[28,95,17,73,4,1],profile)]) ws.send(wrong);
+        reply(1);confirm(17);confirm(18);
+        ws.send(aps(addr,6,2,3,response,profile));
+    };
+    const response=await a.sendZclFrameToEndpoint(plug,addr,2,frame,500,false,true,3,0xc05e);
+    assert.deepEqual([...response.data],[28,95,17,72,4,0]);
+    assert.equal(response.destinationEndpoint,3);
+    assert.equal(a.waiters.size,0);
+});
+
+test("general ZCL sends covers, vendor commands and replies without opening management operations",async t=>{
+    const {lab,adapter:a}=await zclClient(t);
+    const cover=Zcl.Frame.create(1,0,true,undefined,37,"goToLiftPercentage",0x102,{percentageliftvalue:63},{});
+    const send=(id,nwk,ep,src=1,profile=260)=>a.sendZclFrameToEndpoint(id,nwk,ep,cover,400,true,true,src,profile);
+    for (const args of [[expected,addr,1],[plug,0,1],[plug,0x1111,1],["0x0101010101010101",addr,1],
+        [plug,addr,0],[plug,addr,1,0],[plug,addr,1,1,0],[plug,addr,1,1,65536]]) await assert.rejects(send(...args));
+    for(const cluster of [0x36,0x38,0x39,0x41]) await assert.rejects(a.sendZdo(plug,addr,cluster,Buffer.from([0]),true));
+    await assert.rejects(a.unicast(addr,0xfc01,1,1,Buffer.from([5,1,2]),200,null,plug));
+    assert.deepEqual(lab.history,[126,2,1,125]);
+    const packets=[];
+    lab.override=({reply,confirm,data,cluster})=>{
+        packets.push([cluster,...data]);
+        reply(1);confirm(17);confirm(18);
+    };
+    await send(plug,addr,2);
+    const vendor=Zcl.Frame.create(1,0,true,0x115f,45,{ID:123,name:"vendor",parameters:[]},
+        {ID:0xfc01,name:"custom"}, {}, {});
+    await a.sendZclFrameToEndpoint(plug,addr,1,vendor,400,true,true);
+    const response=Zcl.Frame.create(0,1,true,undefined,9,"defaultRsp",0x102,{cmdId:5,statusCode:0},{});
+    await a.sendZclFrameToEndpoint(plug,addr,1,response,400,true,true);
+    assert.deepEqual(packets,[[0x102,17,37,5,63],[0xfc01,21,95,17,45,123],[0x102,24,9,11,5,0]]);
+});
+
+test("ZCL multicast preserves addressing and requires a terminal confirmation",async t=>{
+    const {lab,adapter:a}=await zclClient(t);
+    const frame=Zcl.Frame.create(1,0,true,undefined,22,"toggle",6,{},{});
+    await a.sendZclFrameToGroup(45,frame);
+    assert.deepEqual(lab.group,{id:45,cluster:6,data:frame.toBuffer()});
+    for (const target of [0,addr,0xfffe,0xfff8]) await assert.rejects(a.sendZclFrameToAll(1,frame,1,target));
+    await assert.rejects(a.sendZclFrameToGroup(0,frame));
+    await assert.rejects(a.sendZclFrameToGroup(45,frame,1,0));
+    lab.delayGroup=true;
+    const sent=a.sendZclFrameToAll(255,frame,2,0xfffd,0xc05e);
+    for (let i=0;!lab.broadcast && i<30;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.deepEqual(lab.broadcast,{id:0xfffd,profile:0xc05e,cluster:6,src:2,dst:255,data:frame.toBuffer()});
+    lab.confirmGroup(8);
+    await assert.rejects(sent,/19 status 8/);
+    assert.equal(lab.history.filter(cmd=>cmd===49).length,1);
+    const group=aps(addr,6,2,0,[17,22,2]);
+    group[7]=1;
+    group.writeUInt16LE(45,8);
+    const received=once(a,"zclPayload");
+    lab.ws.send(group);
+    assert.equal((await received)[0].groupID,45);
+});
+
+test("ZDO binds arbitrary clusters to groups and scopes leave and address lookup to one device",async t=>{
+    const {lab,adapter:a}=await zclClient(t);
+    const {Zdo}=require("zigbee-herdsman");
+    for (const cluster of [0x21,0x22]) {
+        const data=Zdo.Buffalo.buildRequest(true,cluster,plug,2,0x402,Zdo.MULTICAST_BINDING,expected,45,0);
+        assert.equal((await a.sendZdo(plug,addr,cluster,data,false))[0],0);
+        await assert.rejects(a.sendZdo(expected,addr,cluster,data,false));
+    }
+    const lookup=Zdo.Buffalo.buildRequest(true,0,plug,false,0);
+    await a.sendZdo(plug,0xfffd,0,lookup,true);
+    assert.equal(lab.broadcast.profile,0);
+    assert.deepEqual(lab.broadcast.data.subarray(1),lookup.subarray(1));
+    const leave=Zdo.Buffalo.buildRequest(true,0x34,plug,0);
+    await assert.rejects(a.sendZdo(plug,0x1111,0x34,leave,false));
+    await assert.rejects(a.sendZdo(plug,addr,0x34,Zdo.Buffalo.buildRequest(true,0x34,expected,0),false));
+    lab.override=({ws,reply,confirm,data})=>{
+        ws.send(aps(addr,0x8034,0,0,[data[0],0]));
+        reply(1);confirm(17);
+    };
+    assert.equal((await a.sendZdo(plug,addr,0x34,leave,false))[0],0);
+});
+
+test("OTA notify failure cancels the Herdsman waiter without resolving an empty frame",async t=>{
+    const {Device}=require("./node_modules/zigbee-herdsman/dist/controller/model/device.js");
+    const {adapter}=await setup(t);
+    const previous=Device.adapter;
+    Device.injectAdapter(adapter);
+    t.after(()=>Device.injectAdapter(previous));
+    const dev=new Device(1,"Router",plug,addr,0,[]);
+    const ep={ID:1,async commandResponse(){
+        assert.equal(adapter.waiters.size,1);
+        throw Error("notify failed");
+    }};
+    await assert.rejects(dev.checkOta({},undefined,{},ep),/didn't respond to OTA/);
+    assert.equal(adapter.waiters.size,0);
+    await new Promise(resolve=>setImmediate(resolve));
+});
+
+test("Time read responses wait for the sleepy APS verdict and still reject failed delivery",async t=>{
+    const {adapter:a,lab}=await setup(t);
+    const frame=Zcl.Frame.create(0,1,true,undefined,88,"readRsp",10,
+        [{attrId:0,status:0,dataType:0xe2,attrData:100}],{});
+    const send=()=>a.sendZclFrameToEndpoint(plug,addr,1,frame,25,false,true);
+    let status=0;
+    lab.override=({reply,confirm})=>{
+        reply(17);confirm(17);
+        setTimeout(()=>confirm(18,status),60);
+    };
+    await send();
+    status=7;
+    await assert.rejects(send(),{command:0x12,status:7,message:/APS ACK timeout/});
+    assert.equal(a.pending.size,0);
+    assert.equal(a.retired.size,0);
 });

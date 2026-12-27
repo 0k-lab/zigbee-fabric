@@ -1,20 +1,21 @@
 // Adapted from zigpy/ziggurat 86662bd, zigbee_stack/zdp.rs (Apache-2.0).
 // Modified for Zigbee Fabric by kricha in 2026.
 //! The public driver does not deliver NWK sends to itself. Answer only
-//! the observer's paged table reads, from the coordinator's actual NIB.
+//! local endpoint discovery and paged table reads from the live stack.
 use super::Stack;
 use fabric_wire::*;
 use ziggurat_driver::zigbee_stack::NwkDeviceType;
 use ziggurat_driver::ziggurat_zigbee::{
     nwk::{neighbors, routing},
     zdp::{
-        MgmtLqiRsp, MgmtRtgRsp, NeighborDescriptor, RoutingDescriptor, ZdpAffinity, ZdpDeviceType,
-        ZdpPermitJoining, ZdpRouteStatus, ZdpRxOnWhenIdle, ZdpStatus, mgmt_table_page,
+        ActiveEpReq, MgmtLqiRsp, MgmtRtgRsp, NeighborDescriptor, RoutingDescriptor, SimpleDescReq,
+        ZdpAffinity, ZdpDeviceType, ZdpPermitJoining, ZdpRouteStatus, ZdpRxOnWhenIdle, ZdpStatus,
+        mgmt_table_page,
     },
 };
 use ziggurat_ieee_802154::types::Nwk;
 
-pub(super) fn table(stack: &Stack, p: &SendUnicastPayload) -> Result<Notification, Error> {
+pub(super) fn reply(stack: &Stack, p: &SendUnicastPayload) -> Result<Notification, Error> {
     if p.profile_id != 0
         || p.src_ep != 0
         || p.dst_ep != 0
@@ -27,13 +28,43 @@ pub(super) fn table(stack: &Stack, p: &SendUnicastPayload) -> Result<Notificatio
     {
         return Err(Status::InvalidRequest.into());
     }
-    let &[tsn, start_index] = p.asdu.as_slice() else {
+    let Some((&tsn, body)) = p.asdu.split_first() else {
         return Err(Status::MalformedPayload.into());
     };
     let mut data = vec![tsn];
     let core = stack.state.core.lock();
-    let fits = match p.cluster_id {
-        0x31 => {
+    let nib = &core.nib;
+    // Herdsman discovers the coordinator when its interview database is
+    // empty. Never proxy discovery for another node through local ZDP.
+    let fits = match (p.cluster_id, body) {
+        (0x05, [0, 0]) => {
+            let req = ActiveEpReq {
+                nwk_addr_of_interest: Nwk(0),
+            };
+            let response = core
+                .descriptors
+                .active_ep_rsp(nib.network_address, nib.device_type, &req, false)
+                .ok_or(Status::InvalidRequest)?;
+            append(&mut data, &response)
+        }
+        (0x04, [0, 0, endpoint]) => {
+            let req = SimpleDescReq {
+                nwk_addr_of_interest: Nwk(0),
+                endpoint: *endpoint,
+            };
+            let response = core
+                .descriptors
+                .simple_desc_rsp(
+                    nib.network_address,
+                    nib.device_type,
+                    &req,
+                    &nib.neighbors,
+                    false,
+                )
+                .ok_or(Status::InvalidRequest)?;
+            append(&mut data, &response)
+        }
+        (0x31, &[start_index]) => {
             let mut entries: Vec<&neighbors::TableEntry> = core.nib.neighbors.entries().collect();
             entries.sort_by_key(|entry| entry.network_address.as_u16());
 
@@ -80,7 +111,7 @@ pub(super) fn table(stack: &Stack, p: &SendUnicastPayload) -> Result<Notificatio
 
             append(&mut data, &response)
         }
-        0x32 => {
+        (0x32, &[start_index]) => {
             let mut entries: Vec<&routing::TableEntry> = core.nib.routing.entries().collect();
             entries.sort_by_key(|entry| entry.destination.as_u16());
 
@@ -113,6 +144,7 @@ pub(super) fn table(stack: &Stack, p: &SendUnicastPayload) -> Result<Notificatio
 
             append(&mut data, &response)
         }
+        (0x04 | 0x05 | 0x31 | 0x32, _) => return Err(Status::MalformedPayload.into()),
         _ => return Err(Status::InvalidRequest.into()),
     };
     if !fits {

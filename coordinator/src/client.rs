@@ -41,6 +41,7 @@ pub(crate) async fn serve(
     stack: Arc<Stack>,
     mut events: Subscription,
     ingress: broadcast::Sender<wire::IngressPayload>,
+    allow_zcl: bool,
 ) -> Result<(), Error> {
     let mut clients = FuturesUnordered::new();
     let joins = Arc::new(Mutex::new(JoinRoutes::default()));
@@ -56,7 +57,7 @@ pub(crate) async fn serve(
             result = listener.accept() => {
                 let (tcp, _) = result?;
                 if clients.len() < 16 {
-                    clients.push(connection(tcp, stack.clone(), joins.clone(), frames.subscribe(), &ingress));
+                    clients.push(connection(tcp, stack.clone(), joins.clone(), frames.subscribe(), &ingress, allow_zcl));
                 }
             }
             Some(_) = clients.next(), if !clients.is_empty() => {
@@ -77,6 +78,7 @@ async fn connection(
     joins: Arc<Mutex<JoinRoutes>>,
     mut frames: broadcast::Receiver<Vec<u8>>,
     ingress: &broadcast::Sender<wire::IngressPayload>,
+    allow_zcl: bool,
 ) -> Result<(), Error> {
     tcp.set_nodelay(true)?;
     let host = tcp.local_addr()?.to_string();
@@ -84,6 +86,7 @@ async fn connection(
         .max_message_size(Some(4096))
         .max_frame_size(Some(4096));
     let mut arrivals = None;
+    let mut zcl = false;
     let mut socket = timeout(
         TIMEOUT,
         accept_hdr_async_with_config(
@@ -104,6 +107,14 @@ async fn connection(
                     response
                         .headers_mut()
                         .insert("x-fabric-ingress", "1".parse().unwrap());
+                }
+                // Opt in per connection. The loopback service still requires
+                // trusted local clients. Negotiation is not authentication.
+                zcl = allow_zcl && req.headers().get("x-fabric-zcl").is_some_and(|v| v == "1");
+                if zcl {
+                    response
+                        .headers_mut()
+                        .insert("x-fabric-zcl", "1".parse().unwrap());
                 }
                 Ok(response)
             },
@@ -134,7 +145,7 @@ async fn connection(
             }
             msg = socket.next() => match msg.transpose()? {
                 Some(Message::Binary(data)) => {
-                    handle(&mut socket, &stack, &joins, &mut sends, &data).await?;
+                    handle(&mut socket, &stack, &joins, &mut sends, &data, zcl).await?;
                 }
                 Some(Message::Close(_)) | None => {
                     let _ = timeout(TIMEOUT, socket.flush()).await;
@@ -153,6 +164,7 @@ async fn handle(
     joins: &Mutex<JoinRoutes>,
     sends: &mut SendTracker,
     data: &[u8],
+    zcl: bool,
 ) -> Result<(), Error> {
     let (header, offset) = wire::Header::parse(data).ok_or("short header")?;
     let id = header.request_id;
@@ -165,11 +177,11 @@ async fn handle(
     } else if sends.pending() >= 64 {
         Err(wire::Status::BudgetExhausted.into())
     } else {
-        bridge::parse(header.command, &data[offset..]).and_then(|request| {
+        bridge::parse(header.command, &data[offset..], zcl).and_then(|request| {
             if let wire::Request::SendUnicast(p) = &request
                 && p.destination.0 == 0
             {
-                local_reply = Some(local::table(stack, p)?);
+                local_reply = Some(local::reply(stack, p)?);
                 let reply = wire::Response::SendUnicastResult(wire::SendUnicastResultPayload {
                     aps_seq: stack.next_aps_counter(),
                 });
@@ -204,7 +216,7 @@ async fn handle(
         Err(e) => e.frame(header.command, id),
     };
     write(socket, response).await?;
-    if let Some(page) = local_reply {
+    if let Some(notification) = local_reply {
         // A local handoff never requests an over-the-air APS ACK. Keep the
         // response private to avoid collisions between clients' ZDO TSNs.
         let confirm = wire::Notification::SendConfirm(
@@ -214,7 +226,11 @@ async fn handle(
             },
         );
         write(socket, confirm.frame().ok_or("invalid handoff")?).await?;
-        write(socket, page.frame().ok_or("invalid table page")?).await?;
+        write(
+            socket,
+            notification.frame().ok_or("invalid local ZDP response")?,
+        )
+        .await?;
     }
     Ok(())
 }

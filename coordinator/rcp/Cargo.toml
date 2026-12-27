@@ -23,4 +23,4 @@ tracing = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 embedded-io-adapters = { version = "0.7", features = ["tokio-1"] }
-tokio = { version = "1.53.1", features = ["rt", "macros", "time", "io-util"] }
+tokio = { version = "1.53.4", features = ["rt", "macros", "time", "io-util"] }

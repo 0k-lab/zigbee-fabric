@@ -18,7 +18,7 @@ ziggurat-ieee-802154.workspace = true
 ziggurat-phy.workspace = true
 
 parking_lot = "0.12.5"
-tokio = { version = "1.53.1", features = ["rt", "time", "sync", "net", "macros"] }
+tokio = { version = "1.53.4", features = ["rt", "time", "sync", "net", "macros"] }
 tracing = "0.1"
 mdns-sd = "0.21.7"
 if-addrs = "0.15"

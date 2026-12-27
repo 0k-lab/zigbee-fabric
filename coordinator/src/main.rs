@@ -414,7 +414,10 @@ async fn run(
         } => Err("AP watcher stopped".into()),
         result = async {
             match listener {
-                Some(socket) => client::serve(socket,stack,events,host.ingress.clone()).await,
+                Some(socket) => client::serve(
+                    socket, stack, events, host.ingress.clone(),
+                    std::env::var("ZIGGURAT_ZCL").as_deref() == Ok("1"),
+                ).await,
                 None => std::future::pending().await,
             }
         } => result,

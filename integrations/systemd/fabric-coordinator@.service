@@ -1,0 +1,28 @@
+[Unit]
+Description=Standalone Zigbee Fabric coordinator %i
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/ziggurat
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=ziggurat
+Group=ziggurat
+UMask=0077
+WorkingDirectory=/var/lib/ziggurat
+EnvironmentFile=/etc/zigbee-fabric/lan
+Environment=ZIGGURAT_ZCL=1
+ExecStart=/usr/local/bin/fabric-coordinator serve-lan /var/lib/ziggurat %i ${FABRIC_IPV4} 9999
+TimeoutStartSec=60
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=15
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

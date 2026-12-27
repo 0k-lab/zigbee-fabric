@@ -24,7 +24,16 @@ function zdo(nwk, cluster, data, {rocker,dimmer,color}) {
             color ? [...prefix,18,data[3],4,1,13,1,0,5,0,0,4,0,6,0,8,0,0,3,0] :
             dimmer ? [...prefix,14,data[3],4,1,1,1,0,3,0,0,6,0,8,0,0] :
             [...prefix,12,data[3],4,1,81,0,0,2,0,0,6,0,0];
+        case 0x32: {
+            // A local active destination through AP 2, absent from the local LQI table.
+            if (nwk===0) return [data[0],0,2,0,2,225,50,0,34,34,17,17,3,34,34];
+            if (nwk===0x2222) return [data[0],0,1,0,1,225,50,0,225,50];
+            if (nwk===addr) return [data[0],0x84];
+            return [data[0],0,0,0,0];
+        }
         case 0x31: {
+            if (nwk===addr) return [data[0],0,2,0,2,...ext,...Array(8).fill(1),17,17,37,0,1,101,
+                ...ext,...Array(8).fill(2),34,34,37,0,1,0];
             const node = nwk===0 ? [1,1,1,1,1,1,1,1,17,17,37,0,1,255] :
                 nwk===0x1111 ? [128,112,96,80,64,48,32,16,225,50,37,0,1,137] : undefined;
             return node ? [data[0],0,1,0,1,...ext,...node] : [data[0],0,0,0,0];
@@ -60,6 +69,9 @@ async function fixture() {
         join() { lab.ws.send(Buffer.from([32,3,0,225,50,128,112,96,80,64,48,32,16,17,17,0])); },
         report(value) { lab.ws.send(aps(addr,6,1,1,[24,122,10,0,0,16,value])); },
         timeQuery(seq,attrs) { lab.ws.send(aps(addr,10,1,1,[16,seq,0,...attrs])); }};
+    server.on("headers", (headers,req)=>{
+        if (lab.zcl && req.headers["x-fabric-zcl"] === "1") headers.push("X-Fabric-ZCL: 1");
+    });
     server.on("connection", ws => {
         lab.ws = ws;
         ws.send(Buffer.from([0,3,0,2,1]));
@@ -70,7 +82,7 @@ async function fixture() {
             const reply = (...data) => ws.send(Buffer.from([...header(cmd,tag+1),0,...data]));
             lab.history.push(cmd);
             switch (cmd) {
-                case 126: return reply(1,25,52,18,...ext,0,...identity);
+                case 126: return reply(1,lab.channel ?? 25,52,18,...ext,0,...identity);
                 case 2: return reply(...identity);
                 case 1: {
                     const revision = Buffer.from(lab.revision ?? "ziggurat/0.1.0+fixture; POSIX; Dec 15 2026 00:00:00");
@@ -85,12 +97,20 @@ async function fixture() {
                     assert.equal(body.readUInt16LE(1),0);
                     lab.permit = body[0];
                     return reply();
+                case 49:
                 case 50: {
+                    const offset=cmd===49 ? 14 : 13;
                     assert.equal(body[0],0);
-                    assert.deepEqual([...body.subarray(3,5)],[4,1]);
-                    assert.deepEqual([...body.subarray(7,11)],[1,0,30,0]);
-                    assert.equal(body.readUInt16LE(11),body.length-13);
-                    lab.group={id:body.readUInt16LE(1),cluster:body.readUInt16LE(5),data:body.subarray(13)};
+                    assert.equal(body.readUInt16LE(offset-2),body.length-offset);
+                    assert.deepEqual([...body.subarray(offset-5,offset-2)],[0,30,0]);
+                    if (cmd===49) {
+                        lab.broadcast={id:body.readUInt16LE(1),profile:body.readUInt16LE(3),cluster:body.readUInt16LE(5),
+                            src:body[7],dst:body[8],data:body.subarray(offset)};
+                    } else {
+                        assert.deepEqual([...body.subarray(3,5)],[4,1]);
+                        assert.equal(body[7],1);
+                        lab.group={id:body.readUInt16LE(1),cluster:body.readUInt16LE(5),data:body.subarray(offset)};
+                    }
                     reply();
                     lab.confirmGroup = status=>ws.send(Buffer.from([...header(19,tag+3),status]));
                     if (!lab.delayGroup) lab.confirmGroup(0);
@@ -101,14 +121,15 @@ async function fixture() {
             }
             const nwk = body.readUInt16LE(1), cluster = body.readUInt16LE(13);
             const src = body[15], dst = body[16], data = body.subarray(23);
-            assert([0,addr].includes(nwk) || (lab.inventory && cluster===0x31));
+            assert([0,addr].includes(nwk) || (lab.inventory && [0x31,0x32].includes(cluster)));
             assert.equal(body[20],0);
             assert.equal(data.length,body.readUInt16LE(21));
-            assert.equal(body.readUInt16LE(11),src ? 260 : 0);
+            const profile=body.readUInt16LE(11);
+            if (!lab.zcl) assert.equal(profile,src ? 260 : 0);
             assert.equal(body[0],src ? 10 : 0);
-            assert(src === dst || (src === 1 && dst === 2 && [0,6].includes(cluster)));
+            assert(lab.zcl || src === dst || (src === 1 && dst === 2 && [0,6].includes(cluster)));
             const confirm = (code,status=0) => ws.send(Buffer.from([...header(code, tag+3),status]));
-            if (lab.override) return lab.override({ws,reply,confirm,nwk,cluster,src,dst,data});
+            if (lab.override) return lab.override({ws,reply,confirm,nwk,cluster,src,dst,data,profile});
             // Local delivery can precede both the request response and confirmations.
             if (!src) {
                 lab.history.push("zdo-" + nwk + "-" + cluster);

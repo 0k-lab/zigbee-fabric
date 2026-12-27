@@ -274,6 +274,8 @@ class Registry(unittest.TestCase):
         self.write(archive, original)
 
         # A valid later transport checkpoint alone invalidates the old archive.
+        fingerprint = ("state-digest", "--importer", IMPORTER)
+        previous = self.cli(*fingerprint)
         state = self.root / A / "linux.state"
         floor = self.root / A / "linux.state.floor"
         newer = state.read_bytes()[:56] + (100).to_bytes(8, "big")
@@ -281,6 +283,7 @@ class Registry(unittest.TestCase):
         self.write(state, newer)
         self.write(floor, tag)
         self.assertIn("2 APs verified", self.cli("check", "--importer", IMPORTER))
+        self.assertNotEqual(self.cli(*fingerprint), previous)
         self.cli(*verify, digest, fail=True)
         self.assertEqual(archive.read_bytes(), original)
         self.assertEqual(state.read_bytes(), newer)
@@ -303,6 +306,38 @@ class Registry(unittest.TestCase):
             self.cli(*verify, fail=True)
 
     @with_importer
+    def test_independent_digest_rejects_matching_old_backup_and_directory(self):
+        check = ("--importer", IMPORTER)
+        fingerprint = ("state-digest", *check)
+        self.pilot()
+        self.cli(*fingerprint, fail=True)
+        self.transfer()
+        args, key, cert, archive = self.backup()
+        old = self.cli(*fingerprint).strip()
+        self.assertRegex(old, r"^[0-9a-f]{64}$")
+        digest = self.cli(*args).split()[-1]
+        verify = ("verify-backup", *check, "--recipient", cert, "--key", key,
+                  "--archive", archive, "--sha256", digest)
+        self.assertIn("records match", self.cli(*verify, "--state-sha256", old))
+        self.cli(*verify, "--state-sha256", "", fail=True)
+
+        # Later stops need no second encrypted export to invalidate the old one.
+        original = self.pan.read_bytes()
+        self.limits(69632, 139264)
+        advanced = self.cli(*fingerprint).strip()
+        self.assertNotEqual(advanced, old)
+        self.write(self.pan, original)
+        inventory = self.aps.read_bytes()
+        self.cli("revoke", A, "--revision", self.cli("list", *check).split()[1], *check)
+        revoked = self.cli(*fingerprint).strip()
+        self.assertNotEqual(revoked, old)
+        self.write(self.aps, inventory)
+        self.assertEqual(self.cli(*fingerprint).strip(), old)
+        self.assertIn("No independent state digest", self.cli(*verify))
+        for latest in (advanced, revoked):
+            self.cli(*verify, "--state-sha256", latest, fail=True)
+
+    @with_importer
     def test_transferred_backup(self):
         self.transfer()
         check = ("--importer", IMPORTER)
@@ -319,11 +354,13 @@ class Registry(unittest.TestCase):
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 self.cli(*args, fail=True)
+                self.cli("state-digest", *check, fail=True)
             finally:
                 os.close(fd)
         for path in (self.root / "pan.state.next", self.root / A / "linux.state.next"):
             self.write(path, b"unfinished")
             self.cli(*args, fail=True)
+            self.cli("state-digest", *check, fail=True)
             path.unlink()
         self.assertFalse(archive.exists())
         # Collect the required files before adding unrelated commissioning material.

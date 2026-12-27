@@ -16,10 +16,11 @@ use ziggurat_ieee_802154::types::Nwk;
 
 // The generic decoder accepts trailing fields. Require a canonical managed
 // request, including the optional route fields and the exact ASDU length.
-pub(super) fn parse(opcode: u8, body: &[u8]) -> Result<Request, Error> {
+pub(super) fn parse(opcode: u8, body: &[u8], zcl: bool) -> Result<Request, Error> {
     use RequestCommand as C;
     let command = C::try_from(opcode).map_err(|_| Status::UnknownCommand)?;
     let request = match command {
+        C::SendBroadcast if zcl => Request::parse(command, body)?,
         C::GetFirmwareInfo
         | C::GetHwAddress
         | C::GetManagedInfo
@@ -35,7 +36,18 @@ pub(super) fn parse(opcode: u8, body: &[u8]) -> Result<Request, Error> {
     let mut encoded = Vec::new();
     let valid = match &request {
         Request::SendUnicast(p) => append(&mut encoded, p),
-        Request::SendGroupcast(p) => append(&mut encoded, p),
+        Request::SendGroupcast(p) => {
+            if !(lighting_group(p) || zcl && valid_group(p)) {
+                return Err(Status::InvalidRequest.into());
+            }
+            append(&mut encoded, p)
+        }
+        Request::SendBroadcast(p) => {
+            if !valid_broadcast(p) {
+                return Err(Status::InvalidRequest.into());
+            }
+            append(&mut encoded, p)
+        }
         Request::PermitJoins(p) => append(&mut encoded, p),
         _ => true,
     };
@@ -43,6 +55,44 @@ pub(super) fn parse(opcode: u8, body: &[u8]) -> Result<Request, Error> {
         return Err(Status::MalformedPayload.into());
     }
     Ok(request)
+}
+
+// Herdsman owns cluster payloads, including manufacturer extensions. Check
+// the APS envelope and complete ZCL header before a one-to-many send.
+fn application_frame(profile: u16, src: u8, data: &[u8]) -> bool {
+    profile != ZDP_PROFILE_ID
+        && (1..=240).contains(&src)
+        && data
+            .first()
+            .is_some_and(|fc| fc & 3 <= 1 && data.len() >= if fc & 4 == 0 { 3 } else { 5 })
+}
+
+fn valid_group(p: &SendGroupcastPayload) -> bool {
+    p._aps_seq == 0
+        && p.radius == 30
+        && p.priority == 0
+        && (1..=0xfff7).contains(&p.group_id)
+        && application_frame(p.profile_id, p.src_ep, &p.asdu)
+}
+
+fn valid_broadcast(p: &SendBroadcastPayload) -> bool {
+    if p._aps_seq != 0 || p.radius != 30 || p.priority != 0 {
+        return false;
+    }
+    if p.profile_id == ZDP_PROFILE_ID {
+        // Device.requestNetworkAddress uses a single-device NWK_addr_req.
+        return p.destination == Nwk(0xfffd)
+            && p.src_ep == 0
+            && p.dst_ep == 0
+            && p.cluster_id == 0
+            && p.asdu.len() == 11
+            && p.asdu[9..] == [0, 0]
+            && p.asdu[1..9] != [0; 8]
+            && p.asdu[1..9] != [255; 8];
+    }
+    matches!(p.destination.0, 0xfffb..=0xfffd | 0xffff)
+        && matches!(p.dst_ep, 1..=240 | 255)
+        && application_frame(p.profile_id, p.src_ep, &p.asdu)
 }
 
 type Reply = (Response, Vec<Event>, Option<SendHandle>);
@@ -147,7 +197,24 @@ pub(super) fn dispatch(stack: &Stack, request: Request, hint: Option<Nwk>) -> Re
             send = Some(handle);
             Response::SendUnicastResult(SendUnicastResultPayload { aps_seq })
         }
-        R::SendGroupcast(p) if lighting_group(&p) => {
+        R::SendBroadcast(p) => {
+            send = Some(
+                stack
+                    .send_aps_broadcast(
+                        p.destination,
+                        p.profile_id,
+                        p.cluster_id,
+                        p.src_ep,
+                        p.dst_ep,
+                        p.radius,
+                        p.asdu,
+                        TxPriority::from_host(p.priority),
+                    )
+                    .map_err(enqueue_error)?,
+            );
+            Response::Empty
+        }
+        R::SendGroupcast(p) => {
             send = Some(
                 stack
                     .send_aps_groupcast(
@@ -268,6 +335,10 @@ mod tests {
     use ziggurat_driver::zigbee_stack::ZigbeeNotification;
     use ziggurat_ieee_802154::types::{Eui64, Key};
 
+    fn parse(opcode: u8, body: &[u8]) -> Result<Request, Error> {
+        super::parse(opcode, body, false)
+    }
+
     #[test]
     fn accepts_only_canonical_managed_requests() {
         for cmd in [0x01, 0x02, 0x22, 0x23, 0x24, 0x7d, 0x7e] {
@@ -300,6 +371,51 @@ mod tests {
             assert!(parse(cmd, &body).is_err());
         }
         assert!(parse(0x34, &[60, 0, 2]).is_err()); // reserved bit
+    }
+
+    #[test]
+    fn extended_zcl_requires_negotiation_and_valid_envelopes() {
+        let group = [0, 1, 0, 4, 1, 6, 0, 1, 0, 30, 0, 3, 0, 17, 42, 2];
+        let broadcast = [
+            0, 253, 255, 4, 1, 1, 252, 1, 255, 0, 30, 0, 5, 0, 21, 1, 2, 42, 8,
+        ];
+        for (cmd, data) in [(0x31, &broadcast[..]), (0x32, &group[..])] {
+            assert!(parse(cmd, data).is_err());
+            assert!(super::parse(cmd, data, true).is_ok());
+            for end in 0..data.len() {
+                assert!(super::parse(cmd, &data[..end], true).is_err());
+            }
+            for (offset, value) in [
+                (0, 1),
+                (7, 0),
+                (7, 241),
+                (data.len() - (if cmd == 0x31 { 5 } else { 3 }), 3),
+            ] {
+                let mut invalid = data.to_vec();
+                invalid[offset] = value;
+                assert!(super::parse(cmd, &invalid, true).is_err());
+            }
+            let mut invalid = data.to_vec();
+            invalid.push(0);
+            assert!(super::parse(cmd, &invalid, true).is_err());
+        }
+        let mut request = [
+            0, 253, 255, 0, 0, 0, 0, 0, 0, 0, 30, 0, 11, 0, 42, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
+        ];
+        assert!(super::parse(0x31, &request, true).is_ok());
+        for cluster in [0x34, 0x36, 0x38, 0x39] {
+            request[5] = cluster;
+            assert!(super::parse(0x31, &request, true).is_err());
+        }
+        let mut bad = broadcast;
+        bad[1] = 254;
+        assert!(super::parse(0x31, &bad, true).is_err());
+        let mut bad = group;
+        bad[13] |= 4;
+        assert!(super::parse(0x32, &bad, true).is_err());
+        bad[13] = 17;
+        bad[1] = 0;
+        assert!(super::parse(0x32, &bad, true).is_err());
     }
 
     #[test]

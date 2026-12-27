@@ -4,6 +4,9 @@ use std::process::{Child, Command, Stdio};
 use tokio::time::sleep;
 use ziggurat_ieee_802154::types::{Key, PanId};
 
+#[path = "plug.rs"]
+mod plug;
+
 struct Peer(Child);
 
 impl Peer {
@@ -11,7 +14,7 @@ impl Peer {
         while !path.exists() {
             assert!(
                 self.0.try_wait().unwrap().is_none(),
-                "AP exited before {path:?}"
+                "peer exited before {path:?}"
             );
             sleep(Duration::from_millis(20)).await;
         }
@@ -32,13 +35,40 @@ fn pilot_ap_compatibility() {
     run_trial(90, async |f| mixed_trial(f, true).await);
 }
 
+async fn wait_for_links(coordinator: &Coordinator, peers: &[Zls2Peer]) {
+    let stack = coordinator.driver.stack().unwrap();
+    let start = std::time::Instant::now();
+    timeout(2 * crate::Tunables::default().link_status_period(), async {
+        loop {
+            let ready = {
+                let core = stack.state.core.lock();
+                peers.iter().all(|ap| {
+                    core.nib.neighbors.link(ap.nwk).is_some_and(|link| {
+                        link.eui64 == ap.eui64 && link.incoming_cost > 0 && link.outgoing_cost > 0
+                    })
+                })
+            };
+            if ready {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("missing AP link status at coordinator");
+    eprintln!("AP links ready after {:?}", start.elapsed());
+}
+
+fn ports<const N: usize>() -> [u16; N] {
+    let reserved = [(); N].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+    reserved.each_ref().map(|s| s.local_addr().unwrap().port())
+}
+
 async fn mixed_trial(fixture: &Fixture, migrate: bool) {
     let dir = fixture.path();
     let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
-    let reserved = [(); 3].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
-    let [host, hub, esp] = reserved.each_ref().map(|s| s.local_addr().unwrap().port());
-    drop(reserved);
+    let [host, hub, esp] = ports();
     let peers: Vec<_> = [(2u8, hub, 2), (3, proxy_port, 0x42)]
         .into_iter()
         .map(|(id, port, key)| Zls2Peer {
@@ -142,29 +172,7 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
     for round in u8::from(migrate)..=1 {
         if round == 0 {
             peer.wait_for(fixture.0.join("listening")).await;
-            let stack = coordinator.driver.stack().unwrap();
-            let start = std::time::Instant::now();
-            timeout(2 * crate::Tunables::default().link_status_period(), async {
-                loop {
-                    let ready = {
-                        let core = stack.state.core.lock();
-                        peers.iter().all(|ap| {
-                            core.nib.neighbors.link(ap.nwk).is_some_and(|link| {
-                                link.eui64 == ap.eui64
-                                    && link.incoming_cost > 0
-                                    && link.outgoing_cost > 0
-                            })
-                        })
-                    };
-                    if ready {
-                        break;
-                    }
-                    sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("missing AP link status at coordinator");
-            eprintln!("Both AP links ready after {:?}", start.elapsed());
+            wait_for_links(&coordinator, &peers).await;
             fs::write(fixture.0.join("opening"), []).unwrap();
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -174,6 +182,7 @@ async fn mixed_trial(fixture: &Fixture, migrate: bool) {
             coordinator.driver.stack().unwrap(),
             coordinator.driver.notifications(),
             coordinator.ingress.clone(),
+            true,
         ));
         let mut clients = Peer(
             Command::new("node")

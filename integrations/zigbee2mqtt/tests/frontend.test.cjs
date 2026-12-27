@@ -8,15 +8,17 @@ const {test}=require("node:test");
 const ws=require("ws");
 const {fixture,network,expected,plug,fabric,aps}=require("./fixture.cjs");
 
-for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("TLS UI, permit and lighting: "+model, {timeout:30000},async t=>{
+for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40","ZCL"]) test("TLS UI, permit and lighting: "+model, {timeout:30000},async t=>{
     const rocker=model==="Aqara";
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),"pilot-"));
     const lab=await fixture();
+    if (model==="multiple APs") lab.inventory=Buffer.from([...lab.inventory,34,34,...Array(8).fill(2)]);
     lab.rocker=rocker;
     lab.dimmer=model==="ZB-DL01" || model==="multiple APs";
-    if (model==="5110.40") lab.color={mode:1,3:0x4000,4:0x8000,7:300,0x400a:24,0x400b:160,0x400c:450};
+    lab.zcl=model==="ZCL";
+    if (model==="5110.40" || lab.zcl) lab.color={mode:1,3:0x4000,4:0x8000,7:300,0x400a:24,0x400b:160,0x400c:450};
     if (model==="multiple APs" || lab.color) lab.revision=fabric;
-    const broker=require("aedes")();const server=net.createServer(broker.handle);
+    const broker=await require("aedes").Aedes.createBroker();const server=net.createServer(broker.handle);
     const discovery=[];
     broker.on("publish",(packet,client)=>{
         if (client && packet.topic.startsWith("slot2_ha/") && packet.topic.endsWith("/config") && packet.payload.length)
@@ -56,8 +58,9 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
     cfg.advanced.ext_pan_id=network.extendedPanID;
     fs.writeFileSync(dir+"/configuration.yaml",JSON.stringify(cfg));
     child=spawn(process.execPath,["node_modules/zigbee2mqtt/index.js"],{env:{
+        ZIGGURAT_AP_NAMES:JSON.stringify({"0x0101010101010101":"North"}),
         HOME:dir,PATH:path.dirname(process.execPath),ZIGBEE2MQTT_DATA:dir,ZIGGURAT_EXPECTED_IEEE:expected,ZIGGURAT_TEST_WRITES:"0",
-        [lab.color?"ZIGGURAT_LIGHTING":"ZIGGURAT_PILOT"]:"1"
+        [lab.zcl?"ZIGGURAT_ZCL":lab.color?"ZIGGURAT_LIGHTING":"ZIGGURAT_PILOT"]:"1"
     },stdio:"ignore"});
     let html;
     for (let i=0;i<100 && !html;i++){
@@ -139,6 +142,14 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         assert.equal(lab.group?.id,45);
         assert.equal(lab.group.cluster,8);
         assert.deepEqual([...lab.group.data.subarray(2,4)],[4,72]);
+        if (lab.zcl) {
+            // The stock converter emits a relative command outside the lighting policy.
+            send("lights/set",{brightness_step:20});
+            for (let i=0;lab.group.data[2]===4 && i<100;i++) await new Promise(resolve=>setTimeout(resolve,25));
+            assert.equal(lab.group.cluster,8);
+            assert.equal(lab.group.data[2],2);
+            assert.equal(lab.group.data[4],20);
+        }
         send("bridge/request/group/members/remove",member);
         await wait("bridge/response/group/members/remove",x=>x.status==="ok");
         assert(!seen.some(m=>[plug,"lights"].includes(m.topic) && m.payload.brightness===72));
@@ -167,8 +178,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
             assert.notEqual(packets[1][2],packets[2][2]);
             lab.override=null;
         }
-        if (model==="multiple APs") lab.inventory=Buffer.from([...lab.inventory,34,34,...Array(8).fill(2)]);
-        good.send(JSON.stringify({topic:"bridge/request/networkmap",payload:{type:"raw",routes:false}}));
+        good.send(JSON.stringify({topic:"bridge/request/networkmap",payload:{type:"raw",routes:model==="multiple APs"}}));
         await wait("bridge/response/networkmap",x=>x.status==="ok");
         const map=seen.find(m=>m.topic==="bridge/response/networkmap").payload.data.value;
         const hub=map.nodes.find(n=>n.networkAddress===0x1111);
@@ -176,12 +186,24 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
             const other=map.nodes.find(n=>n.networkAddress===0x2222);
             assert.equal(other.ieeeAddr,"0x0202020202020202");
             assert.notEqual(other.friendlyName,hub.friendlyName);
+            assert.deepEqual(map.fabric.aps,{[hub.ieeeAddr]:"North",[other.ieeeAddr]:"AP 2222"});
+            assert.deepEqual(map.fabric.routes,[
+                {from:expected,to:other.ieeeAddr,destination:plug},
+                {from:other.ieeeAddr,to:plug,destination:plug}
+            ]);
+            assert(lab.history.includes("zdo-8738-50"));
+            assert.deepEqual(map.fabric.unsupported,[plug]);
+            assert.equal(lab.history.filter(x=>x==="zdo-13025-50").length,1);
             assert.deepEqual(other.failed,[]);
             assert(lab.history.includes("zdo-8738-49"));
         } else assert.equal(hub.friendlyName,"AP 0x0101010101010101 · Ethernet");
         assert(map.links.some(l=>l.source.ieeeAddr===hub.ieeeAddr && l.target.ieeeAddr===expected));
         assert(map.links.some(l=>l.source.ieeeAddr===plug && l.target.ieeeAddr===hub.ieeeAddr));
-        await wait(plug,x=>x.linkquality===137);
+        await wait(plug,x=>x.linkquality===101 && x.fabric_lqi?.aps[0].at_ap===137);
+        const links=seen.find(m=>m.topic===plug&&m.payload.linkquality===101&&m.payload.fabric_lqi.aps[0].at_ap===137).payload.fabric_lqi;
+        assert.ok(Date.parse(links.device_sampled_at));
+        assert.deepEqual(links.aps.map(a=>a.name),model==="multiple APs"?["North","AP 2222"]:["North"]);
+        assert.deepEqual(links.aps.map(a=>a.at_device),model==="multiple APs"?[101,0]:[101]);
         if (model==="multiple APs") {
             // Keep the old coordinator neighbor row in the fixture. Its AP
             // has been removed and must not survive as a dangling edge.
@@ -190,6 +212,8 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
             good.send(JSON.stringify({topic:"bridge/request/networkmap",payload:{type:"raw",routes:false}}));
             await wait("bridge/response/networkmap",x=>x.status==="ok");
             const fresh=seen.find(m=>m.topic==="bridge/response/networkmap").payload.data.value;
+            assert(!("routes" in fresh.fabric));
+            assert.deepEqual(Object.keys(fresh.fabric.aps),["0x0202020202020202"]);
             assert(!fresh.nodes.some(n=>n.ieeeAddr===hub.ieeeAddr));
             assert(!fresh.links.some(l=>l.source.ieeeAddr===hub.ieeeAddr || l.target.ieeeAddr===hub.ieeeAddr));
             assert(fresh.nodes.some(n=>n.networkAddress===0x2222));
@@ -241,4 +265,126 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40"]) test("T
         assert.equal(lab.timeResponse?.length,len);
         assert.equal(lab.timeResponse[1],seq);
     }
+});
+
+function stagedAsset(file) {
+    const source=fs.readFileSync(file,"utf8");
+    assert.equal(require("node:zlib").brotliDecompressSync(fs.readFileSync(file+".br")).toString(),source);
+    if (file.endsWith(".js")) execFileSync(process.execPath,["--input-type=module","--check"],{input:source});
+    return source;
+}
+
+test("WindFront activity ignores only the managed LQI overlay",()=>{
+    const source=stagedAsset("node_modules/zigbee2mqtt-windfront/dist/assets/index-CZ6p8p5_.js");
+    // Exercise the pinned store's actual state diff, shared by Home and Activity.
+    const helpers=source.slice(source.indexOf('vee="∅"'),source.indexOf(",fL=(r,a,n)=>"));
+    const diff=require("node:vm").runInNewContext("const "+helpers+"; mee");
+    const before={state:"OFF",linkquality:0,fabric_lqi:{aps:[{at_device:0}]}};
+    const after={...before,linkquality:51,fabric_lqi:{aps:[{at_device:51}]}};
+    assert.equal(diff(before,after).length,0);
+    assert.equal(diff(after,{...after,linkquality:null,fabric_lqi:{aps:[]}}).length,0);
+    assert.deepEqual([...diff(before,{...after,state:"ON"})],["state: OFF → ON"]);
+    assert.deepEqual([...diff({linkquality:0},{linkquality:51})],["linkquality: 0 → 51"]);
+});
+
+test("WindFront badges distinguish zero, missing, mesh and parent in both encodings",()=>{
+    const dir="node_modules/zigbee2mqtt-windfront/dist/assets/";
+    const files=fs.readdirSync(dir).filter(name=>/^(HomePage|DeviceCard)-.*\.js$/.test(name));
+    assert.equal(files.length,2);
+    for (const name of files) {
+        const source=stagedAsset(dir+name);
+        const badge=require("node:vm").runInNewContext("("+source.slice(source.lastIndexOf("function fabricBadge("))+")");
+        const react={jsx:(_,props)=>props.value,jsxs:(_,props)=>props.children.join(" ")};
+        const show=(linkquality,fabric_lqi)=>badge(react,"Lqi",{linkquality,fabric_lqi},"LQI");
+        const aps=[{name:"East",at_device:0},{name:"West",at_device:null}];
+        assert.equal(show(0,{aps}).children.join(", "),"East 0, West —");
+        const mesh=show(null,{aps:[],best_peer:{name:"hall",lqi:84}});
+        assert.equal(mesh.children.join(""),"Mesh 84");
+        assert.match(mesh["data-tip"],/hall 84/);
+        assert.match(show(0,{parents:[{name:"East",sampled_at:new Date().toISOString()}]})["data-tip"],/at East/);
+        assert.equal(show(null,{parents:[]}).children,"—");
+        assert.equal(show(null,{aps,stale:true,best_peer:{name:"hall",lqi:84}}).children,"Stale · East 0 · West —");
+        assert.equal(show(null,{aps:[],stale:true,best_peer:{name:"hall",lqi:84}}).children,"Stale · Mesh 84");
+        const stale=show(null,{stale:true,parents:[{name:"East",lqi:0,sampled_at:new Date().toISOString()}]});
+        assert.equal(stale.children,"Stale · 0");
+        assert.match(stale["aria-label"],/Stale · LQI at East/);
+        assert.equal(show(102,undefined).children,102);
+    }
+});
+
+test("WindFront separates Ethernet, directional LQI and active hops without guessing paths",()=>{
+    const src=stagedAsset("node_modules/zigbee2mqtt-windfront/dist/assets/RawNetworkMap-CxakDboU.js");
+    const view=require("node:vm").runInNewContext(src.slice(src.lastIndexOf("function fabricView("))+"; fabricView");
+    const nodes=["host","north","south","router","lamp","plug"].map((ieeeAddr,i)=>({
+        ieeeAddr,friendlyName:ieeeAddr,type:i===0?"Coordinator":"Router"
+    }));
+    const link=(a,b,lqi)=>({source:nodes[a],target:nodes[b],lqi});
+    const map={nodes,links:[link(0,1,255),link(2,1,255),link(1,3,0),link(3,1,255),link(2,3,85),link(2,5,190)],
+        fabric:{aps:{north:"North",south:"South"},routes:[
+            {from:"host",to:"north",destination:"router"},
+            {from:"host",to:"north",destination:"lamp"},
+            {from:"south",to:"plug",destination:"lamp"}
+        ]}};
+    const project=(filters={},stale=false)=>view(map,{plug:{state:"offline"}},{fresh:true,...filters},stale);
+    const draw=v=>v.graph(v.nodes.map(n=>({id:n.ieeeAddr,label:n.friendlyName})),v.links);
+    const [vertices,edges]=draw(project());
+    assert.equal(vertices[1].label,"North");
+    assert.equal(vertices[5].label,"plug · offline");
+    assert.equal(vertices[1].fill,"#06b6d4");
+    assert.equal(vertices[5].fill,"#8793a3");
+    assert.deepEqual(Array.from(edges,e=>e.label??e.lqi),["Ethernet","Ethernet",0,85]);
+    assert.deepEqual(project({min:50}).links.map(l=>l.lqi),[85]);
+    assert.equal(project({},true).links.length,0);
+    assert.equal(project({fresh:false},true).links.length,3);
+    const history=project({fresh:false}).graph([], [{source:"south",target:"plug",label:"190"}])[1];
+    assert.equal(history.at(-1).fill,"#8793a3");
+    assert.equal(history.at(-1).label,"stale · 190");
+    const [,routes]=draw(project({routes:true,min:250}));
+    assert.equal(routes.length,1);
+    assert.deepEqual([routes[0].source,routes[0].target,routes[0].count],["host","north",2]);
+    assert.equal(draw(project({routes:true,destination:"lamp"}))[1][0].count,1);
+    assert.equal(draw(project({routes:true,destination:"plug"}))[1].length,0);
+    assert.equal(draw(project({routes:true},true))[1].length,0);
+    assert.equal(nodes[1].friendlyName,"north");
+});
+
+test("WindFront maps each router's AP readings independently of AP order",()=>{
+    const src=stagedAsset("node_modules/zigbee2mqtt-windfront/dist/assets/RawNetworkMap-CxakDboU.js");
+    const vm=require("node:vm");
+    const project=vm.runInNewContext(src.slice(src.lastIndexOf("function fabricView("))+"; fabricView");
+    // Include the pinned renderer: its sibling reduction runs after fabricView.
+    const body=src.slice(src.indexOf("const A=[],E=[],I=[];for(const L of e.nodes)"),
+        src.indexOf("},[e,o,c,f,t,i,r.showIcons]"));
+    const render=vm.runInNewContext("(view,f=true)=>{const e=view;"+body+"}",{
+        o:true,c:true,t:()=>"children",r:{},i:[],ng:{},Vl:{},
+        bi:{NeighborIsParent:0,NeighborIsAChild:1,NeighborIsASibling:2,NoneOfTheAbove:3}
+    });
+    const nodes=["host","a","b","x","y","sensor"].map((ieeeAddr,i)=>({
+        ieeeAddr,friendlyName:ieeeAddr,type:i===0?"Coordinator":i===5?"EndDevice":"Router"
+    }));
+    const row=(a,b,lqi,relationship=2)=>({source:nodes[a],target:nodes[b],lqi,relationship,depth:2});
+    const links=[row(1,3,105),row(1,4,77),row(2,3,133),row(3,1,255),row(3,2,255),
+        row(4,1,255),row(4,2,255),row(5,2,1,1)];
+    for (const order of [links,links.slice().reverse()]) {
+        const map={nodes,links:order,fabric:{aps:{a:"A",b:"B"}}};
+        const edges=(min=0,siblings=true)=>Array.from(render(project(map,{}, {min,fresh:true},false),siblings)[1])
+            .filter(e=>e.label!=="Ethernet").map(e=>e.source+">"+e.target+" "+e.label).sort();
+        assert.deepEqual(edges(),["a>x 105","a>y 77","b>x 133","sensor>b 1"]);
+        assert.deepEqual(edges(90),["a>x 105","b>x 133"]);
+        assert.deepEqual(edges(0,false),["sensor>b 1"]);
+    }
+});
+
+test("WindFront resolves a cached map import to the staged renderer revision",()=>{
+    const dir="node_modules/zigbee2mqtt-windfront/dist/";
+    const html=stagedAsset(dir+"index.html");
+    const tag=html.match(/<script type="importmap">(.+?)<\/script>/);
+    assert(tag && tag.index<html.indexOf('<script type="module"'));
+    const file="./assets/RawNetworkMap-CxakDboU.js";
+    const source=stagedAsset(dir+file);
+    const hash=require("node:crypto").createHash("sha256").update(source).digest("hex").slice(0,16);
+    assert.equal(JSON.parse(tag[1]).imports[file],file+"?fabric="+hash);
+    assert(source.includes("AP → Router LQI"));
+    const page=fs.readFileSync(dir+"assets/NetworkPage-DF2qu_X8.js","utf8");
+    assert(page.includes('import("./RawNetworkMap-CxakDboU.js")'));
 });

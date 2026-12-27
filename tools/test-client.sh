@@ -10,5 +10,5 @@ cp "$src"/package*.json "$src"/tests/*.cjs "$src"/observer/observe.cjs "$out/"
 cd "$out"
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 node "$src/stage.cjs" --test
-node --test adapter.test.cjs mqtt.test.cjs observe.test.cjs
+node --test adapter.test.cjs models.test.cjs mqtt.test.cjs observe.test.cjs
 node --test frontend.test.cjs

@@ -237,3 +237,41 @@ The actor now retries within a bounded window.
 The TC and AP started with the replacement key already installed.
 This verifies the recovery path with synthetic credentials. Live key
 switching, physical devices and power loss remain untested.
+
+## Restartable offline witnesses
+
+**Host simulation, 2026-12-16.** Fabric `2429345` plus these changes.
+The [floor codec](../../crates/ziggurat-protocol/src/rotation/floor.rs)
+stores the canonical checkpoint and retired NWK key fingerprints together
+in a private `ZKF1` record. The [offline fixture](../../crates/ziggurat-server/src/rotation_test.rs)
+keeps one SHA-256 digest per enrolled node in a separate, locked witness
+directory. The digest must come from trusted storage outside the rollback
+domain of the node. Decoding a record alone cannot show it is current.
+
+Each commit syncs a staged record, replaces and syncs its witness, then
+promotes the matching record by rename and syncs the parent directory.
+At both boundaries the test reconstructs the floor from disk. With the old
+digest it reads the previous checkpoint. With the new digest it completes
+promotion before reporting or releasing a command. No recovery path enrolls
+a replacement witness from a candidate file.
+
+The two-AP test rejected simultaneous rollback of all three node records,
+missing or truncated witnesses and removal of a whole retired fingerprint.
+The TC still rejected staging the retired key after reload. The sleeping
+child missed the switch and lost the first recovery message. The retry
+used APS counter 207 after a witnessed commit of 206.
+
+From the repository root on Darwin 27.3 arm64 with cached locked dependencies,
+Rust 1.100.1 and [Xtensa Rust](../../firmware/esp32-slzb/README.md#reproducible-build)
+1.100.0-nightly (`860c29730`), run the three commands under
+[authenticated AP reports](#authenticated-ap-reports) and
+`cargo test --locked --offline -p ziggurat-protocol --lib`.
+All six provisioning tests and both compile checks passed. The protocol
+library target compiled with zero standalone tests. The provisioning suite
+exercises the codec. Local logs are `build/rotation-witness-{server,ncp,xtensa,protocol}.log`.
+
+The test reopens files within one process on one filesystem. Rolling back
+the witnesses together with their node records still defeats this check.
+Verify independent protected storage and real power interruption at both
+boundaries before considering deployment. Physical key enrollment and live
+rotation remain unverified and live rotation stays disabled.

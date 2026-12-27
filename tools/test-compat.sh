@@ -6,6 +6,9 @@ export ZIGGURAT_GIT_VERSION=path1 SOURCE_DATE_EPOCH=1797120000
 client="$PWD/build/zigbee2mqtt"
 cmp integrations/zigbee2mqtt/ziggurat.cjs "$client/node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs"
 cmp integrations/zigbee2mqtt/observer/observe.cjs "$client/observe.cjs"
+export FABRIC_MQTT="$client/mqtt.test.cjs"
+cmp integrations/zigbee2mqtt/tests/mqtt.test.cjs "$FABRIC_MQTT"
+cmp integrations/zigbee2mqtt/tests/fixture.cjs "$client/fixture.cjs"
 export FABRIC_CLIENT="$client/fabric-client.cjs"
 cp integrations/zigbee2mqtt/tests/fabric-client.cjs "$FABRIC_CLIENT"
 mkdir -p build
@@ -18,5 +21,7 @@ cargo test --offline --locked -p ziggurat-sim --features loopback-test --test di
 FABRIC_PILOT_PEER=$(python3 -c 'import json, sys
 print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "distributed"))' < "$metadata")
 export FABRIC_PILOT_PEER
-cargo test --offline --locked --manifest-path coordinator/Cargo.toml --bin fabric-coordinator \
-    tests::compat::pilot_ap_compatibility -- --ignored --exact --nocapture
+for trial in tests::compat::pilot_ap_compatibility tests::compat::plug::mqtt_plug_recovery; do
+    cargo test --offline --locked --manifest-path coordinator/Cargo.toml --bin fabric-coordinator \
+        "$trial" -- --ignored --exact --nocapture
+done

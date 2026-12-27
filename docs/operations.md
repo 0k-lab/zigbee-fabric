@@ -56,6 +56,12 @@ detect rollback to a complete, internally consistent older copy.
 
 ## New lab
 
+For a fresh Debian LAN deployment, follow the
+[standalone package instructions](../integrations/systemd/README.md).
+Its first issuance uses `--new-standalone` and `--importer` together
+and requires an absent PAN directory. Later operations follow the
+[standalone procedure](#transferred-pan) using `--importer` alone.
+
 This example uses the [root binaries](../tools/README.md#build-the-coordinator).
 `zloe-provision` creates a fresh PAN and the original `ziggurat` server
 owns it. Use an empty directory and synthetic identities in isolation.
@@ -216,24 +222,37 @@ recovery. If current counters cannot be proven, keep the network stopped.
 
 ## Verify a transferred backup
 
+At the final trusted stop, record a digest of the complete cold export
+even if no new encrypted archive is being made. Keep it in a protected
+record outside the rollback domain of both the guest and its backups.
+Invalidate that record before resuming the owner or editing the registry.
+
+```sh
+python3 tools/ap-registry.py --fabric "$dir" state-digest --importer "$host"
+```
+
 Run on an isolated recovery machine with OpenSSL, the trusted coordinator
 binary and the **independently preserved stopped state** mounted as
 `$dir`. Keep the source fenced. Keep the key off the guest. Use
 owner-only files for the archive and private key. Take `$digest` from
-the independent record made at export.
+the independent ciphertext record made at export and `$state_digest`
+from the latest trusted stop. Never compute the latter from the candidate.
 
 ```sh
 python3 tools/ap-registry.py --fabric "$dir" verify-backup --importer "$host" \
-  --recipient "$certificate" --key "$private_key" --archive "$archive" --sha256 "$digest"
+  --recipient "$certificate" --key "$private_key" --archive "$archive" --sha256 "$digest" \
+  --state-sha256 "$state_digest"
 ```
 
 The [check](evidence/recovery.md#transferred-backup-verification) takes
 the cold export locks, validates the PAN and all sessions, verifies the
 ciphertext digest and compares authenticated plaintext in memory with
 the full export of that directory. It extracts no files and starts no
-service. A match against a directory derived from the archive only tests
-consistency. If both copies are stale or the source resumed after export,
-the result cannot establish freshness. Do not activate the backup.
+service. With `--state-sha256` the [independent digest](evidence/recovery.md#independent-stopped-state-digest)
+also detects a matching older archive and directory. Omitting it retains
+the original consistency check. Neither command tracks subsequent writes
+or gates startup. If the trusted record may be stale, or the source resumed
+after export, keep the network stopped.
 
 ## Restart and upgrade
 

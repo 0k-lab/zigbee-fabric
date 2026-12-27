@@ -50,6 +50,10 @@ The first start needs no AP or client. Recovery waits nine seconds for
 duplicate entries to expire. To expose the privileged client interface on
 loopback, use `serve DIR UDP_PORT WS_PORT` in place of `run DIR UDP_PORT`.
 The [pilot adapter](../integrations/zigbee2mqtt/) expects channel 25.
+For [general ZCL commands](../integrations/zigbee2mqtt/README.md#general-zcl-commands)
+set `ZIGGURAT_ZCL=1` on both processes and pin the actual PAN channel.
+Only clients negotiating this capability get general groupcast and
+broadcast support. Keep the raw interface restricted to trusted processes.
 Wait for the intended AP to exchange link status before pairing.
 Opening returns NoRoute (0x24) while all APs lack a bidirectional
 link. Closing and normal startup remain available.

@@ -1,7 +1,7 @@
 [Unit]
 Description=Zigbee2MQTT for Zigbee Fabric %i
-Wants=ziggurat@%i.service mosquitto.service
-After=ziggurat@%i.service mosquitto.service
+Wants=ziggurat@%i.service
+After=ziggurat@%i.service
 StartLimitIntervalSec=300
 StartLimitBurst=6
 
