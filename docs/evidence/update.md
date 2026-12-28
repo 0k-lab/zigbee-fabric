@@ -196,3 +196,54 @@ The model replaces NVS, GPIO and UART and calls the verifier directly.
 It does not establish HTTP accessibility after a cut, actual flash
 recovery, post-update RF delivery or protection against whole-flash
 rollback. No live credentials, AP or network participated.
+
+## Paired S3 update on an enrolled U
+
+**Physically validated on December 28, 2026, UTC.** On one enrolled
+SLZB-06Mg24U r1.73, a signed ESP32-S3 update installed the paired build
+and exposed authenticated `GET /v1/radio`. The MG24 kept running its
+December 2 application. The operator never submitted a radio job.
+
+**Build.** Fabric `2062ac7`, Darwin 27.3.0 arm64 and the toolchain
+[above](#mg24-maintenance). From a clean source tree with the reviewed
+123,164-byte IM48-U GBL and its build records, use the enrolled owner's
+public pin and the GBL digest in the table above.
+
+```sh
+export ZIGGURAT_GIT_VERSION=2062ac7 SOURCE_DATE_EPOCH=1797120000
+export FABRIC_OWNER_KEY="$(node firmware/esp32-slzb/sign.cjs pin "$key")"
+FABRIC_MG24_SHA256="$reviewed_sha256" sh firmware/esp32-slzb/build.sh u-public
+```
+
+The 1,375,408-byte application passed the owner pin, image checksum,
+ELF and embedded GBL checks. The operator retained the binaries,
+hashes and command logs privately. The board reported 2,064,384 bytes
+of contiguous PSRAM before the [signed update](../../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards).
+Joining was closed. Shutdown and one signed `PUT /v1/update` started at
+21:16:35. The HTTP response was incomplete. An independent status read
+at 21:17:13 matched the new ELF and both running and selected slots
+at OTA0 (`0x20000`). The previous application used OTA1. No retry.
+
+The router resumed with the same peer and UART settings. The NWK and APS
+reservation limits each advanced by 4,096. Authenticated TX and RX
+advanced, with five initial TX drops and zero authentication, replay
+or malformed packet errors. The radio endpoint matched the expected
+ELF and GBL digests and reported `recovery=false` and `available`.
+Both version strings identified OpenThread `2.7.3.0_GitHub-fb0446f53`
+on EFR32. Only the build timestamps differed. This comparison cannot
+establish binary equivalence or a need to replace the radio application.
+
+**Day two of the [alpha observation](stability.md#alpha-observation-baseline).**
+The interval between SLZB ingress records was 40.391 seconds
+(21:16:30.280–21:17:10.671). It includes quiet time. The observer
+counted 38 ingress records via SMHUB before deduplication and 13 ZCL
+frames separately during that interval. Keep this planned interruption
+in the raw totals. At 21:17:33 all 34 device IDs, friendly names and
+availability states matched the 15:42 snapshot. At 21:17:48–49 both
+APs answered a read-only `Mgmt_Lqi_req` through their own paths.
+Each returned the first two of 19 neighbors in 78 ms (SLZB) and
+270 ms (SMHUB). The next scheduled survey refreshed both tables at
+21:20:34–35 in 449 ms and 876 ms respectively.
+
+The MG24 loader, transfer, interruption recovery and first installation
+on a fresh board remain separate hardware tests.

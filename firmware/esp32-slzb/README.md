@@ -176,7 +176,9 @@ See [update evidence](../../docs/evidence/update.md) and
 
 ## MG24 updates on an enrolled U
 
-**Experimental, host-tested only.** Use an isolated U r1.73 with a known
+**Experimental.** The [paired S3 update and radio status](../../docs/evidence/update.md#paired-s3-update-on-an-enrolled-u)
+worked on one enrolled U. MG24 transfer and recovery have only passed
+host tests. Use an isolated U r1.73 with a known
 IM48 radio, verified recovery access and stable power. Keep the existing
 PAN, owner pin and counter state. Do not use a factory image for this.
 Read [test limits](../../docs/evidence/update.md#mg24-maintenance)

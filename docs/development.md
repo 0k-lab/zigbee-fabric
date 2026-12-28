@@ -103,8 +103,11 @@ After a [hub reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publish
 Slot 2 recovered automatically. A retired client also started. Disabling
 it and restarting the pilot client restored the retained MQTT inventory.
 The [December 28 routing update](evidence/stability.md#december-28-routing-update)
-changed the coordinator and both APs during day one. Include the maintenance
-gaps in the trial and separate the two software versions in comparisons.
+changed the coordinator and both APs during day one. On day two the
+[paired S3 update](evidence/update.md#paired-s3-update-on-an-enrolled-u)
+left a 40.391 s gap between SLZB ingress records. SMHUB continued
+receiving packets. Include both maintenance windows in the trial and
+separate firmware versions in comparisons.
 
 | Check | Evidence still needed |
 | --- | --- |
@@ -282,7 +285,7 @@ does not verify first boot with a separate Trust Center EUI.
 | Radio coverage | [Both APs listed both plugs at 255](evidence/stability.md#december-25-bidirectional-lqi). Compare router-side LQI per AP. The strongest neighbor may differ from the active next hop. The [isolation and restart test](hardware.md#next-hardware-test) remains open. |
 | Parent change | [One physical sensor](evidence/stability.md#sensor-parent-change) changed parents after relocation. Check the [return trip](hardware.md#sleepy-device-return-trip), delivery gap and former parent expiry. The former AP still listed the child immediately after [all 64 forced moves](evidence/scale.md#readiness-and-return-path). |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
-| AP maintenance | The [December 28 S3 update](evidence/stability.md#december-28-routing-update) needed an independent slot check after a lost reply. [MG24 maintenance](evidence/update.md#mg24-maintenance) passed host tests only. Verify the loader, actual transfer, independent Ethernet recovery and power interruption on isolated hardware. No automatic rollback. |
+| AP maintenance | Both December 28 S3 uploads lost their HTTP replies. Verify the running ELF and boot slot before considering a retry. [Radio status](evidence/update.md#paired-s3-update-on-an-enrolled-u) worked on hardware. MG24 transfer and interruption recovery still need an isolated hardware trial. No automatic rollback. |
 | Hub reuse | The [new supervisor](evidence/hub-restart.md#recovery-after-a-new-boot) recovered on one [physical reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers). Verify storage durability and a single MQTT publisher per base topic across reboots. A restored disk can contain stale leases. |
 | Failover | [Faster detection](#ethernet-failover) may mistake congestion for a failed AP. The [AP itself replied over Zigbee](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption). Verify child delivery and the limits of isolated coverage. A host outage still takes the sole coordinator offline. |
 

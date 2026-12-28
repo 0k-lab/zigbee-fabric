@@ -50,6 +50,12 @@ after the interruption. Two other reads timed out in Zigbee2MQTT even
 though fresh states arrived. Recovery requires a working radio path to
 another AP.
 
+**A signed SLZB update can finish even if the HTTP reply is lost.**
+After reboot, check the running ELF, selected boot slot and fresh AP
+traffic before considering another upload. The [paired ESP32-S3 update](docs/evidence/update.md#paired-s3-update-on-an-enrolled-u)
+also exposed the installed MG24 version. Writing the MG24 is a separate
+operation that still needs hardware validation.
+
 ## Try it without hardware
 
 From the repository root on Linux or macOS, with Rust 1.98 or newer,
