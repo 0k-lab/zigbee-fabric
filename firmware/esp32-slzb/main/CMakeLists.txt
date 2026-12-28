@@ -4,7 +4,7 @@ idf_component_register(
          "secure_zloe_crypto.c" "secure_zloe_codec.c" "management.c" "peer_rebind.c"
          "owner.c" "ethernet_update.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES openthread nvs_flash esp_event esp_netif esp_eth vfs freertos mbedtls esp_http_server bootloader_support spi_flash esp_psram app_update esp_timer
+    PRIV_REQUIRES openthread nvs_flash esp_event esp_netif esp_eth lwip vfs freertos mbedtls esp_http_server bootloader_support spi_flash esp_psram app_update esp_timer
 )
 
 if(NOT "${FABRIC_OWNER_KEY}" STREQUAL "")

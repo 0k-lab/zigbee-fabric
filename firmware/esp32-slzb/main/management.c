@@ -28,6 +28,8 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "owner.h"
+#include "lwip/sockets.h"
+#include "restart_reply.h"
 #ifdef FABRIC_MG24_OTA
 #include "mg24.h"
 #endif
@@ -327,6 +329,26 @@ static esp_err_t challenge_get(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)challenge, sizeof(challenge));
 }
 
+static esp_err_t respond_and_restart(httpd_req_t *req, bool committed)
+{
+    int fd = httpd_req_to_sockfd(req);
+    int enabled = 1;
+    if (fd >= 0) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+    httpd_resp_set_hdr(req, "Connection", "close");
+    if (committed) {
+        httpd_resp_set_type(req, "application/json");
+    } else {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain");
+    }
+    esp_err_t sent = httpd_resp_sendstr(req, committed ? "{\"restarting\":true}" : "peer commit uncertain");
+    if (sent != ESP_OK || !finish_restart_reply(fd)) {
+        ESP_LOGW(TAG, "Restart reply unconfirmed, check state after boot");
+    }
+    // A lost connection must never cancel a committed change or retry a write.
+    esp_restart();
+}
+
 #ifdef FABRIC_MG24_OTA
 static esp_err_t radio_get(httpd_req_t *req)
 {
@@ -360,8 +382,7 @@ static esp_err_t radio_put(httpd_req_t *req)
     if (!mg24_request(body + 64)) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "check radio state");
     }
-    httpd_resp_sendstr(req, "{\"restarting\":true}");
-    esp_restart();
+    return respond_and_restart(req, true);
 }
 #endif
 
@@ -401,8 +422,7 @@ static esp_err_t update_put(httpd_req_t *req)
     if (!installed) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "check boot selector");
     }
-    httpd_resp_sendstr(req, "{\"restarting\":true}");
-    esp_restart();
+    return respond_and_restart(req, true);
 }
 
 static esp_err_t rebind_put(httpd_req_t *req)
@@ -440,12 +460,7 @@ static esp_err_t rebind_put(httpd_req_t *req)
                      nvs_get_blob(nvs, "peer0", &check, &len) == ESP_OK &&
                      len == sizeof(peer) && memcmp(&peer, &check, sizeof(peer)) == 0;
     nvs_close(nvs);
-    if (committed) {
-        httpd_resp_sendstr(req, "{\"restarting\":true}");
-    } else {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "peer commit uncertain");
-    }
-    esp_restart();
+    return respond_and_restart(req, committed);
 }
 #endif
 

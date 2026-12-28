@@ -16,3 +16,6 @@ cc -std=c17 -Wall -Wextra -Werror -DZIGGURAT_PUBLIC_PHY -I"$here/tests/mock" \
     "$here/main/durable_state.c" "$here/tests/test_durable_state.c" -o "$out/state"
 "$out/state"
 
+cc -std=c17 -Wall -Wextra -Werror -pthread -I"$here/main" \
+    "$here/tests/test_restart_reply.c" -o "$out/reply"
+"$out/reply"
