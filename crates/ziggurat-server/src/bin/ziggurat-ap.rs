@@ -187,7 +187,7 @@ async fn main() -> Result<(), Error> {
     let pins = ApIdentity::new(args.factory_eui, args.ap_eui)?;
     let uart = slot2_uart::inherited()?;
     let peer = Zls2Peer {
-        eui64: args.factory_eui,
+        eui64: args.coordinator(),
         nwk: Nwk(0),
         addr: (args.coordinator_ip, 19790).into(),
         state: args.dir.join("router.state"),
@@ -219,6 +219,7 @@ mod tests {
                 .unwrap()
                 .join(format!("slot2-ledger-{}", std::process::id())),
             factory_eui: Eui64::from_hex("0011223344556677"),
+            coordinator_eui: Some(Eui64::from_hex("0200000000000001")),
             ap_eui: Eui64::from_hex("0200000000000002"),
             nwk: Nwk(0x3142),
             coordinator_ip: Ipv4Addr::new(10, 11, 12, 13),
@@ -261,7 +262,7 @@ mod tests {
         let raw = proto::encode_router_snapshot(&snapshot).unwrap();
         let radio = a.factory_eui.to_be_bytes();
         let mut peer = [0; 43];
-        peer[..8].copy_from_slice(&a.factory_eui.to_bytes());
+        peer[..8].copy_from_slice(&a.coordinator().to_bytes());
         peer[8..16].copy_from_slice(&[3; 8]);
         peer[18] = 1;
         peer[29..37].copy_from_slice(&[255, 255, 10, 11, 12, 13, 78, 77]);

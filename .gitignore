@@ -27,6 +27,8 @@ issued-*
 aps.txt
 lab.json
 observer.json
+panel.json
+/integrations/docker/state/
 configuration.yaml
 *.log
 *.pcap

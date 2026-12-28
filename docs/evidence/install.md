@@ -299,3 +299,108 @@ This covers process termination and clean guest restarts. A three-second
 systemd check cannot certify sustained health. Abrupt storage loss,
 different state readers, client database migrations and physical radio
 traffic remain open. Fixture scripts and logs stay in the private record.
+
+## Compose and the lab panel
+
+**2026-12-28, host and simulation evidence.** Exported the working tree
+at `cdd4a21` plus the lab changes without ignored files. Darwin 27.3
+arm64, Rust 1.100.1, cargo-zigbuild 0.24.1, Zig 0.17.1, Python 3.15.2,
+Node 24.13.0, npm 11.19, Docker 29.10.2 and Compose 5.8.1 on OrbStack.
+From the export root with cached dependencies, Linux Node archives as
+[pinned by the packager](../../tools/package-linux.sh), the two musl
+targets and playwright-core 1.65.1 on NODE_PATH with its browsers, run
+
+```sh
+npm_config_offline=true sh tools/test-client.sh
+node --test tools/test-panel.cjs
+python3 -IB integrations/systemd/test_update.py -v
+sh tools/package-linux.sh arm64 "$NODE_ARM64_TAR_XZ"
+sh tools/package-linux.sh amd64 "$NODE_X64_TAR_XZ"
+```
+
+79 client tests, 11 frontend tests and nine update cases passed. The
+[browser check](../../tools/test-panel.cjs) passed in Chromium and WebKit
+at widths 375 and 1280 with synthetic data. It exercised UA/EN selection,
+persistence, filtering, changing inventory, device outage, AP loss,
+a table reply without fresh ingress, recovery and stale monitoring.
+The [MQTT test](../../integrations/zigbee2mqtt/tests/panel.test.cjs)
+observed zero viewer publications. No human usability timing was measured.
+
+Both architectures ran the [offline installer checks](../../integrations/systemd/test-install.py)
+with Linux Node 24.24.0, Zigbee2MQTT 2.14.4 and Herdsman 11.3.0 in
+Docker with networking disabled. The coordinator held the single-owner
+lock and started with admission closed. The panel matched the empty
+inventory and flagged missing monitoring.
+
+**Fresh Compose directory, arm64.** Rehearsal archive SHA-256
+`75b476cfd417ecfffb4d2591ad48c93d94e88284d31fcdeb051b3e61c1e57f5c`
+predates the bundled guides and the cleared-availability fix. Repeated
+the Compose rehearsal from scratch after both changes. Final local
+archive SHA-256 digests were
+`337eaf49d1d4a0539d82c256d2d8e0d9eb0cb1b354489e48508ccd8dcdbb267e`
+(arm64) and
+`823063984c782ac15b802b31a1fe39b1312e45680bc47dea3b5b7140e45a82bc`
+(amd64, offline installer checks only). Both carried the guides,
+Docker files and the tested viewer. Follow
+[host steps 2–4](../quick-start.md#2-prepare-the-matching-package) with
+the example identities, a private empty state directory and a synthetic
+broker at `mqtt://127.0.0.1:28884` under `test/zigbee2mqtt`.
+Validate the default file with
+`docker compose --profile setup --profile panel config -q`.
+For the offline run only, put the [broker fixture](../../integrations/systemd/test-broker.cjs)
+in a service named `lab` with `network_mode: none`,
+`net.ipv4.ip_nonlocal_bind=1`, the test client and a disposable copy of
+the synthetic client configuration. Override networking on all four
+runtime services with `network_mode: service:lab`. Check the effective
+configuration before starting. From the extracted docker directory run
+
+```sh
+labcompose() { docker compose -f compose.yaml -f offline.yaml --profile panel "$@"; }
+sha256sum state/pan/aps.txt state/pan/coordinator.conf > identity
+labcompose up -d --no-build
+labcompose exec -T panel python3 -IBc 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8787/stats").read())'
+labcompose stop panel
+labcompose ps
+labcompose stop zigbee2mqtt observer
+labcompose restart coordinator
+labcompose up -d --no-build
+sha256sum -c identity
+labcompose logs
+labcompose down
+```
+
+A second init refused the nonempty directory. Both starts showed one
+registered AP with no radio, a fresh coordinator table, an online bridge
+and zero joined devices. Stopping the panel left the three other services
+and fixture broker running. The two file hashes matched. NWK / APS
+startup counters moved from 2 / 1 to 4,098 / 4,097.
+
+**Fresh Debian 13.8 arm64 LXC, systemd 257.13.** Installed the initial
+arm64 rehearsal archive with synthetic addresses on loopback, Mosquitto and a separate
+viewer account restricted to the two bridge topics. An initial transient
+unit could not open its credential file. Repeated the
+[documented unit commands](../../integrations/systemd/README.md#optional-read-only-panel)
+using a root-owned mode 0640 configuration readable by the observer group.
+The service was active, inventory valid, observer fresh, one AP registered
+and zero members present. After `systemctl stop fabric-panel` all three
+original units remained active. The guest was disposed of.
+
+**Offline radio files.** Followed the [U build sequence](../radios.md#build-the-radio-application-and-host)
+with ESP-IDF 5.5.6, esptool 4.14.0 and no owner pin. The application was
+1,184,096 bytes. The 16 MiB merged image had erased bytes throughout
+[0x9000, 0x20000) and SHA-256
+`aa86ecc139bbabcc850c0bfb4bf590c86b7f1d4aad2d8d9733a4b9de5ff2797f`.
+Staged MG24 U and MG21 with Simplicity SDK 2025.6.3. Only the MG24 U
+was built. Its staged inputs matched the saved SLC project byte for byte.
+Reused the generated makefiles with Arm GCC 12.2.Rel1. Generated templates
+warned about RAIL PTI and EUSART configuration. The project compiler
+flags selected EUSART0 TX PA5, RX PA6, CTS PB1 and RTS PB0. Comparing an
+older GBL to the new S-record failed on eight build-date bytes. Recreated
+the application-only GBL with Commander and verified its round trip with
+`--profile im48-u`. The 123,164-byte GBL had SHA-256
+`84767ee648f41df191803e403dc060c7be286fc49d1d741221ad46ce192b4c51`
+and 123,076 program bytes within [0x08006000, 0x080240d4).
+
+These checks leave fresh SLC generation, native host networking,
+physical flashing, RF traffic and Home Assistant discovery on a live
+installation unverified. No radio image was distributed or installed.

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title data-en="Zigbee Fabric · Network">Zigbee Fabric · Мережа</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102f33;--dim:#51696c;--line:#dce5e4;--green:#04745c;--amber:#924313;--muted:#f3f7f6;--teal:#008574;--violet:#6461bc}
+body{margin:0;color:var(--ink);background:var(--muted);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:1152px;margin:auto;padding:0 26px}header,.row,.group,.heading,.metrics,.brand{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row,.heading{justify-content:space-between}header{padding-block:21px}.brand{font-size:20px;font-weight:720;letter-spacing:-.7px}.brand svg{width:31px;color:#007765}
+main{padding-bottom:44px}h1,h2,h3,p{margin:0}h1{font-size:30px;line-height:1.18;letter-spacing:-.95px}h2{font-size:18px;letter-spacing:-.35px}h3{font-size:16px}small,.dim,footer{color:var(--dim);font-size:13px}button,input,select{font:inherit;color:inherit;background:white;border:1px solid #d2dedd;border-radius:10px;padding:9px 12px;font-size:14px;min-width:0}
+button,select,summary{cursor:pointer}button:hover,select:hover{border-color:var(--teal)}:focus-visible{outline:3px solid #4389bd;outline-offset:2px}
+#refresh{display:flex;align-items:center;gap:8px;background:transparent;padding:7px 11px}#refresh svg{width:16px}button:disabled{opacity:.5;cursor:progress}
+section{background:white;border:1px solid var(--line);border-radius:17px;min-width:0;overflow:hidden}
+#hero{background:#103b3e;color:#fff;padding:24px 26px 17px;border:0;position:relative}
+#hero.uncertain{background:#384754}#hero small{color:#c8dedf}#hero .lead{display:flex;gap:18px;align-items:center}
+#hero p{color:#d0e5e3;margin-top:6px}#symbol{width:48px;height:48px;display:grid;place-items:center;border:1px solid #9eead1;border-radius:50%;color:#a4fdd6;background:#ffffff0b;flex-shrink:0}
+#symbol svg{width:26px}#hero.caution #symbol{color:#ffd497;border-color:#f3c486}#hero.uncertain #symbol{color:white;border-color:#b2c4c8}
+.metrics{margin-top:21px;border-top:1px solid #ffffff2a;padding-top:16px;gap:10px 28px;font-size:14px}.metrics small{margin-left:auto}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:7px}.metrics .dot{color:#66ddb2}.metrics .soft{color:#ffc987}
+#notice:empty{display:none}#notice{background:#fff7e9;padding:12px 17px;border:1px solid #efdcc0;border-radius:12px;margin-top:13px;color:#814315;font-size:14px;overflow-wrap:anywhere}
+#notice div+div{margin-top:7px}.jump{background:none;border:0;color:inherit;font-weight:650;padding:0;text-decoration:underline;text-underline-offset:3px}
+.split{display:grid;grid-template-columns:1.14fr 1fr;gap:16px;margin:16px 0}.heading{padding:18px 21px 12px}
+#stations,#events{padding:0 21px 15px}#stations>div{padding:5px 0 10px}#stations>div+div{padding-top:8px}.bar{height:7px;background:#edf2f2;border-radius:8px;margin:7px 0 4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--teal);border-radius:8px}
+#stations>div:nth-child(even) .bar i{background:var(--violet)}.pill{font-size:12px;font-weight:600;padding:4px 9px;border-radius:7px;display:inline-block;white-space:nowrap;color:#546571;background:#eef2f5}.ok{color:#086b51;background:#e4f6ee}.warn{color:var(--amber);background:#fff0dc}
+#events>div{display:grid;grid-template-columns:52px 1fr;gap:8px;padding:9px 0;font-size:14px;line-height:1.4;overflow-wrap:anywhere}#events>div+div{border-top:1px solid #edf1f1}#events time{color:var(--dim);font-size:13px;padding-top:1px}
+#events b{display:block;font-weight:600}
+.filters{display:flex;flex-wrap:wrap;gap:8px}.filters input{width:220px}
+#list{font-size:14px}.device,.tablehead{display:grid;align-items:center;gap:12px;grid-template-columns:minmax(165px,2fr) 1fr 1fr minmax(120px,1.3fr) 1fr 16px;padding:13px 21px}
+.tablehead{background:#f6f9f9;font-size:12px;color:#53696c;font-weight:600;padding-block:10px}
+.device{width:100%;border:0;background:none;border-radius:0;text-align:left;cursor:pointer;border-top:1px solid #edf1f1}.device:hover,.device[aria-expanded=true]{background:#f4f9f8}.device b{overflow-wrap:anywhere;font-weight:600}
+.device:focus-visible{outline-offset:-3px}.more{color:#607e7d;font-size:18px;line-height:1}
+.detail{padding:12px 21px 20px;background:#f4f9f8;overflow-wrap:anywhere}
+.detail-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-bottom:14px}.detail small{display:block;margin-bottom:4px}.detail p{font-size:13px;color:var(--dim)}
+.empty{padding:24px 21px;color:var(--dim)}footer{margin:16px 4px}footer p{margin-top:5px}summary{font-weight:600}
+#list .mobile{display:none}.plain{padding:0;border:0;font-size:13px;font-weight:600;color:var(--green)}
+@media(max-width:810px){.split{grid-template-columns:1fr}.metrics small{margin-left:0}.detail-grid{grid-template-columns:repeat(2,1fr)}.device,.tablehead{grid-template-columns:minmax(150px,1.5fr) 90px 85px 1fr 20px}.device .role,.tablehead .role{display:none}.heading{gap:10px}}
+@media(max-width:620px){body{font-size:14px}header,main{padding-inline:12px}header{padding-block:14px;gap:8px}.brand{font-size:18px;gap:8px}.brand svg{width:25px}#refresh{font-size:13px}#asof{order:3;width:100%}.row,.group{gap:7px}#hero{padding:17px}h1{font-size:23px}#symbol{display:none}.metrics{margin-top:14px;padding-top:12px;gap:8px 16px;font-size:13px}.split{gap:12px;margin:12px 0}.heading{padding:15px 15px 11px}#stations,#events{padding:0 15px 10px}.filters{flex-wrap:nowrap;width:100%}.filters input{flex:1;width:90px}.filters select{max-width:47%}.tablehead,.device .desktop{display:none}#list .mobile{display:block}.device{grid-template-columns:minmax(0,1fr) auto 12px;gap:5px 10px;padding:13px 15px}.detail{padding:10px 15px 16px}.device .mobile{grid-row:2;grid-column:1/-1}.detail-grid{gap:12px}.heading h2{font-size:17px}}
+#lang{padding:7px 6px;background:transparent}#update{gap:8px}#asof{font-size:12px}
+@media(max-width:760px){#update{order:3;width:100%}#asof{order:0;width:auto}.group{gap:6px}#refresh{padding:7px 8px}header .brand{font-size:16px}#refresh svg{display:none}}
+</style>
+<header>
+<div class="brand"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M5 24 16 6 27 24Z" fill="none" stroke="currentColor" stroke-width="2.6"/><circle cx="16" cy="6" r="5"/><circle cx="5" cy="24" r="5"/><circle cx="27" cy="24" r="5"/></svg>Zigbee Fabric</div>
+<div class="group" id="update"><span id="mode" class="pill">…</span><small id="asof" data-en="Loading…">Завантажую дані…</small></div>
+<div class="group"><select id="lang" aria-label="Мова" data-aria-label="Language"><option value="uk">UA</option><option value="en">EN</option></select><button id="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 4M20 4v6h-6"/></svg><span data-en="Refresh">Оновити</span></button></div>
+</header>
+<main>
+<section id="hero" class="uncertain"><div class="lead"><div id="symbol" aria-hidden="true">…</div><div><h1 id="headline" aria-live="polite" data-en="Checking the network">Перевіряю стан мережі</h1><p id="sub" data-en="Waiting for the observer">Очікую зведення спостерігача</p></div></div><div id="health" class="metrics"></div></section>
+<div id="notice"></div>
+<div class="split">
+<section><div class="heading"><h2 data-en="Access points">Радіоточки</h2><small id="period"></small></div><div id="stations"></div></section>
+<section><div class="heading"><h2 data-en="Recent changes">Останні зміни</h2><button class="plain" id="expand" data-en="All events">Усі події</button></div><div id="events"></div></section>
+</div>
+<section><div class="heading"><h2 id="count" data-en="Devices">Пристрої</h2><div class="filters">
+<input type="search" id="q" data-aria-label="Search devices" aria-label="Пошук пристроїв" data-placeholder="Name or model" placeholder="Назва або модель">
+<select id="filter" data-aria-label="Filter devices" aria-label="Фільтр пристроїв"><option value="" data-en="All">Усі</option><option value="offline" data-en="Offline">Офлайн</option><option value="online" data-en="Online">Онлайн</option><option value="unknown" data-en="Unknown">Без даних</option><option value="router" data-en="Routers">Роутери</option><option value="end" data-en="End devices">Кінцеві</option></select></div></div>
+<div class="tablehead"><span data-en="Name">Назва</span><span data-en="Status">Стан</span><span class="role" data-en="Type">Тип</span><span data-en="Next hop">Наступний вузол</span><span data-en="Last frame">Останній кадр</span></div><div id="list"></div></section>
+<footer><details><summary data-en="About this data">Як читати ці дані</summary>
+<p data-en="The page receives live events as they are observed. Neighbor surveys run about every five minutes. Updates are grouped by second. If the stream drops, the page checks for summaries automatically. Refreshing does not start a radio scan. Zigbee2MQTT supplies device availability. Sleeping sensors may stay quiet for long periods.">Події з’являються, щойно система їх бачить. Таблиці сусідів опитуються приблизно раз на п’ять хвилин. Оновлення групуються щосекунди. Якщо потік перерветься, сторінка автоматично перевірятиме зведення. Кнопка оновлення не запускає радіоскан. Стан пристроїв береться з Zigbee2MQTT. Сплячий датчик може довго мовчати.</p>
+<p data-en="Each AP&#x27;s share of incoming packets includes retries and control traffic before deduplication. A table reply can travel over Zigbee even if Ethernet is down.">Значення біля точок показують частки вхідних пакетів до усунення дублікатів, включно з повторами й службовими пакетами. Відповідь на запит таблиці може прийти через Zigbee навіть без Ethernet.</p>
+<p data-en="Next hop shows the first hop of the last known route from the coordinator. The parent and receiving AP may differ. A dash indicates no current observation. Times show when an event was observed, in your local time.">Наступний вузол — останній відомий маршрут від координатора. Батьківський вузол і точка прийому можуть відрізнятися. Прочерк означає відсутність актуального спостереження. Події позначено часом спостереження. Час місцевий.</p>
+</details></footer>
+</main>
+<script>
+'use strict'
+let lang=navigator.language?.toLowerCase().startsWith('uk')?'uk':'en'
+try{const stored=localStorage.getItem('fabric.language');if(['uk','en'].includes(stored))lang=stored}catch{}
+const tr=(uk,en)=>lang==='uk'?uk:en
+const $=id=>document.getElementById(id),esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const num=x=>x.toLocaleString(locale),stamp=t=>typeof t==='number'?t*1000:Date.parse(t)
+const age=t=>(Date.now()-stamp(t))/1000,valid=(t,sec=330)=>age(t)>=-15&&age(t)<=sec
+const time=(t,full=false)=>Number.isFinite(stamp(t))?clocks[Number(full)].format(stamp(t)):'—'
+const status=(text,style='')=>'<span class="pill '+style+'">'+esc(text)+'</span>'
+let locale,clocks,roles,apLabels,eventTitles
+const labels=[...document.querySelectorAll('[data-en]')].map(el=>[el,el.textContent])
+const attributes=['aria-label','placeholder'].flatMap(key=>[...document.querySelectorAll('[data-'+key+']')].map(el=>[el,key,el.getAttribute(key)]))
+function localize(){
+ document.documentElement.lang=lang
+ $('lang').value=lang
+ locale=tr('uk-UA','en-GB')
+ clocks=[false,true].map(full=>new Intl.DateTimeFormat(locale,{hour:'2-digit',minute:'2-digit',...(full?{day:'2-digit',month:'2-digit',second:'2-digit'}:{})}))
+ for(const [el,uk] of labels)el.textContent=tr(uk,el.dataset.en)
+ for(const [el,key,uk] of attributes)el.setAttribute(key,tr(uk,el.getAttribute('data-'+key)))
+ roles={router:tr('Роутер',"Router"),end:tr('Кінцевий',"End device"),unknown:tr('Невідомо',"Unknown")},apLabels={coordinator:tr('Координатор',"Coordinator")}
+eventTitles={added:tr('Додано',"Added"),removed:tr('Вибув зі списку',"Removed from inventory"),renamed:tr('Нова назва',"Renamed"),online:tr('Знову онлайн',"Back online"),offline:tr('Офлайн',"Offline"),parent_change:tr('Змінився батьківський вузол',"Parent changed"),route_change:tr('Змінився маршрут',"Route changed"),join_or_rejoin:tr('Підключення до мережі',"Joined or rejoined"),leave:tr('Вихід із мережі',"Left the network"),gap:tr('Прогалина в даних',"Data gap"),interrupted:tr('Перерва спостереження',"Monitoring interrupted"),child_visible_again:tr('Знову видно у батьківському вузлі',"Visible at parent again"),child_missing:tr('Немає в таблиці батьківського вузла',"Missing from parent table")}
+}
+localize()
+$('lang').onchange=()=>{
+ lang=$('lang').value
+ try{localStorage.setItem('fabric.language',lang)}catch{}
+ localize();draw()
+}
+let s=null,failed=true,busy=false,live=false,fresh=false,current=false,more=false,devices=[],events=[]
+const opened=new Set()
+function name(k){return apLabels[k]||s?.labels?.[k]||s?.members?.[k]?.name||(k?.startsWith('ap_')?'AP · '+k.slice(-6):'—')}
+function eventList(){
+ $('expand').hidden=events.length<=3
+ $('expand').textContent=more?tr('Згорнути',"Show less"):tr('Ще ',"Show more · ")+(events.length-3)
+ $('events').innerHTML=events.slice(0,more?undefined:3).map(e=>{
+ const path=e.from&&e.to?' · '+name(e.from)+' → '+name(e.to):''
+ return '<div><time title="'+time(e.utc,true)+'">'+time(e.utc)+'</time><span><b>'+esc(e.name||(e.id?name(e.id):tr('Спостерігач','Observer')))+'</b><small>'+esc((eventTitles[e.event]||tr('Подія',"Event"))+path)+'</small></span></div>'
+ }).join('')||tr('<p class="dim">У зведенні немає подій.</p>',"<p class=\"dim\">No events in this summary.</p>")
+}
+function tile(label,ok){return '<span><i class="dot '+(ok?'':'soft')+'"></i>'+label+'</span>'}
+function render(){
+ live=!!s&&!failed&&valid(s.generated,95)
+ fresh=live&&!s.stale&&valid(s.last_heartbeat_utc)
+ current=live&&s.inventory_ok&&!!s.members
+ const tables=s?.ap_tables||{},rx=s?.ingress||{}
+ const points=s?.points||[]
+ const active=k=>fresh&&(valid(tables[k]?.utc)||valid(rx[k]?.utc))
+ const down=points.filter(k=>!active(k)),co=active('coordinator')||fresh&&points.some(k=>active(k))
+ const total=points.reduce((a,k)=>a+(rx[k]?.count||0),0)
+ devices=Object.entries(s?.members||{}).map(([id,d])=>({...d,id,status:current?d.status:'unknown',obs:s?.devices?.[id]||{}}))
+ for(const id of opened)if(!s?.members?.[id])opened.delete(id)
+ const off=devices.filter(d=>d.status==='offline'),on=devices.filter(d=>d.status==='online'),unknown=devices.length-on.length-off.length
+ const notes=[]
+ const indirect=points.filter(k=>fresh&&valid(tables[k]?.utc)&&!valid(rx[k]?.utc))
+ if(indirect.length)notes.push(tr('Є відповідь на запит таблиці, але немає свіжих пакетів через ','Table reply received, but no recent packets via ')+indirect.map(k=>esc(name(k))).join(', ')+tr('. Відповідь могла прийти через іншу точку. Перевірте Ethernet.','. The reply may have used another AP. Check Ethernet.'))
+ if(current&&down.length){
+  const affected=devices.filter(d=>valid(d.obs.last_snapshot_utc)&&
+   (down.includes(d.obs.next_hop)||down.includes(d.obs.parent)))
+  if(affected.length)notes.push(tr('Можливий вплив на ','Possibly affected devices · ')+affected.map(d=>esc(d.name)).join(', '))
+ }
+ const cov=s?.coverage,missing=fresh&&valid(cov?.utc)?cov.missing.filter(id=>!off.some(d=>d.id===id)&&!down.includes(id)):[]
+ let title
+ if(!live){title=tr('Поточний стан невідомий',"Current status unknown");notes.push(tr('Зведення недоступне або застаріло. Перевірте з’єднання з панеллю та час останнього оновлення.',"The summary is unavailable or out of date. Check the connection and the last update time."))}
+ else if(!fresh){title=tr('Дані спостерігача застаріли',"Observer data is stale");notes.push(tr('Перевірте спостерігач. Останній відомий цикл — ',"Check the observer. Last known survey at ")+time(s.last_heartbeat_utc,true)+tr('. Стан радіоточок потребує перевірки.',". Check the access points."))}
+ else if(!co){title=tr('Немає свіжих даних координатора',"No recent coordinator data");notes.push(tr('Перевірте службу координатора й останній цикл опитування.',"Check the coordinator service and the last survey."))}
+ else if(!points.length){title=tr('Немає зареєстрованих радіоточок','No registered access points');notes.push(tr('Перевірте реєстр координатора.','Check the coordinator registry.'))}
+ else if(down.length){title=tr('Потрібно перевірити ',"Check ")+down.map(name).join(', ');notes.push(tr('Немає свіжих відповідей або пакетів. Перевірте живлення й Ethernet радіоточки.',"No recent replies or packets. Check AP power and Ethernet."))}
+ else if(indirect.length)title=tr('Перевірте Ethernet','Check Ethernet')
+ else if(!current)title=tr('Радіоточки відповідають',"Access points responding")
+ else if(!devices.length)title=tr('Немає підключених пристроїв',"No devices connected")
+ else if(off.length)title=tr('Є пристрої офлайн','Devices offline')
+ else if(!on.length)title=tr('Немає підтверджених онлайн-пристроїв',"No devices confirmed online")
+ else if(missing.length)title=tr('Неповні дані про сусідів',"Incomplete neighbor data")
+ else title=tr('Мережа працює',"Network running")
+ if(live&&!current)notes.push(tr('Немає узгодженого списку Zigbee2MQTT. Перевірте клієнт і MQTT. Доступність пристроїв невідома.',"Zigbee2MQTT inventory is unconfirmed. Check the client and MQTT. Device availability is unknown."))
+ if(off.length)notes.push(tr('<b>Офлайн</b> · ',"<b>Offline</b> · ")+off.slice(0,3).map(d=>'<button class="jump" data-focus="'+esc(d.id)+'">'+esc(d.name)+'</button>').join(', ')+(off.length>3?tr(' та ще '," and ")+(off.length-3):'')+tr('. Перевірте живлення, якщо пристрій має працювати.',". Check power if the device should be online."))
+ if(missing.length)notes.push(tr('Не отримано таблиці сусідів від ',"Missing neighbor tables from ")+missing.map(id=>esc(name(id))).join(', ')+tr('. Перевірте наступний цикл опитування.',". Check the next survey."))
+ if(current&&unknown)notes.push(tr('Доступність невідома · ',"Unknown availability · ")+unknown+tr('. Перевірте публікацію стану в Zigbee2MQTT.',". Check availability reporting in Zigbee2MQTT."))
+ const uncertain=!live||!fresh||!co||!points.length
+ $('hero').className=uncertain?'uncertain':notes.length?'caution':''
+ if($('headline').textContent!==title)$('headline').textContent=title
+ $('symbol').innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="'+(notes.length?'M12 4V14 M12 19v.2':'M4 12l5 5L20 6')+'"/></svg>'
+ $('sub').textContent=current?on.length+tr(' з '," of ")+devices.length+tr(' онлайн  ·  '," online  ·  ")+off.length+tr(' офлайн'," offline")+(unknown?'  ·  '+unknown+tr(' без даних'," unknown"):'')+tr('  ·  Радіоточки на зв’язку ',"  ·  APs responding ")+(fresh?(points.length-down.length)+'/'+points.length:'—'):s?.members?tr('Останній список · ',"Last inventory · ")+time(s.inventory_at,true)+' · '+devices.length+tr(' пристроїв'," devices"):tr('Немає актуального списку пристроїв',"No current inventory")
+ $('health').innerHTML=tile(co?tr('Координатор на зв’язку',"Coordinator responding"):tr('Координатор · невідомо',"Coordinator unknown"),co)+tile(fresh?tr('Спостерігач активний',"Observer active"):tr('Спостерігач · невідомо',"Observer unknown"),fresh)+tile(current?tr('Zigbee2MQTT онлайн',"Zigbee2MQTT online"):tr('Zigbee2MQTT · невідомо',"Zigbee2MQTT unknown"),current)+tr('<small>Цикл · ',"<small>Survey · ")+time(s?.last_heartbeat_utc)+'</small>'
+ const notice=notes.map(t=>'<div>'+t+'</div>').join('')
+ if($('notice').innerHTML!==notice)$('notice').innerHTML=notice
+ $('asof').textContent=s?(live?tr('Зведення · ',"Summary · "):tr('Останні дані · ',"Last data · "))+time(s.generated,true):tr('Зведення недоступне',"Summary unavailable")
+ $('period').textContent=s?.first_record_utc?tr('Вхідні пакети від ',"Incoming packets since ")+time(s.first_record_utc,true):''
+ $('stations').innerHTML=points.map(k=>{
+ const n=rx[k]?.count,share=total&&n!=null?n/total*100:null
+ const table=tables[k],seen=active(k)
+ return '<div><div class="row"><div class="group"><h3>'+esc(name(k))+'</h3>'+status(seen?tr('Є зв’язок',"Responding"):tr('Немає свіжих даних',"No recent data"),seen?'ok':'warn')+'</div><b>'+(share==null?'—':num(n)+' · '+share.toLocaleString(locale,{maximumFractionDigits:1})+'%')+'</b></div><div class="bar"><i style="width:'+(share??0)+tr('%"></i></div><div class="row"><small>Пакет · ',"%\"></i></div><div class=\"row\"><small>Packet · ")+time(rx[k]?.utc,true)+tr('</small><small>Таблиця · ',"</small><small>Table · ")+time(table?.utc)+(table?' · '+num(table.ms)+tr(' мс'," ms"):'')+'</small></div></div>'
+ }).join('')
+ events=[...(s?.activity||[]),...(s?.changes||[])].sort((a,b)=>stamp(b.utc)-stamp(a.utc))
+ eventList();list()
+}
+function detail(d,hop){
+ const o=d.obs,r=o.received||{}
+ const measured=current&&fresh&&valid(o.last_snapshot_utc)&&d.status!=='offline'
+ const parent=measured?o.parent:null
+ // A neighbor row belongs to the reporting node. Never present a synthetic
+ // AP-side backbone value as the router's measurement of the AP.
+ const links=Object.entries(o.radio_links||{}).filter(([id,l])=>measured&&!l.stale&&valid(l.utc)&&
+   (d.type==='end'?id===parent:(s.points.includes(id)||s.members?.[id]?.type==='router'&&s.members[id].status!=='offline'))).sort((a,b)=>b[1].lqi-a[1].lqi)
+ const counts=Object.entries(r).filter(([key])=>key!=='short_address').sort((a,b)=>b[1]-a[1])
+ const pair=(k,v)=>'<div><small>'+k+'</small>'+esc(v)+'</div>'
+ return '<div class="detail"><div class="detail-grid">'+
+ pair(tr('Модель',"Model"),d.model||'—')+pair(tr('Останній кадр',"Last frame"),time(o.last_frame_utc,true))+pair(tr('Останній звіт',"Last report"),time(o.last_report_utc,true))+
+ pair(tr('Наступний вузол',"Next hop"),hop)+pair(tr('Батьківський вузол',"Parent"),d.type==='end'?name(parent):tr('Не застосовується',"Not applicable"))+
+ pair(d.type==='end'?tr('LQI у батьківського вузла',"LQI at parent"):tr('Найвищий LQI у сусіда',"Best LQI at a neighbor"),links.length?name(links[0][0])+' · '+links[0][1].lqi:'—')+
+ pair(tr('Вхідні пакети через AP',"Incoming packets by AP"),counts.map(([key,n])=>name(key)+' · '+num(n)).join(' / ')||'—')+
+ pair(tr('Зміни маршруту',"Route changes"),o.route_changes??'—')+pair(tr('Час знімка сусідів',"Neighbor sample"),time(o.last_snapshot_utc,true))+
+ '</div><p>'+(r.short_address?num(r.short_address)+tr(' пакетів зіставлено за короткою адресою. Вона може змінюватися. '," packets matched by short address, which may change. "):'')+
+ (d.since&&current?tr('Остання зміна доступності · ',"Last availability change · ")+time(d.since,true)+'. ':'')+
+ (measured?'':tr('Актуальні радіодані не підтверджено. ',"Current radio data unconfirmed. "))+
+ tr('Лічильники охоплюють збережену частину журналу.</p></div>',"Counters cover the retained journal.</p></div>")
+}
+function list(){
+ const q=$('q').value.trim().toLowerCase(),f=$('filter').value
+ const rank={offline:0,unknown:1,online:2}
+ const shown=devices.filter(d=>(!f||f===d.status||f===d.type)&&(d.name+' '+d.model).toLowerCase().includes(q))
+ shown.sort((a,b)=>rank[a.status]-rank[b.status]||a.name.localeCompare(b.name))
+ $('count').textContent=tr('Пристрої · ',"Devices · ")+(q||f?shown.length+tr(' з '," of "):'')+devices.length
+ const focus=document.activeElement?.dataset?.device
+ $('list').innerHTML=shown.map(d=>{
+ const o=d.obs,openedNow=opened.has(d.id)
+ const hop=current&&fresh&&valid(o.last_snapshot_utc)&&o.route_status==='active'&&d.status!=='offline'?name(o.next_hop):'—'
+ const state=d.status==='online'?status(tr('Онлайн',"Online"),'ok'):d.status==='offline'?status(tr('Офлайн',"Offline"),'warn'):status(tr('Без даних',"Unknown"))
+ const last=time(o.last_frame_utc,true)
+ return '<button class="device" data-device="'+esc(d.id)+'" aria-expanded="'+openedNow+'"><b>'+esc(d.name)+'</b><span>'+state+'</span><span class="role">'+roles[d.type]+'</span><span class="desktop">'+esc(hop)+'</span><small class="desktop">'+last+'</small><span class="more" aria-hidden="true">'+(openedNow?'−':'+')+'</span><small class="mobile">'+roles[d.type]+tr(' · Кадр '," · Frame ")+last+'</small></button>'+(openedNow?detail(d,hop):'')
+ }).join('')||'<div class="empty">'+(devices.length?tr('Збігів немає. Спробуйте іншу назву чи фільтр.',"No matches. Try another name or filter."):tr('Немає пристроїв для показу.',"No devices to display."))+'</div>'
+ if(focus)$( 'list').querySelector('[data-device="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true})
+}
+$('q').oninput=$('filter').onchange=list
+$('expand').onclick=()=>{more=!more;eventList()}
+$('list').onclick=e=>{
+ const id=e.target.closest('button')?.dataset.device
+ if(!id)return
+ if(opened.has(id))opened.delete(id);else opened.add(id)
+ list()
+}
+$('notice').onclick=e=>{
+ const id=e.target.dataset.focus
+ if(!id)return
+ $('filter').value=$('q').value=''
+ opened.add(id);list()
+ const el=$('list').querySelector('[data-device="'+CSS.escape(id)+'"]')
+ el?.focus();el?.scrollIntoView({block:'center'})
+}
+let stream,connected=false,again=false
+function draw(){
+ render()
+ const ok=connected&&live
+ $('mode').className='pill'+(ok?' ok':'')
+ $('mode').textContent=ok?tr('Наживо','Live'):failed&&!busy?tr('Немає даних','No data'):tr('Кожні 30 с','Every 30 s')
+}
+async function refresh(){
+ if(busy){again=true;return}
+ busy=$('refresh').disabled=true
+ try{
+  const res=await fetch('./stats',{cache:'no-store',signal:AbortSignal.timeout(8000)})
+  if(!res.ok)throw Error('stats')
+  s=(await res.json()).stats
+  failed=false
+ }catch{failed=true}
+ finally{
+  busy=$('refresh').disabled=false
+  draw()
+  if(again){again=false;void refresh()}
+ }
+}
+function connect(){
+ if(document.hidden||stream)return
+ void refresh()
+ if(!window.EventSource)return
+ stream=new EventSource('./events')
+ stream.addEventListener('sync',()=>{connected=true;void refresh()})
+ stream.onerror=()=>{connected=false;draw()}
+}
+function disconnect(){stream?.close();stream=null;connected=false}
+$('refresh').onclick=refresh
+setInterval(()=>{if(!document.hidden)void refresh()},30000)
+document.addEventListener('visibilitychange',()=>document.hidden?disconnect():connect())
+window.addEventListener('pagehide',disconnect)
+window.addEventListener('pageshow',connect)
+connect()
+</script>
+</html>

@@ -15,6 +15,9 @@ pub(super) struct Args {
     pub(super) dir: PathBuf,
     #[arg(long, value_parser = Eui64::try_from_hex)]
     pub(super) factory_eui: Eui64,
+    /// Trust Center EUI. Omit only for a handover that kept the radio's EUI.
+    #[arg(long, value_parser = Eui64::try_from_hex)]
+    pub(super) coordinator_eui: Option<Eui64>,
     #[arg(long, value_parser = Eui64::try_from_hex)]
     pub(super) ap_eui: Eui64,
     #[arg(long, value_parser = Nwk::try_from_hex)]
@@ -27,6 +30,12 @@ pub(super) struct Args {
     /// Validate the enrollment without touching the radio, network or files.
     #[arg(long)]
     pub(super) check: bool,
+}
+
+impl Args {
+    pub(super) fn coordinator(&self) -> Eui64 {
+        self.coordinator_eui.unwrap_or(self.factory_eui)
+    }
 }
 
 // Cover the immutable network settings and both ends of the transport.
@@ -104,13 +113,15 @@ pub(super) fn open(
         s.ieee_address,
     )?;
     let mut expected = [0u8; 43];
-    expected[..8].copy_from_slice(&a.factory_eui.to_bytes());
+    expected[..8].copy_from_slice(&a.coordinator().to_bytes());
     expected[8..16].copy_from_slice(&s.extended_pan_id.to_bytes());
     expected[18] = 1;
     expected[19..35].copy_from_slice(&a.coordinator_ip.to_ipv6_mapped().octets());
     expected[35..37].copy_from_slice(&19790u16.to_le_bytes());
     if state.len() != 64
         || state[32] & 128 == 0
+        || a.coordinator() == a.ap_eui
+        || [[0; 8], [255; 8]].contains(&a.coordinator().0)
         || peer != expected
         || !a.coordinator_ip.is_private()
         || !saved.supported()

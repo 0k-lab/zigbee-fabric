@@ -34,8 +34,9 @@ through the remote AP and the sleepy switch remained paired. The
 | [Public driver on both APs](evidence/esp-port.md#physical-update) | After the [Slot 2 transfer](evidence/linux-ap.md#physical-transfer) and signed Ethernet update, both APs answered the same survey. Two of six devices sent fresh frames in the first four minutes. |
 | [December 24 power loss](evidence/stability.md#december-24-power-loss) | The guest and SLZB resumed traffic. Five devices sent 1,590 frames. Slot 2 [blocked startup](evidence/hub-restart.md#december-24-blocked-start) after an unclean stop and failed all 288 table queries. The LED controller was already quiet before the outage. |
 | [SMHUB 1.0.3.beta1](evidence/hub-restart.md#december-25-smhub-update) | The service, AP binary and saved counters survived the owner's update. The supervisor again refused startup because the prior stop was unclean. |
-| [Slot 2 supervisor](evidence/hub-restart.md#first-reviewed-start) | After the owner started the updated service, Slot 2 returned its table in 138 ms and SLZB in 130 ms. All six device snapshots were complete. Automatic recovery after a physical power cut remains unverified. |
+| [Slot 2 supervisor](evidence/hub-restart.md#first-reviewed-start) | After the owner started the updated service, Slot 2 returned its table in 138 ms and SLZB in 130 ms. All six device snapshots were complete. A [later hub reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers) brought Slot 2 back automatically and exposed a competing MQTT publisher. |
 | [December 25 delivery](evidence/stability.md#december-25-bidirectional-lqi) | Five fresh endpoint reads and six alternating plug reads succeeded. Only the SMHUB receive counter advanced during each Zbeacon read and only the SLZB counter during each original plug read. Coverage still overlaps. |
+| [Powered SLZB with UDP blocked](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption) | SMHUB carried a routing table reply from SLZB in 237 ms. Scheduled neighbor queries also reached SLZB. Delivery for children behind the isolated AP remains open. |
 
 ## Using the available hardware
 

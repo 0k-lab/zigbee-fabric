@@ -281,6 +281,19 @@ device determines the available properties, values and payloads.
 | Groups and broadcasts | Group IDs 1–65527. Broadcast targets 0xfffb, 0xfffc, 0xfffd or 0xffff, including destination endpoint 255. Wait for the stack's final send result. Verify member state separately. |
 | Device management | Discovery, table reads, bind/unbind to a device or group, address lookup and individual leave. Use **All** for admission through routers for up to 60 seconds. |
 
+The caller's timeout still applies to the ZCL reply. If that reply
+matched in time, the send was accepted and handoff succeeded, the
+adapter can wait up to 15 s from handoff for the APS verdict alone.
+A longer caller timeout still applies. The adapter does not resend
+the command during this wait.
+
+In a delivery error, `zcl=matched` means the expected response arrived
+before the error. A client timeout lists the outstanding stages in
+`missing=`. For example, `missing=aps` means the client received no
+APS verdict. Command 18 status 7 means the stack explicitly reported
+an [APS ACK timeout](../../docs/evidence/clients.md#delivery-after-a-zcl-reply).
+Both fail the request.
+
 Optimistic publishes are disabled. Use a report or a fresh read to
 verify the result. Check state before repeating a relative command or
 toggle. Frame size remains subject to the driver's APS/NWK limits.

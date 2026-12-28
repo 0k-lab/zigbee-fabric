@@ -430,6 +430,69 @@ class Registry(unittest.TestCase):
             self.assertEqual([n for n in tar.getnames() if n.startswith(third + "/")],
                              [third + "/linux.state"])
 
+    @with_importer
+    @unittest.skipUnless(os.environ.get("FABRIC_PROVISIONER") and os.environ.get("FABRIC_LINUX_AP"),
+                         "requires zloe-provision and the Linux AP feature")
+    def test_independent_hub_after_slzb(self):
+        lab = tempfile.TemporaryDirectory()
+        self.addCleanup(lab.cleanup)
+        root = Path(lab.name) / "standalone"
+        factory = "0011223344556677"
+        common = [os.environ["FABRIC_PROVISIONER"], "--importer", IMPORTER, "--fabric", root,
+                  "--coordinator-eui", TC, "--coordinator-ip", LAN, "--channel", "25"]
+        check = ("--importer", IMPORTER)
+
+        def issue(ap, nwk, *flags, fail=False):
+            result = subprocess.run([*common, "--output", root / ap, "--router-eui", ap,
+                                     "--router-nwk", nwk, *flags], timeout=10, capture_output=True)
+            if fail:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((root / ap).exists())
+                self.assertFalse((root / ("issued-" + ap)).exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rev = self.cli("list", *check, root=root).split()[1]
+                self.cli("enroll", ap, f"10.1.2.{int(nwk,16)}:19790", "--revision", rev, *check, root=root)
+
+        issue(A, "0004", "--new-standalone")
+        original = (root / "pan.state").read_bytes()
+        issue(B, "0005", "--hub-radio-eui", A, "--probed-ap-eui", B, fail=True)
+        issue(B, "0005", "--hub-radio-eui", factory, "--probed-ap-eui", A, fail=True)
+        issue(B, "0005", "--hub-radio-eui", factory, "--probed-ap-eui", B)
+        self.assertEqual((root / "pan.state").read_bytes(), original)
+        self.assertIn("2 APs verified", self.cli("check", *check, root=root))
+        other = "0200000000010003"
+        issue(other, "0006", "--hub-radio-eui", factory, "--probed-ap-eui", other, fail=True)
+        issue(factory, "0006", fail=True)
+        hub = (root / B / "hub").resolve()
+        radio, peer, state, snapshot = [(hub / name).read_bytes() for name in
+                                        ("radio.bin", "peer.bin", "router.state", "router.snapshot")]
+        self.assertEqual(peer, (root / A / "peer.bin").read_bytes())
+        self.assertEqual(radio, bytes.fromhex(factory))
+        pin = hashlib.sha256(radio + peer + state[:40] + snapshot[:42] + snapshot[46:81]).hexdigest()
+        ap = [os.environ["FABRIC_LINUX_AP"], "ap", "--dir", hub, "--factory-eui", factory,
+              "--coordinator-eui", TC, "--ap-eui", B, "--nwk", "0005", "--local-ip", "10.1.2.5",
+              "--coordinator-ip", LAN, "--binding", pin]
+        for flag in ("--check", "--adopt", "--check"):
+            subprocess.run([*ap, flag], capture_output=True, check=True, timeout=10)
+
+    @with_importer
+    def test_hub_reservations_survive_cold_backup(self):
+        self.transfer()
+        legacy = self.root / ("hub-radio-" + TC)
+        fresh = self.root / "hub-radio-0011223344556677"
+        self.write(legacy, A.encode())
+        self.write(fresh, B.encode())
+        with self.decrypted(*self.backup()) as tar:
+            for marker in (legacy, fresh):
+                self.assertEqual(tar.extractfile(marker.name).read(), marker.read_bytes())
+        for invalid in (A, TC, B + "\n"):
+            self.write(fresh, invalid.encode())
+            self.cli("list", "--importer", IMPORTER, fail=True)
+        self.write(fresh, B.encode())
+        fresh.rename(self.root / ("hub-radio-" + A))
+        self.cli("list", "--importer", IMPORTER, fail=True)
+
     def test_linux_ap_reservations(self):
         args = ("counters", "--linux-ap", A)
         snapshot = self.root / "router.snapshot"

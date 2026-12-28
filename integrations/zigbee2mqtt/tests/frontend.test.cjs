@@ -59,6 +59,7 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40","ZCL"]) t
     fs.writeFileSync(dir+"/configuration.yaml",JSON.stringify(cfg));
     child=spawn(process.execPath,["node_modules/zigbee2mqtt/index.js"],{env:{
         ZIGGURAT_AP_NAMES:JSON.stringify({"0x0101010101010101":"North"}),
+        ...(lab.zcl ? {TZ:"Etc/GMT-2"} : {}), // Fixed UTC+2 for the Time reply.
         HOME:dir,PATH:path.dirname(process.execPath),ZIGBEE2MQTT_DATA:dir,ZIGGURAT_EXPECTED_IEEE:expected,ZIGGURAT_TEST_WRITES:"0",
         [lab.zcl?"ZIGGURAT_ZCL":lab.color?"ZIGGURAT_LIGHTING":"ZIGGURAT_PILOT"]:"1"
     },stdio:"ignore"});
@@ -110,6 +111,16 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40","ZCL"]) t
             await wait("bridge/devices",devices=>devices.some(d=>d.ieee_address===plug && d.interview_completed && d.supported));
         }
     }
+    const timeReply=async (seq,attrs,len)=>{
+        const before=lab.history.length;
+        lab.timeResponse=undefined;
+        lab.timeQuery(seq,attrs);
+        for(let i=0;!lab.timeResponse && i<60;i++) await new Promise(resolve=>setTimeout(resolve,20));
+        assert.equal(lab.timeResponse?.length,len);
+        assert.equal(lab.timeResponse[1],seq);
+        assert.equal(lab.history.slice(before).filter(x=>x==="zcl-10-0-1").length,1);
+        return lab.timeResponse;
+    };
     const stateKey=rocker?"state_right":"state";
     if (lab.color) {
         await wait("bridge/logging",x=>x.message.includes("Successfully configured"));
@@ -149,6 +160,16 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40","ZCL"]) t
             assert.equal(lab.group.cluster,8);
             assert.equal(lab.group.data[2],2);
             assert.equal(lab.group.data[4],20);
+
+            // E1-style Time read. The fixture also checks APS ACK and extended timeout flags.
+            const utc=()=>Math.round((Date.now()-Date.UTC(2000,0,1))/1000);
+            const start=utc();
+            const reply=await timeReply(67,[2,0,0,0],19);
+            assert.deepEqual([...reply.subarray(0,7)],[0x18,67,1,2,0,0,0x2b]);
+            assert.equal(reply.readInt32LE(7),7200);
+            assert.deepEqual([...reply.subarray(11,15)],[0,0,0,0xe2]);
+            const time=reply.readUInt32LE(15);
+            assert(time>=start && time<=utc());
         }
         send("bridge/request/group/members/remove",member);
         await wait("bridge/response/group/members/remove",x=>x.status==="ok");
@@ -258,12 +279,9 @@ for (const model of ["plug","Aqara","ZB-DL01","multiple APs","5110.40","ZCL"]) t
     assert(!seen.some(m=>m.topic===plug && m.payload[stateKey]==="ON"));
     assert.deepEqual(lab.history.slice(before).filter(x=>String(x).startsWith("zcl-6-")),
         ["zcl-6-1-0","zcl-6-0-0","zcl-6-0-0"]);
-    if (!rocker) for (const [seq,attrs,len] of [[65,[0,0,2,0],19],[66,[7,0],11]]) {
-        lab.timeResponse=undefined;
-        lab.timeQuery(seq,attrs);
-        for(let i=0;!lab.timeResponse && i<60;i++) await new Promise(resolve=>setTimeout(resolve,20));
-        assert.equal(lab.timeResponse?.length,len);
-        assert.equal(lab.timeResponse[1],seq);
+    if (!rocker) {
+        await timeReply(65,[0,0,2,0],19);
+        await timeReply(66,[7,0],11);
     }
 });
 

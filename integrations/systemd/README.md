@@ -32,7 +32,9 @@ The standalone package includes `fabric-coordinator`, the offline AP
 provisioner, Node.js and Zigbee2MQTT 2.14.4 with the Fabric adapter.
 Until upstream Zigbee2MQTT supports this adapter, install and upgrade
 the bundled client together with Fabric. No separate Zigbee2MQTT setup
-is needed. The test broker and private pilot dashboard stay outside the package.
+is needed. The test broker and private pilot data stay outside the package.
+The same package supports [Docker Compose](../../docs/quick-start.md) on
+a dedicated Linux host. Use a single deployment for each PAN.
 See the [isolated rehearsal](../../docs/evidence/install.md#standalone-alpha-package).
 For earlier labs, `sh integrations/systemd/stage.sh build/guest` with
 `NODE_LINUX_X64` and the legacy binaries stages the original lighting policy.
@@ -40,8 +42,13 @@ Transfer the complete package over an authenticated channel.
 
 ## First installation
 
+Start with a spare standalone SLZB-06Mg24U to leave the internal
+hub radio untouched. For SMHUB Essential Slot 2, read the
+[hub instructions](../../docs/radios.md#smhub-essential-slot-2)
+before initialization. The following example uses the SLZB.
+
 As root in the transferred directory, replace all sample values.
-Use the AP's actual EUI, a distinct coordinator EUI, a free short
+Use the SLZB radio's actual EUI, a distinct coordinator EUI, a free short
 address and both reserved guest and AP addresses. The guest needs
 access to Debian repositories for libstdc++. Give Zigbee2MQTT its own
 credentials on the existing broker and an unused MQTT topic prefix.
@@ -108,6 +115,32 @@ boundaries when interpreting coverage. Systemd restarts the observer
 after 15 seconds on disconnect or after each 24-hour session. Summaries
 count from the current session start.
 
+### Optional read-only panel
+
+The package includes a standalone lab viewer. To try it on Debian, prepare
+[panel.json](../../docs/quick-start.md#4-start-the-local-panel) in
+`/etc/zigbee-fabric/` as root with mode 0600 and a separate read-only MQTT
+account. Run the following transient unit after the observer starts.
+The observer account can read the panel's separate subscription
+credentials. Keep Zigbee2MQTT's data directory private.
+
+```sh
+install -d -m 0750 -o root -g ziggurat-observer /etc/ziggurat-panel
+install -m 0640 -o root -g ziggurat-observer /etc/zigbee-fabric/panel.json /etc/ziggurat-panel/panel.json
+systemd-run --unit=fabric-panel --collect \
+  -p User=ziggurat-observer -p Group=ziggurat-observer \
+  -p WorkingDirectory=/var/lib/ziggurat-observer \
+  -p ProtectSystem=strict -p NoNewPrivileges=yes \
+  /opt/zigbee-fabric/bin/node --max-old-space-size=128 \
+  /opt/zigbee-fabric/build/zigbee2mqtt/panel.cjs /etc/ziggurat-panel/panel.json
+```
+
+Use `http://127.0.0.1:8787/` locally or over SSH forwarding. The listener
+trusts local users. Stop it with `systemctl stop fabric-panel` before
+switching packages. Start it again after an upgrade or reboot.
+
+### Observer diagnostics
+
 Use `route_change` for a router's next hop and `parent_change` for
 a child's parent. Short transitions between surveys can go unseen.
 As root, compare the [AP registry](../../docs/operations.md#ap-registry)
@@ -121,8 +154,16 @@ runuser -u ziggurat -- env PATH="$base/bin:/usr/bin:/bin" \
 ```
 
 Omit `--importer` for the legacy package. The packaged `bin/latency.py`
-reads restricted pilot relay logs from standard input. General ZCL
-and the lighting policy do not emit those timings.
+reads Zigbee2MQTT journal lines from standard input (`journalctl -o cat`).
+It counts failed Time replies separately from configuration and set
+errors. The `time_reply_aps_timeouts`, `time_reply_client_timeouts`
+and `time_reply_other_errors` fields appear only when observed.
+For failed MQTT GETs, `get_errors` counts all failures. The counters
+`get_client_timeouts`, `get_aps_timeouts` and `get_reply_timeouts`
+distinguish a missing delivery verdict, an explicit APS timeout and a
+missing ZCL reply. The overlapping `get_errors_with_reply` count requires
+the adapter's `zcl=matched` marker, which older logs lack.
+Only the restricted pilot relay policy emits command timings.
 The same `bin/ap-registry.py` supports an encrypted
 [cold coordinator backup](../../docs/operations.md#cold-coordinator-backup)
 with OpenSSL 3 while the services are stopped.

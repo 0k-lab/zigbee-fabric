@@ -56,7 +56,23 @@ for binary in "target/$target/release/zloe-provision" "coordinator/target/$targe
     fi
 done
 sh integrations/systemd/stage.sh "$@" "$bundle"
-cp LICENSE NOTICE integrations/systemd/README.md "$bundle/"
+cp LICENSE NOTICE "$bundle/"
+# Keep the getting-started guides together in the extracted package.
+mkdir "$bundle/docs"
+repo=https://github.com/0k-lab/zigbee-fabric/blob/main
+sed -E -e 's@\(\.\./\.\./docs/(quick-start|radios)\.md@(docs/\1.md@g' \
+    -e "s@\\(\\.\\./\\.\\./@($repo/@g" \
+    -e "s@\\(\\.\\./zigbee2mqtt/@($repo/integrations/zigbee2mqtt/@g" \
+    -e "s|\\(([^() ]+\\.service)\\)|($repo/integrations/systemd/\\1)|g" \
+    integrations/systemd/README.md > "$bundle/README.md"
+for guide in quick-start.md quick-start.uk.md radios.md; do
+    sed -E -e 's@\(\.\./integrations/systemd/README\.md\)@(../README.md)@g' \
+        -e "s@\\(\\.\\./(crates|firmware|tools)/@($repo/\\1/@g" \
+        -e "s@\\((evidence/|operations\\.md|hardware\\.md)@($repo/docs/\\1@g" \
+        "docs/$guide" > "$bundle/docs/$guide"
+done
+mkdir "$bundle/docker"
+cp integrations/docker/Dockerfile* integrations/docker/compose.yaml integrations/docker/init.py "$bundle/docker/"
 cp -R third_party/licenses "$bundle/"
 cp "$work/$runtime/LICENSE" "$bundle/licenses/node.txt"
 cp third_party/radium-0.7.0/LICENSE.txt "$bundle/licenses/radium.txt"

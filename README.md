@@ -12,6 +12,8 @@ Zigbee2MQTT ── Linux coordinator ── Ethernet ┬── AP 1  )))  Switch
 **Experimental.** A Linux coordinator exchanged traffic with two physical
 APs, an SLZB-06Mg24U and SMHUB Essential Slot 2. With overlapping radio
 coverage, devices recovered through either AP after initial read failures.
+With its direct UDP path blocked, [SLZB answered a Zigbee query through
+SMHUB](docs/evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption).
 After [power loss](docs/evidence/stability.md#december-24-power-loss)
 the coordinator and SLZB resumed traffic. Slot 2 [resumed after review](docs/evidence/hub-restart.md#first-reviewed-start).
 Unattended recovery of both APs and delivery across isolated radio
@@ -19,8 +21,32 @@ zones still need physical verification.
 Keep existing networks separate.
 [Hardware results and limits](docs/hardware.md)
 
-The [Debian alpha package](integrations/systemd/README.md) includes
-Zigbee2MQTT with the Fabric adapter. Connect it to your existing MQTT broker.
+## Start a lab
+
+[Docker Compose quick start](docs/quick-start.md) · [Українською](docs/quick-start.uk.md) · [Radio setup](docs/radios.md)
+
+Start with a spare **SLZB-06Mg24U**. For a second zone, another
+standalone SLZB lets you keep a working hub intact. SMHUB Essential
+Slot 2 is an [advanced option](docs/radios.md#smhub-essential-slot-2)
+that requires exclusive access to the internal radio.
+
+The Linux alpha package includes Zigbee2MQTT with the Fabric adapter,
+the observer and an optional local UA/EN panel. Use an existing MQTT
+broker. Start the host on native Linux with Compose or in a
+[Debian 13 systemd guest](integrations/systemd/README.md). Prepare the
+AP separately. The public SLZB driver requires an enrolled radio.
+
+## Known issues
+
+**The first command during Ethernet failover can time out even when the
+device receives it.** The route back to the coordinator may still be
+recovering when the device sends its APS acknowledgement. Check the
+device's actual state before retrying, especially for commands such as
+`toggle`. In a [physical trial](docs/evidence/stability.md#slzb-interruption-after-the-routing-update)
+all three devices answered during the first round, starting 8.6 seconds
+after the interruption. Two other reads timed out in Zigbee2MQTT even
+though fresh states arrived. Recovery requires a working radio path to
+another AP.
 
 ## Try it without hardware
 

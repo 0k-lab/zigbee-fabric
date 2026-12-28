@@ -51,16 +51,21 @@ fn reservations(root: &Path, coordinator: Eui64) -> io::Result<HashMap<String, I
     let mut records = HashMap::new();
     let mut nwks = HashSet::new();
     let mut senders = HashSet::new();
-    let mut hub = None;
+    let mut radios = HashSet::new();
+    let mut hubs = HashSet::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_str().ok_or_else(invalid)?;
         if let Some(factory) = name.strip_prefix("hub-radio-") {
-            if factory != id(coordinator) {
+            let radio = Eui64::try_from_hex(factory).map_err(|_| invalid())?;
+            if factory != id(radio)
+                || [[0; 8], [255; 8]].contains(&radio.0)
+                || !radios.insert(factory.to_owned())
+                || !hubs.insert(text(&entry.path(), 16)?)
+            {
                 return Err(invalid());
             }
-            hub = Some(text(&entry.path(), 16)?);
         }
         let Some(key) = name.strip_prefix("issued-") else {
             continue;
@@ -83,7 +88,11 @@ fn reservations(root: &Path, coordinator: Eui64) -> io::Result<HashMap<String, I
         }
         records.insert(key.to_owned(), Issued { eui, nwk, sender });
     }
-    if hub.is_some_and(|key| !records.contains_key(&key)) {
+    // A physical EUI can be the historical coordinator, never an issued
+    // router. Keep all reservations, even after revocation.
+    if hubs.iter().any(|key| !records.contains_key(key))
+        || radios.iter().any(|key| records.contains_key(key))
+    {
         return Err(invalid());
     }
     Ok(records)
@@ -330,6 +339,37 @@ mod tests {
         assert_eq!(preflight(&f.0, TC, LOCAL).unwrap().len(), 1);
         write(&f.0.join(format!("issued-{AP}")), "1abc 0000000000000013\n");
         assert!(check().is_err(), "sender mismatch");
+    }
+
+    #[test]
+    fn radio_reservations_cover_legacy_and_independent_hubs() {
+        let f = setup();
+        let check = || peers(&f.0, TC, LOCAL);
+        let other = "0200000000000011";
+        let marker = f.0.join("hub-radio-0011223344556677");
+        write(&marker, other);
+        assert!(check().is_err(), "unknown logical AP");
+        write(
+            &f.0.join(format!("issued-{other}")),
+            "1abd 0000000000000012\n",
+        );
+        check().unwrap();
+        write(&marker, AP);
+        assert!(check().is_err(), "two radios for one AP");
+        write(&marker, other);
+        for bad in [
+            AP,
+            other,
+            "ffffffffffffffff",
+            "0000000000000000",
+            "AB",
+            "00112233445566AA",
+        ] {
+            let wrong = f.0.join(format!("hub-radio-{bad}"));
+            fs::rename(&marker, &wrong).unwrap();
+            assert!(check().is_err(), "{bad}");
+            fs::rename(wrong, &marker).unwrap();
+        }
     }
 
     #[test]

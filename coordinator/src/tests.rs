@@ -224,7 +224,7 @@ async fn send<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
 
 #[test]
 fn fabric_on_public_ziggurat() {
-    run_trial(45, trial);
+    run_trial(75, trial);
 }
 
 fn run_trial(seconds: u64, trial: impl AsyncFnOnce(&Fixture)) {
@@ -243,13 +243,20 @@ fn run_trial(seconds: u64, trial: impl AsyncFnOnce(&Fixture)) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Loss {
+    None,
+    Both,
+    ToAp,
+}
+
 // Keep both ends enrolled and powered. Only the loopback UDP path to AP 2
 // is interrupted, so the coordinator has no out-of-band failure signal.
 async fn isolated_link(
     socket: tokio::net::UdpSocket,
     host: u16,
     ap: u16,
-    blocked: tokio::sync::watch::Receiver<bool>,
+    blocked: tokio::sync::watch::Receiver<Loss>,
     dropped: Arc<AtomicUsize>,
 ) {
     let mut buf = [0; 2048];
@@ -260,7 +267,8 @@ async fn isolated_link(
             port if port == ap => host,
             _ => continue,
         };
-        if *blocked.borrow() {
+        let loss = *blocked.borrow();
+        if loss == Loss::Both || (loss == Loss::ToAp && dst == ap) {
             dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -283,9 +291,10 @@ async fn trial(fixture: &Fixture) {
     let mut observer = host.subscribe_rx();
     let mut registry = vec![];
     let mut zones = vec![];
+    let mut radios = vec![];
     let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
-    let (block, blocked) = tokio::sync::watch::channel(false);
+    let (block, blocked) = tokio::sync::watch::channel(Loss::None);
     let dropped = Arc::new(AtomicUsize::new(0));
     let ap_port = port();
     let relay = tokio::spawn(isolated_link(
@@ -296,8 +305,8 @@ async fn trial(fixture: &Fixture) {
         dropped.clone(),
     ));
     for id in [2u8, 3] {
-        let mut cfg = config(if id == 2 { ap_port } else { port() });
-        let from_host = if id == 2 { proxy_port } else { cfg.port };
+        let udp = if id == 2 { ap_port } else { port() };
+        let from_host = if id == 2 { proxy_port } else { udp };
         let from_ap = if id == 2 { proxy_port } else { host_port };
         let parent = Nwk(id.into());
         registry.push(Zls2Peer {
@@ -307,13 +316,22 @@ async fn trial(fixture: &Fixture) {
             state: state(&fixture.0, id, 1),
         });
         host.replace_peers(registry.clone()).unwrap();
-        cfg.static_peers.push(([127, 0, 0, 1], from_ap).into());
-        cfg.psk_state = Some(state(&fixture.0, id, (1u64 << 63) | u64::from(id)));
-        let radio = medium.radio();
+        let peer = Zls2Peer {
+            addr: ([127, 0, 0, 1], from_ap).into(),
+            eui64: TC,
+            nwk: Nwk(0),
+            state: state(&fixture.0, id, (1u64 << 63) | 1),
+        };
+        let radio = medium.radio().with_factory(TC);
         let child = medium.radio();
         medium.connect(&radio, &child);
+        radios.push((radio.clone(), child.clone()));
         let ap = provision(
-            Arc::new(ZloePhy::new(radio, cfg).await.unwrap()),
+            Arc::new(
+                ZloePhy::loopback_router(radio, udp, peer, Eui64([id; 8]), parent)
+                    .await
+                    .unwrap(),
+            ),
             Eui64([id; 8]),
             parent,
             CHANNEL,
@@ -423,7 +441,7 @@ async fn trial(fixture: &Fixture) {
         .lock()
         .nib
         .network_address;
-    block.send(true).unwrap();
+    block.send(Loss::Both).unwrap();
     let started = std::time::Instant::now();
     let failure = request_aps(coordinator, dst, vec![1, 72, 2])
         .delivered()
@@ -443,7 +461,7 @@ async fn trial(fixture: &Fixture) {
     assert!(lost > 0);
     send(coordinator, unaffected, 73).await;
     send(unaffected, coordinator, 74).await;
-    block.send(false).unwrap();
+    block.send(Loss::None).unwrap();
     let restored = std::time::Instant::now();
     // A fresh exchange after restoration, never a retry of the failed command.
     send(affected, coordinator, 75).await;
@@ -452,6 +470,231 @@ async fn trial(fixture: &Fixture) {
         "isolated exchange after restoration {:?}",
         restored.elapsed()
     );
+    // The same device can now hear AP 3 too. Establish both links,
+    // then reproduce cached routes via AP 2 independently of the
+    // periodic concentrator advertisements during the isolated trial.
+    medium.connect(&radios[1].0, &radios[0].1);
+    let stack = coordinator.stack().unwrap();
+    establish_link(coordinator, &zones[0].0).await;
+    establish_link(&zones[0].0, affected).await;
+    establish_link(&zones[1].0, affected).await;
+    establish_link(coordinator, &zones[1].0).await;
+    let route = || stack.state.core.lock().nib.routing.next_hop(dst);
+    let mut events = affected.notifications();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let device = affected.stack().unwrap();
+    let seed_routes = |hop| {
+        let mut core = stack.state.core.lock();
+        core.nib.routing.remove_route_record(dst);
+        core.nib
+            .routing
+            .restore_route(dst, hop, 2, stack.core_now(), stack.activity_params());
+        drop(core);
+        device.state.core.lock().nib.routing.restore_route(
+            Nwk(0),
+            hop,
+            2,
+            device.core_now(),
+            device.activity_params(),
+        );
+    };
+    let ap = zones[0].0.stack().unwrap();
+    let monitored = ap.clone();
+    let monitor = tokio::spawn(async move {
+        let mut uplink = crate::uplink::Uplink::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tick.tick().await;
+            if monitored.radio.take_uplink_failure() {
+                uplink.failed(&monitored);
+            }
+        }
+    });
+    seed_routes(Nwk(2));
+    block.send(Loss::Both).unwrap();
+    // The original ACK can be lost before the AP can detect the cut.
+    // Time NWK repair independently of the original sender's ACK timeout.
+    let (first, (), ()) = tokio::join!(
+        managed_command(&second, dst, &mut events, 77),
+        wait_for_route(&zones[0].0, dst),
+        wait_for_route(affected, Nwk(3)),
+    );
+    assert!(matches!(
+        first,
+        Ok(()) | Err(ziggurat_driver::zigbee_stack::DeliveryError::ApsAckTimeout)
+    ));
+    assert_eq!(route(), Some(Nwk(3)));
+    send(coordinator, unaffected, 80).await;
+    managed_command(&second, dst, &mut events, 78)
+        .await
+        .unwrap();
+    ap_uplink(&second, &zones[0].0, 84, 3).await;
+    block.send(Loss::None).unwrap();
+    managed_command(&second, dst, &mut events, 79)
+        .await
+        .unwrap();
+
+    establish_link(coordinator, &zones[0].0).await;
+    ap_uplink(&second, &zones[0].0, 85, 2).await;
+    // Give AP 2 a fresh source route over a working table route via AP 3.
+    // Its broadcasts still arrive, but coordinator -> AP 2 is now broken.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    // Isolate the outbound decision from the separate reverse-path failure.
+    seed_routes(Nwk(3));
+    block.send(Loss::ToAp).unwrap();
+    let mut arrivals = second.ingress.subscribe();
+    ap.send_link_status_broadcast(false)
+        .unwrap()
+        .delivered()
+        .await
+        .unwrap();
+    while arrivals.recv().await.unwrap().ap != Eui64([2; 8]) {}
+    {
+        let mut core = stack.state.core.lock();
+        assert!(core.nib.neighbors.link(Nwk(2)).unwrap().outgoing_cost > 0);
+        core.nib.routing.restore_route_record(dst, vec![Nwk(2)]);
+    }
+    assert_eq!(route(), Some(Nwk(3)));
+    managed_command(&second, dst, &mut events, 81)
+        .await
+        .unwrap();
+    assert_eq!(route(), Some(Nwk(3)));
+    assert!(
+        stack
+            .state
+            .core
+            .lock()
+            .nib
+            .routing
+            .route_record(dst)
+            .is_none_or(|path| path.last() != Some(&Nwk(2)))
+    );
+    assert_eq!(stack.radio.managed_ap_ids().unwrap().len(), 2);
+    managed_command(&second, dst, &mut events, 82)
+        .await
+        .unwrap();
+    block.send(Loss::None).unwrap();
+    managed_command(&second, dst, &mut events, 83)
+        .await
+        .unwrap();
+    assert_eq!(stack.radio.unresponsive_ap(Nwk(2)).await, None);
+    let probes = || {
+        stack
+            .radio
+            .stats()
+            .unwrap()
+            .split_once("probes=")
+            .unwrap()
+            .1
+            .parse::<u64>()
+            .unwrap()
+    };
+    let before = probes();
+    assert_eq!(stack.radio.unresponsive_ap(Nwk(2)).await, None);
+    assert_eq!(probes(), before, "recent ACK was not reused");
+    monitor.abort();
+    drop(stack);
     second.stop().await.unwrap();
     relay.abort();
+}
+
+// Keep one receiver across requests so a replay fails the next tag check.
+async fn managed_command(
+    host: &Coordinator,
+    dst: Nwk,
+    events: &mut ziggurat_driver::ziggurat::Subscription,
+    tag: u8,
+) -> Result<(), ziggurat_driver::zigbee_stack::DeliveryError> {
+    let stack = host.driver.stack().unwrap();
+    let started = std::time::Instant::now();
+    // Same stack-selected unicast as Herdsman, normal APS timeout here.
+    let mut body = vec![2];
+    body.extend(dst.0.to_le_bytes());
+    body.extend([0; 8]);
+    body.extend([4, 1, 6, 0, 1, 1, 0, 30, 0, 0, 3, 0, 1, tag, 2]);
+    let Ok(request) = fabric_wire::Request::parse(fabric_wire::RequestCommand::SendUnicast, &body)
+    else {
+        panic!("invalid unicast")
+    };
+    let Ok((_, _, Some(handle))) = crate::client::dispatch(&stack, request, None).await else {
+        panic!("unicast rejected")
+    };
+    handle.handed_off().await.unwrap();
+    loop {
+        if let ZigbeeNotification::ReceivedApsCommand {
+            source: Nwk(0),
+            data,
+            ..
+        } = events.recv().await
+        {
+            assert_eq!(data, [1, tag, 2]);
+            break;
+        }
+    }
+    let received = started.elapsed();
+    let result = handle.delivered().await;
+    eprintln!(
+        "overlap {tag} received {received:?}, {result:?} after {:?}, {:?}",
+        started.elapsed(),
+        stack.radio.stats()
+    );
+    result
+}
+
+// A completed broadcast is a local handoff. Check both neighbor tables
+// before taking down the old path.
+async fn establish_link<P: RadioPhy, Q: RadioPhy, A: Nvram + 'static, B: Nvram + 'static>(
+    a: &Ziggurat<P, TokioRuntime, A>,
+    b: &Ziggurat<Q, TokioRuntime, B>,
+) {
+    use ziggurat_driver::ziggurat_zigbee::nwk::next_hop::is_direct_neighbor;
+    let a = a.stack().unwrap();
+    let b = b.stack().unwrap();
+    let left = a.state.core.lock().nib.network_address;
+    let right = b.state.core.lock().nib.network_address;
+    for _ in 0..5 {
+        if is_direct_neighbor(&a.state.core.lock().nib.neighbors, right, 1)
+            && is_direct_neighbor(&b.state.core.lock().nib.neighbors, left, 1)
+        {
+            return;
+        }
+        a.send_link_status_broadcast(false)
+            .unwrap()
+            .delivered()
+            .await
+            .unwrap();
+        b.send_link_status_broadcast(false)
+            .unwrap()
+            .delivered()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    panic!("no bidirectional link between {left:?} and {right:?}");
+}
+
+async fn wait_for_route<P: RadioPhy>(node: &Node<P>, hop: Nwk) {
+    let stack = node.stack().unwrap();
+    let route = || stack.state.core.lock().nib.routing.next_hop(Nwk(0));
+    let start = std::time::Instant::now();
+    for _ in 0..200 {
+        if route() == Some(hop) {
+            eprintln!("return route via {hop:?} after {:?}", start.elapsed());
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(route(), Some(hop));
+}
+
+async fn ap_uplink(host: &Coordinator, ap: &Node<ZloePhy<SimRadio>>, tag: u8, via: u8) {
+    let mut ingress = host.ingress.subscribe();
+    send(ap, &host.driver, tag).await;
+    loop {
+        let frame = ingress.recv().await.unwrap();
+        if frame.source == Nwk(2) && frame.cluster == 6 && frame.endpoint == 1 {
+            assert_eq!(frame.ap, Eui64([via; 8]));
+            break;
+        }
+    }
 }

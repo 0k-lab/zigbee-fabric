@@ -109,6 +109,9 @@ def provision(release, pan, args):
     standalone = host_name(release) == "fabric-coordinator"
     host = release / "bin/fabric-coordinator"
     extra = ["--new-standalone", "--importer", host] if standalone else []
+    if args.hub_radio_eui:
+        require(standalone, "Fresh Slot 2 setup requires the standalone host")
+        extra.extend(["--hub-radio-eui", args.hub_radio_eui, "--probed-ap-eui", args.probed_ap_eui])
     run(release / "bin/zloe-provision", *extra, "--fabric", pan, "--output", pan / args.router_eui,
         "--coordinator-eui", args.eui, "--coordinator-ip", args.coordinator_ip,
         "--router-eui", args.router_eui, "--router-nwk", args.router_nwk, "--channel", "25")
@@ -429,16 +432,23 @@ def parse():
     init.add_argument("--router-ip", type=address, required=True)
     init.add_argument("--router-nwk", required=True)
     init.add_argument("--router-eui", required=True)
+    init.add_argument("--hub-radio-eui", help="SMHUB Slot 2 factory EUI (requires --probed-ap-eui)")
+    init.add_argument("--probed-ap-eui", help="Logical EUI verified by the Slot 2 radio probe")
     init.add_argument("--mqtt-server", required=True, help="Existing broker URL without credentials")
     init.add_argument("--mqtt-user", help="Read password from the terminal or one line of stdin")
     init.add_argument("--base-topic", help="Unused MQTT topic prefix (default: ziggurat_<eui>)")
     init.add_argument("--ha", action="store_true")
     args = parser.parse_args()
-    for name in ("eui", "router_eui"):
-        if hasattr(args, name):
+    for name in ("eui", "router_eui", "hub_radio_eui", "probed_ap_eui"):
+        if getattr(args, name, None) is not None:
             value = getattr(args, name)
             require(re.fullmatch("[0-9a-f]{16}", value) and value not in ("0"*16, "f"*16), "Invalid EUI")
     if args.action == "init":
+        if args.hub_radio_eui or args.probed_ap_eui:
+            require(args.hub_radio_eui and args.probed_ap_eui == args.router_eui
+                    and args.hub_radio_eui not in (args.eui, args.router_eui)
+                    and int(args.router_eui[:2], 16) & 3 == 2,
+                    "Fresh Slot 2 needs distinct factory, coordinator and verified local AP EUIs")
         require(re.fullmatch("[0-9a-f]{4}", args.router_nwk) and 0 < int(args.router_nwk,16) < 0xfff8,
                 "Invalid router address")
     return args

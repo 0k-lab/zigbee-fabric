@@ -12,6 +12,8 @@ mod ready;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "linux-ap"))]
+mod uplink;
 
 use fabric_transport::{DenyList, ZloeConfig, ZloePhy, Zls2Peer};
 use radio::EthernetOnly;

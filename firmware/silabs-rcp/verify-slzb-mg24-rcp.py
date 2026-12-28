@@ -1,5 +1,6 @@
 """Verify SLZB-06Mg24 board-profile OpenThread RCP application-only GBLs."""
 
+import argparse
 from hashlib import sha256
 from pathlib import Path
 from struct import unpack_from
@@ -57,7 +58,14 @@ profiles = (
     ("im48-u", "slzb-mg24u-rcp-im48", "native-slzb-mg24u-im48", "slzb-mg24u-rcp"),
 )
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--profile", choices=[p[0] for p in profiles], help="Check one build instead of all three")
+args = parser.parse_args()
+if not __debug__:
+    parser.error("Verification requires Python assertions")
 for profile, stem, native_dir, package_dir in profiles:
+    if args.profile and profile != args.profile:
+        continue
     release = Path(f"build/silabs-rcp/{native_dir}/build/release/{stem}")
     package_path = Path(f"build/{package_dir}/{stem}.gbl")
     roundtrip = package_path.with_name(f"{stem}-roundtrip.s37")

@@ -39,7 +39,7 @@ cp "$bin/zloe-provision" "$out/stage/bin/"
 cp tools/ap-registry.py integrations/zigbee2mqtt/observer/latency.py "$out/stage/bin/"
 cp "$node_linux" "$out/stage/bin/node"
 mkdir -p "$out/stage/$client"
-for script in observe.cjs watch.cjs; do
+for script in observe.cjs watch.cjs panel.cjs panel.html; do
     cp "integrations/zigbee2mqtt/observer/$script" "$out/stage/$client/"
 done
 # Keep the tested, patched runtime intact. Drop only dev-only packages and npm metadata.
@@ -49,10 +49,10 @@ node -e '
     for (const [path, pkg] of Object.entries(packages)) if (pkg.dev) console.log(client + "/" + path);
 ' "$client" > "$out/stage/dev-only"
 sh tools/release-tar.sh -X "$out/stage/dev-only" --exclude=.bin --exclude=.package-lock.json -cf "$out/payload.tar" -C "$out/stage" bin ziggurat@.service ziggurat-z2m@.service \
-    ziggurat-observer@.service "$client/observe.cjs" "$client/watch.cjs" \
+    ziggurat-observer@.service "$client/observe.cjs" "$client/watch.cjs" "$client/panel.cjs" "$client/panel.html" \
     -C "$PWD" "$client/node_modules" "$client/package.json" "$client/package-lock.json"
 rm "$out/stage/dev-only" "$out/stage/bin/"* "$out/stage/"*.service
-rm "$out/stage/$client/"*.cjs
+rm "$out/stage/$client/"*.cjs "$out/stage/$client/panel.html"
 rmdir "$out/stage/$client" "$out/stage/build" "$out/stage/bin" "$out/stage"
 (cd "$out" && shasum -a 256 payload.tar > SHA256SUMS)
 python3 -IB "$out/install.py" verify

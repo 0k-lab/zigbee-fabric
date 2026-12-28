@@ -943,3 +943,233 @@ the lockfile at base `2429345` plus working changes. Run
 `npm_config_offline=true sh tools/test-client.sh` from the root with a
 populated npm cache. The client suite reported 73 passes including
 parent tests, followed by 11 frontend passes.
+
+## Aqara E1 Time replies
+
+**Physical observation, December 27–28, 2026.** This is a partial view
+of [day one](stability.md#alpha-observation-baseline). Do not add it to
+daily totals. On the same Debian 13 amd64 pilot, the client journal
+contained 786 `genTime.readRsp` failures with command 18 status 7.
+Three SRTS-A01 thermostats (`lumi.airrtc.agl001`, build `0.0.0_1030`)
+accounted for 781 replies with `timeZone` and `time`. Five other devices
+each had one failure for `localTime`. No set or configuration error was
+logged in this interval.
+
+Count incoming observer `frame` events for cluster 10, kind `other`.
+That category includes reads and other commands. Match each failure to
+the unique event from that device less than 16 s earlier. One failure
+belongs to a frame before the window. For the other 780, the response
+UTC field was within 0.501 s of the frame timestamp, consistent with
+rounding. Median time to the logged error was 12.775 s, p95 12.854 s.
+This agrees with the [stack deadline](#december-27-client-and-observer-fixes).
+
+| E1 | Time events | Matched APS timeouts | Parent in all 176 surveys |
+| --- | ---: | ---: | --- |
+| A | 256 | 245 | Router 1 |
+| B | 207 | 195 | Router 1 |
+| C | 349 | 340 | Router 2 |
+
+- Following a matched timeout, the next Time event from that E1 came
+  after 58.972–60.440 s in 776 cases and about 119 s in four. For 739 of 749
+  consecutive in-window pairs with failures about a minute apart,
+  the ZCL transaction number advanced by one modulo 256. This suggests
+  fresh queries from the thermostat.
+- Of 32 events without a matching failure, 30 had another event after
+  3,582–3,643 s. The capture ended before the next event for two.
+  All 32 had additional `nwk` ingress from the same device within 15 s,
+  compared with two of 780 with a timeout. The [ingress classifier](../../coordinator/src/store/observation.rs)
+  groups APS ACKs, control messages and undecoded traffic together.
+  These observations cannot confirm an ACK or a clock update.
+
+**Host replay.** In Herdsman 11.3.0, [Device.onZclData](https://unpkg.com/zigbee-herdsman@11.3.0/dist/controller/model/device.js)
+answers an incoming Time read using [getTimeClusterAttributes](https://unpkg.com/zigbee-herdsman@11.3.0/dist/utils/timeService.js).
+The [general ZCL test](../../integrations/zigbee2mqtt/tests/frontend.test.cjs)
+injected a synthetic read for attributes 2 and 0 through Zigbee2MQTT
+2.14.4. The loopback peer saw one 19-byte reply with the original
+transaction number, signed UTC offset, Zigbee UTC time and APS ACK
+requested. The [journal parser](../../integrations/zigbee2mqtt/observer/latency.py)
+recovered all 786 failures from the same window. The scheduled pilot
+still uses its original parser, which omits Time errors.
+
+**Interpretation.** Status 7 means the stack lacked a matching APS ACK
+at its deadline. The sample cannot separate a missed device poll, parent
+queue expiry, firmware behavior, downlink loss or ACK handling. Ingress
+at an AP does not identify the downlink. A [community report](https://github.com/Koenkk/zigbee2mqtt/issues/32307)
+describes the same attribute pair on a Sonoff ZBDongle-E during re-pairing.
+Its `MAC_NO_ACK` is a different failure at a different layer. Sources
+accessed December 28. Compare the same E1 build and parent on isolated
+Fabric and stock setups. Correlate the query, parent buffering, polls,
+over-the-air reply and ACK with the stack verdict. Heating control and
+clock accuracy need independent checks.
+
+**Reproduce.** Use the half-open UTC interval from December 27
+21:09:04.573860 to December 28 11:46:57.585859. Read the preceding
+minute and following three minutes of observer events to resolve
+boundary matches and the next interval. The private extract has SHA-256
+`2afc48bcb6adfb97e1e555e21cb3d1823596708f3505aee08e9cf04b13e610f2`.
+On Darwin 27.3 arm64 at `cdd4a21` plus working changes, Node 24.13.0,
+npm 11.19 and Python 3.15.2, the following passed 73 client, 11 frontend
+and three parser checks. Run from the root with a populated cache.
+
+```sh
+npm_config_offline=true sh tools/test-client.sh
+(cd integrations/zigbee2mqtt/observer && python3 -B -m unittest discover)
+```
+
+### E1 firmware and clock behavior
+
+**Published sources, checked December 28, 2026.** The [Zigbee2MQTT
+OTA index](https://github.com/Koenkk/zigbee-OTA/blob/720cfa056d82d4d8c2e819c79b8c28338c6f7354/index.json#L2526-L2536)
+lists build `0.0.0_1030` for `lumi.airrtc.agl001` (manufacturer 4447,
+image type 5017, file version 2590). All three interviews show that
+build string. The [regional archive](https://github.com/absent42/Aqara-Firmware-Archive/blob/5b20215448a7a27270c17bd9a70cf249ebc0f172/REGIONS.md)
+also lists 1030 for Europe. These are public catalogs. Private or staged
+releases may differ.
+
+- [0825 and 0925](https://github.com/Koenkk/zigbee-OTA/pull/195) appear
+  in a 2022 update report. The 0925 notes cover button behavior and
+  abnormal temperature notifications. [0930](https://github.com/Koenkk/zigbee2mqtt/issues/16345#issuecomment-1454835056)
+  appears in a subsequent OTA trace. E1 can report an abbreviated
+  version. [Herdsman 11.3.0](https://unpkg.com/zigbee-herdsman@11.3.0/dist/controller/model/device.js)
+  substitutes `meta.lumiFileVersion` when available during OTA checks.
+- [1030, March 7, 2023](https://github.com/Koenkk/zigbee-OTA/pull/275)
+  added schedules and an app temperature graph, changed the valve test
+  notification default and mentioned unspecified fixes. Neither those
+  [archived notes](https://github.com/absent42/Aqara-Firmware-Archive/blob/5b20215448a7a27270c17bd9a70cf249ebc0f172/Smart%20Radiator%20Thermostat%20E1/lumi.airrtc.agl001/0.0.0_1030/release.json)
+  nor [Aqara's schedule description](https://www.aqara.com/uk/product/radiator-thermostat-e1/)
+  document a Time retry interval. [ZCL revision 6, §3.12.3](https://csa-iot.org/wp-content/uploads/2019/12/07-5123-06-zigbee-cluster-library-specification.pdf)
+  specifies no such client interval.
+
+**Independent observations.** An [EmberZNet 7.4.4 log](https://github.com/Koenkk/zigbee2mqtt/issues/29210)
+shows build 1030 reading `timeZone` and `time` at 19:04:39 even though
+endpoint 1 lists Time only as an input cluster. Two complete endpoint
+descriptors in our sample show the same discrepancy. The third descriptor
+is incomplete. [ZHA users](https://github.com/zigpy/zigpy/issues/1640#issuecomment-3193704017)
+also saw client traffic on a declared Time server. A [direct clock write](https://github.com/zigpy/zigpy/issues/1366)
+returned `UNSUPPORTED_CLUSTER` while a user investigated schedule drift.
+That transaction runs in the opposite direction. None of these reports
+establish the rate or cause of missed APS ACKs.
+
+**Timer inference from the same private sample.** Between successive
+Time events without matching errors, 23 of 29 complete intervals included
+at least one timeout. The median count was nine, maximum 102. For each
+E1 independently, estimate the short period as the median gap in the
+54–65 s band following a timeout (59.696, 59.674 and 59.691 s).
+For events without a matching error, measure from the first additional
+`nwk` ingress 1 ms to 15 s later to the next Time event. Of 30 observable
+gaps, 29 were within one second of 60 short periods. The remaining gap
+was within one second of 61. This exploratory fit suggests a device
+timer that restarts after an exchange. The ingress type alone cannot
+identify an ACK. Check this prediction on a separate window.
+
+The [E1 converter](https://unpkg.com/zigbee-herdsman-converters@26.139.0/dist/devices/lumi.js)
+uses [quirkCheckinInterval](https://unpkg.com/zigbee-herdsman-converters@26.139.0/dist/lib/modernExtend.js)
+to set a one-hour client queue lifetime. [Read Attributes Response](https://unpkg.com/zigbee-herdsman@11.3.0/dist/controller/helpers/request.js)
+uses immediate sending. Neither sets the device's Time timer. Keep
+counting the timeouts independently of set failures. No evidence here
+justifies suppressing the errors or changing firmware.
+
+### E1 timer cross-check
+
+**Retrospective physical sample, reviewed December 28, 2026.** The
+same pilot retained 12 hours of earlier traffic, December 27 from 09:00
+inclusive to 21:00 UTC exclusive. This overlaps the pre-trial baseline
+and excludes the initial E1 sample. All 144 observer heartbeats were
+present, maximum gap 300.003 s. The client restarted twice during
+[map updates](#december-27-windfront-map). Thermostat C rejoined.
+
+Applied the [original rule](#e1-firmware-and-clock-behavior) with the
+original per-device periods held fixed. Of 708 Time events, 684 matched
+APS timeouts. The next event came after 54–65 s in 679 cases, about
+119 s in four and 1,635 s in one spanning a leave and rejoin. The
+three set failures and four configuration failures counted across the
+network are separate from these Time failures.
+
+| E1 | Time events | Matched timeouts | Within one second of 60 periods | Largest absolute error |
+| --- | ---: | ---: | ---: | ---: |
+| A | 326 | 319 | 6/6 | 0.343 s |
+| B | 236 | 227 | 7/7 | 0.383 s |
+| C | 146 | 138 | 8/8 | 0.419 s |
+
+Of 24 events without a logged failure, two lacked a following event
+in the capture. One had no additional `nwk` ingress in the prescribed
+interval. That event at 11:03:03 UTC coincided with a client restart
+and the next Time event followed 59.699 s later. The remaining 21
+met the timing prediction. This supports the repeatable timing pattern.
+It cannot establish delivery, device clock state or the cause of missed
+ACKs. This is the same hardware and the same network.
+
+**Repeat on trial day three.** Retain the original periods, one-second
+tolerance and frame matching rules. Count only events starting inside
+the day. Allow the same boundary buffers. Report missing ingress,
+missing follow-up, ambiguous matches, membership changes and service
+interruptions. Do not count an additional period as a match. Check
+the client journal separately because the installed parser omits
+Time replies. The private extract for the retrospective check has
+SHA-256 `fdb0bade12d5b2285f6c435dbe9aeadcad0beb9554d9146ec1dcd3c0ef020681`.
+The lab record retains the scripts, residuals and exact commands.
+
+## Delivery after a ZCL reply
+
+**Physical pilot, December 28, 2026, UTC.** During the [SLZB trial](stability.md#slzb-interruption-after-the-routing-update)
+the dimmer and plug B returned fresh state in 283 and 492 ms respectively.
+Their GETs logged client request timeouts just over 10 s after publication.
+The journal cannot show which send notification was outstanding or whether
+the adapter matched those responses.
+
+At 16:04:45–16:04:57, with both APs connected, a temporary read-only
+Herdsman client ran three rounds on the same two plugs and dimmer.
+The host ran Debian 13 amd64, Node 24.24.0, Zigbee2MQTT 2.14.4 and
+Herdsman 11.3.0. Read OnOff attribute 0 on endpoint 1 sequentially,
+with 1.3 s between requests and a 16 s diagnostic timeout. Match the
+three send stages by request ID and the unicast response by device,
+endpoints, cluster and transaction number. All nine reads succeeded.
+
+| Stage | Elapsed from send |
+| --- | ---: |
+| Send accepted (`0x30`) | 0–18 ms |
+| Next hop accepted (`0x11`) | 22–84 ms |
+| APS success (`0x12`) | 67–132 ms |
+| ZCL read response | 100–197 ms |
+
+APS success preceded the reply in every case. Six responses entered
+via SLZB and three via SMHUB. This did not reproduce either timeout.
+These are direct reads, outside the MQTT path. No service was updated.
+
+**Aqara E1.** Applying the [Time matching rule](#aqara-e1-time-replies)
+from 15:42:30 to 16:05:00 linked all 36 events on three E1s to command
+18 status 7, median 12.787 s. Eight events began before the interruption,
+three during it and 25 afterwards. Time replies already use a 15 s
+minimum and expect no further ZCL response. Here the stack reached its
+APS deadline. Extending the client wait cannot recover a missing ACK.
+The cause remains open. These events are part of day one.
+
+**Source review and loopback, December 28.** The [bridge](../../coordinator/src/client/bridge.rs)
+passes the extended timeout flag to the [driver](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/zigbee_stack/aps.rs#L214).
+For a flagged destination outside the coordinator's own sleepy children,
+`Confirm::ApsAck` uses `aps_ack_timeout` plus `transaction_persistence_time`
+([defaults](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/constants.rs#L276),
+5 s + 7.68 s after handoff, accessed December 28). The [send tracker](../../crates/ziggurat-protocol/src/send_tracker.rs)
+reports handoff and APS delivery separately. A 10 s client timeout can
+therefore precede the stack verdict.
+
+The [regression](../../integrations/zigbee2mqtt/tests/adapter.test.cjs)
+delayed the APS verdict to 120 ms after an immediate reply with a 60 ms
+request timeout. The old client timed out. The updated adapter accepts
+late success and propagates status 7 without replay. With a simulated
+handoff at 2 s and no verdict, the request ID retires at 17 s. Missing
+acceptance or handoff still expires at the original deadline. See
+[diagnostic fields](../../integrations/zigbee2mqtt/README.md#general-zcl-commands).
+The change awaits physical verification.
+
+From the repository root on Darwin 27.3 arm64 with Node 24.13.0,
+npm 11.19.0, cached dependencies and Python 3.15.2, these passed
+76 client tests, 11 frontend tests and four journal parser tests.
+
+```sh
+npm_config_offline=true sh tools/test-client.sh
+python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer -p test_latency.py -v
+```
+
+The private run record retains the probes, timings, event extract,
+checksums and test logs.

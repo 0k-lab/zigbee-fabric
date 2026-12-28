@@ -193,6 +193,7 @@ class Observer {
         this.routes=new Map();
         await this.refreshPoints(adapter);
         const points=this.points;
+        this.write("access_points",{points:[...points.values()].filter(id=>id!=="coordinator")});
         const sources=[...points,...this.devices
             .filter(d=>d.router && d.nwk!==null).map(d=>[d.nwk,d.id])];
         const queried=new Set(sources.map(([address])=>address));

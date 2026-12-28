@@ -6,7 +6,7 @@ use SpinelPropertyId::{
 };
 use ziggurat_spinel::{SpinelCommandId, packed_uint21_into, packed_uint21_to_bytes};
 
-/// The coordinator keeps its original radio's EUI after handover.
+/// Pin the physical radio and its volatile MAC address independently.
 #[derive(Clone, Copy)]
 pub struct ApIdentity {
     pub(super) factory: Eui64,

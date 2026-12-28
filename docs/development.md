@@ -49,7 +49,14 @@ recorded 1,354 of 1,356 powered-router tables after retries. The
 [follow-up](evidence/clients.md#december-27-client-and-observer-fixes)
 fixed an OTA cancellation crash on loopback and recovered two live
 route reads after page counts changed. Both partial surveys identified
-all ten children. Time responses still sometimes lack an APS ACK.
+all ten children.
+The [December 28 E1 sample](evidence/clients.md#aqara-e1-time-replies)
+linked 780 of 812 incoming Time events to an APS timeout across three
+thermostats and two parents. The next Time event typically arrived one
+minute later. The [firmware review](evidence/clients.md#e1-firmware-and-clock-behavior)
+found the same Time query on build 1030 with EmberZNet. The retry cadence
+looks device-driven. The reason for missed ACKs remains open.
+The pilot's scheduled client totals omit these errors.
 The [WindFront map](../integrations/zigbee2mqtt/README.md#windfront-network-map)
 separates Ethernet membership, reported neighbors and active next
 hops. Route scans are optional and some routers decline them.
@@ -65,21 +72,46 @@ and WebKit. A [private live overview](evidence/clients.md#pilot-network-overview
 now offers [Ukrainian and English](evidence/clients.md#bilingual-overview-and-live-events).
 It streams observed events and falls back to polling the summary.
 Inventory and LQI still follow their own collection schedules.
-The public read-only API and independent component checks remain open.
+The [packaged lab panel](quick-start.md#4-start-the-local-panel) runs
+independently on loopback. The [Compose rehearsal](evidence/install.md#compose-and-the-lab-panel)
+covered an empty PAN with a missing AP and an isolated broker. A stable
+public API and physical checks of the packaged panel remain open.
+
+For new labs start with [standalone SLZB radios](quick-start.md).
+The [Slot 2 checks](evidence/hub-ap.md#independent-slot-2-identities)
+now cover independent factory, router and Trust Center identities for
+the first AP and for adding a hub after an SLZB. Existing handover
+kits retain their identity and launch arguments.
 
 ## Alpha 0.1 readiness
 
 The [72-hour observation](evidence/stability.md#alpha-observation-baseline)
 runs December 27–30, 2026. Record a verdict for each item before tagging
 a public build. The private pilot currently depends on local client patches.
+Day one includes a [planned SLZB cable interruption](evidence/stability.md#slzb-cable-interruption-and-restart).
+SMHUB continued receiving traffic and SLZB restarted and recovered.
+A [60-second UDP interruption](evidence/stability.md#powered-slzb-path-interruption)
+kept SLZB powered. One router's reports moved to SMHUB and back.
+In a [15-minute follow-up](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption),
+SLZB answered all three scheduled neighbor surveys over Zigbee.
+The first survey after recovery returned 20 of 21 tables, matching the
+pre-test survey.
+Physical link loss with uninterrupted power remains unverified.
+After a [hub reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers),
+Slot 2 recovered automatically. A retired client also started. Disabling
+it and restarting the pilot client restored the retained MQTT inventory.
+The [December 28 routing update](evidence/stability.md#december-28-routing-update)
+changed the coordinator and both APs during day one. Include the maintenance
+gaps in the trial and separate the two software versions in comparisons.
 
 | Check | Evidence still needed |
 | --- | --- |
 | Continuous operation | Reconcile three daily windows, restarts, incomplete surveys, unexpected device loss and client failures. Separate the intentionally unpowered router and planned work. |
-| Device support | [Selected cases for 18 models](evidence/clients.md#alpha-model-compatibility) passed on loopback. Confirm real state and reporting per feature, especially thermostat configuration and the two models with set timeouts. |
-| Link loss | Repeat the [isolated host test](evidence/stability.md#isolated-ethernet-interruption) with asymmetric loss and RF overlap. Verify the first request, other zone, recovery and duplicate delivery on isolated hardware. |
+| Device support | [Selected cases for 18 models](evidence/clients.md#alpha-model-compatibility) passed on loopback. Confirm real state and reporting per feature, especially the two models with set timeouts. |
+| Sleepy device compatibility | [E1 Time cadence](evidence/clients.md#e1-timer-cross-check) matched 21 of 21 measurable intervals in a separate sample. Repeat on day three. Track APS timeouts separately from configuration and set failures. Verify delivery, clock accuracy and heating control independently. |
+| Link loss | [Host simulation](evidence/stability.md#ap-return-path-after-ethernet-loss) recovered the return route via a router and the surviving AP. The first payload arrived but its APS ACK timed out. Verify APS ACK, ZCL response and device state separately on isolated hardware. |
 | Restart | Demonstrate automatic recovery from power loss on isolated hardware, including the guest and each AP, without re-pairing. |
-| Installation | [Clean arm64 LXC and VM](evidence/install.md#debian-13-guest-lifecycle) passed installation, two restarts and a package switch with unchanged binaries. [Rollback and recovery](evidence/install.md#interrupted-update-and-rollback) passed with an observer change and the same state reader. Verify compatible coordinator changes, physical delivery and the bilingual overview. |
+| Installation | [Clean arm64 LXC and VM](evidence/install.md#debian-13-guest-lifecycle) passed installation, two restarts and a package switch with unchanged binaries. [Rollback and recovery](evidence/install.md#interrupted-update-and-rollback) passed with an observer change and the same state reader. [Compose and the bilingual overview](evidence/install.md#compose-and-the-lab-panel) passed isolated checks. Verify native host networking, compatible coordinator changes and physical delivery. |
 | Publication | Review the release diff, third-party licenses, build instructions and published limitations. Exclude private site files and credentials. |
 
 ## Roadmap
@@ -87,6 +119,7 @@ a public build. The private pilot currently depends on local client patches.
 | When | Work and acceptance criteria |
 | --- | --- |
 | Now | Check the [general ZCL mode](evidence/clients.md#general-zcl-transport) against real device converters and the features needed by the first room. Preserve reporting and verify state changes on lab hardware. |
+| Lab setup | Keep [AP installation manual](radios.md) while the Fabric adapter and required Ziggurat changes are pending upstream. Revisit automated onboarding after both land. |
 | In parallel | [Offline rotation](evidence/rotation.md#restartable-offline-witnesses) reloads each node's record and retired key history after interrupted writes. A [sleeping child rejoined](evidence/rotation.md#public-driver-rejoin) through a simulated AP with joins closed. Protect the independent records across power loss and verify individual Trust Center keys before enabling any live rotation. Track [NWK and APS limits](evidence/counter-status.md#standalone-coordinator) separately. |
 | In parallel | Measure [packet observer](evidence/ingress.md) overhead, journal retention and gaps. Include [per-AP diagnostics](#per-ap-diagnostics) in the read-only Fabric Panel design. |
 | Before public alpha | Validate the [single-page Fabric overview](adr/0012-fabric-panel.md#alpha-overview) in **Ukrainian and English** on phone and desktop. Check the browser default, saved language choice and unchanged device names. Replay healthy operation, one offline device, AP loss, recovery and stale monitoring. Within ten seconds, a reader should identify data freshness, the affected area and devices, and the latest relevant change without opening another view. |
@@ -126,8 +159,30 @@ Prometheus export for long-term trends after the metrics are defined.
 The [isolated simulation](evidence/stability.md#isolated-ethernet-interruption)
 checks continued service to the second zone during a two-way outage.
 The [overlap trial](evidence/stability.md#path-interruptions) recovered
-on later requests after initial failures. It left open whether a powered
-AP can relay its own children's traffic over RF after losing Ethernet.
+on later requests after initial failures. During a [powered UDP interruption](evidence/stability.md#powered-slzb-path-interruption),
+reports continued via the second AP while some neighbor queries failed.
+The [longer interruption](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption)
+confirmed that SLZB itself could answer Zigbee requests through SMHUB.
+A [dimmer completed an ON/OFF cycle](evidence/stability.md#commands-during-an-slzb-interruption)
+after routing recovered. Two of three initial reads failed on both loss
+and restoration. Test first-request delivery in both directions and
+avoid replaying unconfirmed actuation. Delivery for a child that stays
+on the disconnected AP remains open.
+
+The standalone coordinator [checks the cached Ethernet hop on demand](evidence/stability.md#checking-an-ap-before-a-command)
+for automatic client unicasts. Both AP implementations now [request a
+return route](evidence/stability.md#ap-return-path-after-ethernet-loss)
+after a failed transmission to the coordinator. In simulation, the AP
+and the intervening router learned usable return hops during the outage.
+The next command received an APS ACK. In the [updated pilot trial](evidence/stability.md#slzb-interruption-after-the-routing-update)
+both first rounds returned three of three states, previously one of three.
+The first read started 8.6 s into the outage. Two other reads produced
+client timeouts despite observed state responses. [Nine follow-up reads](evidence/clients.md#delivery-after-a-zcl-reply)
+completed all stages. The adapter now waits for a late APS verdict after a
+matched reply on loopback. The pilot still runs the previous client.
+Check the new diagnostics during an outage and test earlier requests
+before closing the [known issue](../README.md#known-issues).
+Measure natural handback time and check sleepy children on isolated hardware.
 
 1. **Measure the current behavior.** Simulate one-way and two-way loss,
    delay and brief interruptions. Repeat on isolated lab hardware with
@@ -145,10 +200,10 @@ AP can relay its own children's traffic over RF after losing Ethernet.
    rate-limited discovery for recently active destinations behind the
    failed hop. Track first-request success, extra RF broadcasts and
    route churn. Never replay an unconfirmed actuator command as a probe.
-4. **Test AP radio fallback separately.** With RF overlap, check whether
-   the disconnected AP can withdraw its Ethernet route and reach the
-   coordinator through a neighboring router. Verify both directions
-   with a sleepy child that stays on its original parent. Check for
+4. **Test forwarding for a sleepy child.** With RF overlap, distinguish
+   queries to the AP itself from traffic it forwards. Confirm the child
+   stays on its original parent throughout the interruption. Verify both
+   directions and record whether the AP withdraws its Ethernet route. Check for
    loops, duplicates and repeated route changes when Ethernet returns.
 
 ## Next test
@@ -197,6 +252,14 @@ Keep failed traces and report the exact revision and workload.
 
 ## Open risks
 
+The [Compose lab](quick-start.md) shares a dedicated host network and
+requires an explicit coordinator start after a reboot. The panel trusts
+local users and depends on retained MQTT inventory and independent
+availability settings. Verify real AP enrollment and recovery separately.
+Independent Slot 2 enrollment still needs an exclusive UART supervisor
+and a physical trial on a spare hub. A working handover on the pilot
+does not verify first boot with a separate Trust Center EUI.
+
 | Area | What remains to verify |
 | --- | --- |
 | Dependencies | The [updated client](evidence/clients.md#december-26-dependency-upgrade) uses herdsman 11.3.0. Keep the adapter and converter dependency tree aligned. Pilot reads and selected converter replays passed. Confirm physical actuation and reporting per model. |
@@ -209,15 +272,16 @@ Keep failed traces and report the exact revision and workload.
 | Key rotation | The [offline witnesses](evidence/rotation.md#restartable-offline-witnesses) share a test filesystem with the node records. Verify separate protected storage, link-key enrollment and sleeping devices on hardware. The deployed firmware and host lack live rotation. |
 | Restart | Live v2 checkpoints require upgraded readers. Rapid restarts and bursts exceeding the 32-value APS margin can still collide with a receiver’s duplicate cache. |
 | Lost AP | Ethernet revocation leaves PAN credentials on the device. Treat loss as a key exposure and verify secure replacement with fresh credentials. |
+| Ethernet failover | [Return-route repair](evidence/stability.md#ap-return-path-after-ethernet-loss) depends on traffic and a usable RF path. The first command can arrive without confirmation. The [two GET timeouts](evidence/clients.md#delivery-after-a-zcl-reply) lack per-stage evidence. Check the one-second ACK cache, AP-to-host loss alone, storage stalls and repeated outages. Avoid automatic replay of uncertain actuator commands. |
 | Diagnostics | [Authenticated ingress](evidence/ingress.md) identified both Ethernet APs on the pilot. Short addresses can be reused. APS delivery lacks a shared packet ID. Older journals cannot recover this information. |
 | ZB-DL01 | [Reporting configuration](evidence/dimmer.md) returned unsupported command for OnOff and Level. Verify state by reading. |
-| Client and monitoring reliability | [Client and observer fixes](evidence/clients.md#december-27-client-and-observer-fixes). Track recurrence of OTA failures and route retry exhaustion over a comparable run. Check delivery of solicited Time responses and battery configuration to sleepy thermostats. A quiet interval cannot prove clock synchronization. |
+| Client and monitoring reliability | [Client and observer fixes](evidence/clients.md#december-27-client-and-observer-fixes). Track recurrence of OTA failures and route retry exhaustion over a comparable run. Compare [E1 Time delivery](evidence/clients.md#aqara-e1-time-replies) and parent polling with a stock coordinator on isolated hardware. Firmware behavior and ACK handling remain open. Verify battery configuration separately. |
 | Radio coverage | [Both APs listed both plugs at 255](evidence/stability.md#december-25-bidirectional-lqi). Compare router-side LQI per AP. The strongest neighbor may differ from the active next hop. The [isolation and restart test](hardware.md#next-hardware-test) remains open. |
 | Parent change | [One physical sensor](evidence/stability.md#sensor-parent-change) changed parents after relocation. Check the [return trip](hardware.md#sleepy-device-return-trip), delivery gap and former parent expiry. The former AP still listed the child immediately after [all 64 forced moves](evidence/scale.md#readiness-and-return-path). |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
 | AP maintenance | The [latest signed update](evidence/esp-port.md#physical-update) booted OTA0. Verify running and selected slots independently after lost HTTP replies. No automatic rollback. |
-| Hub reuse | The [new supervisor](evidence/hub-restart.md#recovery-after-a-new-boot) passed simulated boot changes. Verify physical startup and storage durability after power loss. A restored disk can contain stale leases. |
-| Failover | [Faster detection](#ethernet-failover) may mistake congestion for a failed AP. Verify recovery under sustained traffic, child delivery and the limits of isolated coverage. A host outage still takes the sole coordinator offline. |
+| Hub reuse | The [new supervisor](evidence/hub-restart.md#recovery-after-a-new-boot) recovered on one [physical reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers). Verify storage durability and a single MQTT publisher per base topic across reboots. A restored disk can contain stale leases. |
+| Failover | [Faster detection](#ethernet-failover) may mistake congestion for a failed AP. The [AP itself replied over Zigbee](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption). Verify child delivery and the limits of isolated coverage. A host outage still takes the sole coordinator offline. |
 
 ## Pilot safety
 

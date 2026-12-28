@@ -65,7 +65,7 @@ const KIND_NETINFO_RSP: u8 = 3;
 /// Produces the encoded network settings a coordinator hands to satellites.
 pub type NetInfoProvider = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
 const FLAG_ACK_REQUEST: u8 = 0x01;
-/// Multicast liveness probe: no payload, answered with a unicast ack.
+/// Link probe: no payload, answered with a unicast ack.
 const KIND_PROBE: u8 = 4;
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 /// A peer that has not acked a probe for this long (two missed probes) gets unicast
@@ -200,6 +200,9 @@ struct Peer {
     nwk: Option<Nwk>,
     source: PeerSource,
     last_rx: Option<Instant>,
+    /// A matching reply to our own transmission, never unsolicited traffic.
+    #[cfg(public_phy)]
+    last_ack: Option<Instant>,
     /// Unicasts in a row this peer left unanswered after all attempts
     unanswered: u8,
     /// Backbone ack success, exponentially averaged (1.0 = clean); diagnostics only
@@ -223,6 +226,8 @@ impl Peer {
             nwk,
             source,
             last_rx: None,
+            #[cfg(public_phy)]
+            last_ack: None,
             unanswered: 0,
             health: 1.0,
             alternates: Vec::new(),
@@ -661,6 +666,8 @@ pub struct ZloePhy<P: RadioPhy> {
     inner: P,
     ethernet_only: bool,
     router: Option<RouterIdentity>,
+    #[cfg(public_phy)]
+    uplink_failed: std::sync::atomic::AtomicBool,
     backbone: Option<Backbone>,
     deny: DenyList,
     shared: Arc<Mutex<Shared>>,
@@ -836,6 +843,12 @@ impl<P: RadioPhy> ZloePhy<P> {
             .replace(peers, &self.shared)
     }
 
+    /// Only a pinned router records failed sends to address zero.
+    #[cfg(public_phy)]
+    pub fn take_uplink_failure(&self) -> bool {
+        self.uplink_failed.swap(false, Ordering::Relaxed)
+    }
+
     /// Public AP identities only. Registry routes are populated at enrollment.
     /// A single-peer PSK link learns its route from authenticated traffic.
     pub fn managed_ap_ids(&self) -> Option<Vec<(Nwk, Eui64)>> {
@@ -850,6 +863,37 @@ impl<P: RadioPhy> ZloePhy<P> {
             .collect();
         peers.sort_unstable();
         Some(peers)
+    }
+
+    /// Return the enrolled AP that failed a bidirectional check. Only check
+    /// on demand: even an empty ZLS2 probe advances the ESP replay floor.
+    #[cfg(public_phy)]
+    pub async fn unresponsive_ap(&self, hop: Nwk) -> Option<Eui64> {
+        self.ap_registry()?;
+        let backbone = self.backbone.as_ref()?;
+        let (eui, addr, binding) = {
+            let shared = self.shared.lock();
+            let (&eui, peer) = shared.peers.iter().find(|(_, p)| p.nwk == Some(hop))?;
+            if peer.unanswered == 0
+                && peer
+                    .last_ack
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+            {
+                return None;
+            }
+            (eui, peer.addr, peer.binding?)
+        };
+        let started = Instant::now();
+        if backbone
+            .send_unicast((addr, Some(binding)), KIND_PROBE, &[], true)
+            .await
+        {
+            return None;
+        }
+        // A concurrent successful send or re-enrollment supersedes this check.
+        let shared = self.shared.lock();
+        let peer = shared.peers.get(&eui)?;
+        (peer.binding == Some(binding) && peer.last_ack.is_none_or(|t| t < started)).then_some(eui)
     }
 
     async fn build(
@@ -1052,6 +1096,8 @@ impl<P: RadioPhy> ZloePhy<P> {
             inner,
             ethernet_only,
             router,
+            #[cfg(public_phy)]
+            uplink_failed: Default::default(),
             backbone,
             deny: config.deny,
             shared,
@@ -2090,6 +2136,10 @@ impl Backbone {
             .find(|p| p.addr == to && p.binding == binding)
         {
             peer.record(acked);
+            #[cfg(public_phy)]
+            if acked {
+                peer.last_ack = Some(Instant::now());
+            }
         }
     }
 
@@ -2221,12 +2271,13 @@ impl Backbone {
     async fn send_unicast(
         &self,
         (to, binding): (SocketAddr, Option<u64>),
+        kind: u8,
         psdu: &[u8],
         ack_request: bool,
     ) -> bool {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let flags = if ack_request { FLAG_ACK_REQUEST } else { 0 };
-        let Some(mut datagram) = self.header(KIND_DATA, flags, seq) else {
+        let Some(mut datagram) = self.header(kind, flags, seq) else {
             return false;
         };
         datagram.extend_from_slice(psdu);
@@ -2245,6 +2296,9 @@ impl Backbone {
         };
         let mut wait = ACK_TIMEOUT;
         for attempt in 0..ATTEMPTS {
+            if kind == KIND_PROBE {
+                self.stats.probes.fetch_add(1, Ordering::Relaxed);
+            }
             if self
                 .socket
                 .send_bound(&datagram, dest, binding)
@@ -2324,16 +2378,8 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
         {
             return Err(RadioError::Rejected("invalid pinned AP identity".into()));
         }
-        // On SMHUB the coordinator retained the factory EUI. Wait for the
-        // serial reader to be running before asking the RCP for that pin.
-        #[cfg(public_phy)]
-        if let Some(pin) = self.router
-            && self.inner.hw_eui64().await? != pin.coordinator
-        {
-            return Err(RadioError::Rejected(
-                "unexpected AP factory identity".into(),
-            ));
-        }
+        // Spinel verifies the pinned factory EUI and logical AP address
+        // before enabling RX. The Ethernet peer has its own identity.
         if self.ap_registry().is_none() {
             self.inner.reconfigure(config).await?;
         }
@@ -2403,10 +2449,14 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                     tracing::info!("ZLOE: QUIC to {:?} failed, falling back to air", mac.dest);
                 }
             } else if let Some(peer) = backbone.peer_for(&mac.dest) {
-                if backbone
-                    .send_unicast(peer, &frame.psdu, mac.ack_request)
-                    .await
-                {
+                let sent = backbone
+                    .send_unicast(peer, KIND_DATA, &frame.psdu, mac.ack_request)
+                    .await;
+                #[cfg(public_phy)]
+                if self.router.is_some() && mac.ack_request {
+                    self.uplink_failed.store(!sent, Ordering::Relaxed);
+                }
+                if sent {
                     tracing::trace!("ZLOE: tx to {:?} via backbone", mac.dest);
                     return Ok(TxResult::Acked);
                 }

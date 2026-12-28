@@ -6,6 +6,8 @@ mod control;
 mod runtime;
 #[path = "../../../crates/ziggurat-ot/src/time_driver.rs"]
 mod time_driver;
+#[path = "../../../coordinator/src/uplink.rs"]
+mod uplink;
 
 use crate::{platform, recovery, storage, zloe};
 use alloc::boxed::Box;
@@ -54,15 +56,20 @@ async fn main_task(spawner: embassy_executor::SendSpawner) {
     control::running(true);
     recovery::finish(None);
 
+    let mut uplink = uplink::Uplink::default();
     // The driver handles remote leave requests independently of HTTP.
     loop {
         let request = with_timeout(Duration::from_secs(1), control::SHUTDOWN.receive()).await;
-        if router.stack().is_none() {
+        let Some(stack) = router.stack() else {
             storage::close();
             control::running(false);
             recovery::finish(Some(c"network_stopped"));
             return;
+        };
+        if request.is_err() && stack.radio.take_uplink_failure() {
+            uplink.failed(&stack);
         }
+        drop(stack);
         if let Ok(id) = request {
             // Stop all tracked tasks, flush the NVRAM outbox and clear the
             // frame-pending table before opening the owner's OTA window.

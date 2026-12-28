@@ -6,9 +6,10 @@ EUI. Reusing it on the AP would duplicate a Zigbee identity and risk
 reusing security counters under the same network key.
 
 The [provisioner](../../crates/ziggurat-server/src/bin/zloe-provision.rs)
-accepts `--hub-radio-eui` for an existing fabric. A private LAN also
+at the time accepted `--hub-radio-eui` for an existing fabric. A private LAN also
 requires `--probed-ap-eui` matching the verified logical address. The radio
-must match the coordinator's original EUI. The router needs a distinct,
+had to match the coordinator's original EUI in this trial. For new labs see
+[independent identities](#independent-slot-2-identities). The router needs a distinct,
 locally administered unicast EUI and a free short address. The
 [fixture](../../crates/ziggurat-server/src/hub_ap.rs) checks the counter
 floor, saved network tables and prior issuance. It reserves the new EUI,
@@ -182,3 +183,90 @@ cargo test --offline --locked -p ziggurat-phy-zloe --all-targets -- --include-ig
 324 tests passed (`build/two-ap-verified.log`). A prior loopback test hit
 `AddrInUse`. The test now checks a wildcard UDP port like the transport.
 Another process could still claim it before binding. mDNS was excluded.
+
+## Independent Slot 2 identities
+
+**2026-12-28, host and simulation evidence.** Working tree based on
+`cdd4a21` with the Slot 2 changes, public Ziggurat `86662bd`, Darwin
+27.3 arm64, Rust 1.100.1, Python 3.15.2, OpenSSL 4.1.1. Linux tools
+and containers as in the [Compose rehearsal](install.md#compose-and-the-lab-panel).
+
+The [provisioner](../../crates/ziggurat-server/src/bin/zloe-provision.rs)
+binds the physical MG21 in `radio.bin`, the logical router in the
+snapshot and the Linux Trust Center in `peer.bin`. The
+[shared reader](../../crates/ziggurat-server/src/ap_enrollment.rs)
+checks all three against independent arguments and the original binding.
+Omitting the coordinator EUI retains the earlier handover convention.
+[Spinel](../../crates/ziggurat-phy-spinel/src/access_point.rs) checks
+the physical and logical addresses before enabling RX. The
+[AP runtime](../../coordinator/src/ap.rs) now uses the Trust Center EUI
+for restored network state, the UDP peer and the session floor.
+
+From the repository root with the [offline caches](../../tools/README.md#integration-tests)
+and matching native toolchains run
+
+```sh
+cargo test --offline --locked -p ziggurat-server --bin ziggurat-ap --bin zloe-provision
+cargo test --offline --locked -p ziggurat-phy-spinel
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --workspace --all-targets --features linux-ap
+cargo build --offline --locked -p ziggurat-server --bin zloe-provision --bin ziggurat-ap
+cargo build --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator
+export FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator"
+export FABRIC_LINUX_AP="$FABRIC_IMPORTER"
+export FABRIC_PROVISIONER="$PWD/target/debug/zloe-provision"
+python3 -B tools/test_ap_registry.py -v
+python3 -IB integrations/systemd/test_update.py -v
+npm_config_offline=true sh tools/test-client.sh
+sh tools/test-compat.sh
+```
+
+- 18 pilot and Spinel tests passed. The standalone workspace passed 85
+  tests. Two separate compatibility cases passed via the script, including
+  both pilot APs and a managed plug. The planned restart simulation used
+  different factory, router and TC addresses. It resumed with NWK / APS
+  reservations 4,098 / 4,096. The separate unmeasured-route scenario
+  still observed an APS ACK timeout. Its recovery test passed.
+- All 17 registry cases and nine installer update cases passed. The
+  [additional AP test](../../tools/test_ap_registry.py) created a PAN with
+  a synthetic SLZB, issued a second kit for a different factory EUI,
+  enrolled it, and verified and adopted its actual files offline.
+  The PAN state bytes stayed unchanged. Mismatched probe addresses,
+  reusing a radio, and assigning its factory address to another AP were
+  refused. An encrypted backup retained both legacy and independent
+  radio reservations. Separate tests rejected incorrect factory or
+  coordinator pins before adoption.
+- Built the [RISC-V AP binary](linux-ap.md#reproduce) with cargo-zigbuild
+  0.24.1 and Zig 0.17.1. The static PIE SHA-256 was
+  `4337800a949296222986bf85b8a60b95efa369e11548e0482a6e7a6ebe7da75d`.
+  This was a cross-build only.
+
+**First AP.** From the [arm64 package](../quick-start.md#2-prepare-the-matching-package)
+use the example host settings with an empty private directory, a unique
+local image tag and `network_mode: none`. Build the image and run only
+the offline initialization with synthetic values in the extracted
+`docker/` directory.
+
+```sh
+docker compose run -T --rm --no-deps init \
+  --router-eui 0200000000000002 --router-ip 10.2.3.5 --router-nwk 3141 \
+  --hub-radio-eui 0011223344556677 --probed-ap-eui 0200000000000002 \
+  --mqtt-server mqtt://127.0.0.1:1883 --base-topic lab
+```
+
+The empty registry gained one AP. Using the native test binary and
+[offline adoption commands](../radios.md#check-the-slot-2-kit) on the
+synthetic kit produced `AP_BINDING_OK`, `AP_ADOPTED`, `AP_BINDING_OK`.
+The probe result was supplied by the fixture. No UART was opened,
+no existing PAN changed and no firmware installed. The pilot's original
+[hardware result](#live-ap) covers only the handover. A fresh independent
+MG21 still requires physical verification under an exclusive supervisor.
+
+**Package checks.** With 79 client and 11 frontend tests passing,
+repeated both [Linux package builds](install.md#compose-and-the-lab-panel).
+Each isolated installer test printed `Fresh Slot 2 first AP with independent
+factory, coordinator and logical EUIs OK`. SHA-256 of these local builds
+was `f26a41696a0a7d43dfda9bc3a52073c7a15513c5997303acc52d255bbe884661`
+for arm64 and
+`8dc264caa61abf2defd41b837673d0781dd7fb853d3089ee6745d3da85d3b6d7`
+for amd64. Use a matched set of coordinator, registry, provisioner and AP
+tools. Earlier builds can reject the new radio reservations.

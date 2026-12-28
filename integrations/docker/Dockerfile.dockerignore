@@ -1,0 +1,8 @@
+**
+!payload.tar
+!SHA256SUMS
+!install.py
+!docker/
+docker/*
+!docker/init.py
+!docker/Dockerfile

@@ -177,7 +177,13 @@ async fn trial(f: &Fixture, mode: Restart, isolated: &mut Option<Runtime>) {
                     .any(|r| matches!(r,Persisted::Child { ieee, .. } if *ieee == sleepy))
             );
         }
-        let radio = medium.radio().with_factory(tc);
+        // A fresh hub does not share the Trust Center's factory address.
+        let factory = if mode == Restart::Planned {
+            Eui64([8; 8])
+        } else {
+            tc
+        };
+        let radio = medium.radio().with_factory(factory);
         medium.connect(&radio, &child_radio);
         let runtime = isolated
             .as_ref()

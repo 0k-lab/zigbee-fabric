@@ -29,6 +29,10 @@ fn stopped() -> proto::RouterSnapshot {
 }
 
 fn kit(dir: &Path) -> impl Fn(&str) -> Vec<String> {
+    kit_with_radio(dir, TC)
+}
+
+fn kit_with_radio(dir: &Path, factory: Eui64) -> impl Fn(&str) -> Vec<String> {
     let snapshot = stopped();
     let bytes = proto::encode_router_snapshot(&snapshot).unwrap();
     let mut peer = [0; 43];
@@ -49,7 +53,7 @@ fn kit(dir: &Path) -> impl Fn(&str) -> Vec<String> {
     mac.update(b"ZLS2 floor v1");
     mac.update(&TC.0);
     mac.update(&transport[32..]);
-    let radio = TC.to_be_bytes();
+    let radio = factory.to_be_bytes();
     for (name, data) in [
         ("router.snapshot", bytes.as_slice()),
         ("router.seal", digest(&SHA256, &bytes).as_ref()),
@@ -75,7 +79,7 @@ fn kit(dir: &Path) -> impl Fn(&str) -> Vec<String> {
             "--dir",
             path.to_str().unwrap(),
             "--factory-eui",
-            "0101010101010101",
+            &format!("{:016x}", u64::from_le_bytes(factory.0)),
             "--ap-eui",
             "0202020202020202",
             "--nwk",
@@ -91,6 +95,33 @@ fn kit(dir: &Path) -> impl Fn(&str) -> Vec<String> {
         .map(str::to_owned)
         .into()
     }
+}
+
+#[tokio::test]
+async fn factory_and_coordinator_are_independent_pins() {
+    let f = Fixture::new();
+    let args = kit_with_radio(&f.0, Eui64([4; 8]));
+    assert!(run(args("--check")).await.is_err());
+    let explicit = |flag| {
+        let mut a = args(flag);
+        a.extend(["--coordinator-eui".into(), "0101010101010101".into()]);
+        a
+    };
+    for option in ["--factory-eui", "--coordinator-eui"] {
+        let mut bad = explicit("--adopt");
+        let index = bad.iter().position(|s| s == option).unwrap() + 1;
+        bad[index] = "0808080808080808".into();
+        assert!(run(bad).await.is_err());
+    }
+    run(explicit("--check")).await.unwrap();
+    run(explicit("--adopt")).await.unwrap();
+    run(explicit("--check")).await.unwrap();
+    let db = Store::open(&f.0.join("router.upstream")).unwrap();
+    assert!(
+        db.entries()
+            .iter()
+            .any(|row| matches!(row, Row::TrustCenterAddress(TC)))
+    );
 }
 
 #[tokio::test]

@@ -5,7 +5,16 @@
 and automations in [Zigbee2MQTT or Home Assistant](0007-managed-zigbee2mqtt.md).
 The panel can disappear without affecting routing, admission or monitoring.
 This is an API design and [observer trial](#verification). No HTTP service
-or control surface ships with it.
+or control surface shipped with the initial trial.
+
+**Lab implementation, December 28.** The [Linux package](../quick-start.md#4-start-the-local-panel)
+now includes an optional local read-only HTTP process. It reads the
+observer journal and independently subscribes to the matching Zigbee2MQTT
+inventory with a separate read account. All browsers share one reader.
+EventSource signals a changed summary at most once per second. The
+browser also fetches every 30 seconds. Device commands, radio scans,
+remote authentication and a stable public API remain out of scope.
+See [isolated verification](../evidence/install.md#compose-and-the-lab-panel).
 
 ## Alpha overview
 

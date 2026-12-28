@@ -6,10 +6,10 @@
 use super::{Stack, delivery::enqueue_error};
 use fabric_wire::*;
 use ziggurat_driver::zigbee_stack::{
-    ApsAck, HostRoute, NwkDeviceType, RouteDirective, SendHandle, TxPriority,
+    ApsAck, HostRoute, NwkDeviceType, PersistedKey, RouteDirective, SendHandle, TxPriority,
 };
 use ziggurat_driver::ziggurat_zigbee::{
-    nwk::{frame::BROADCAST_ALL_ROUTERS_AND_COORDINATOR, routing},
+    nwk::{frame::BROADCAST_ALL_ROUTERS_AND_COORDINATOR, next_hop::is_direct_neighbor, routing},
     zdp::{ZDP_PROFILE_ID, ZdpClusterId},
 };
 use ziggurat_ieee_802154::types::Nwk;
@@ -110,7 +110,11 @@ fn scan(rows: impl Iterator<Item = Event>) -> Result<Reply, Error> {
     ))
 }
 
-pub(super) fn dispatch(stack: &Stack, request: Request, hint: Option<Nwk>) -> Result<Reply, Error> {
+pub(crate) async fn dispatch(
+    stack: &Stack,
+    request: Request,
+    hint: Option<Nwk>,
+) -> Result<Reply, Error> {
     use Request as R;
     let state = &stack.state;
     let mut send = None;
@@ -193,7 +197,7 @@ pub(super) fn dispatch(stack: &Stack, request: Request, hint: Option<Nwk>) -> Re
             );
         }
         R::SendUnicast(p) => {
-            let (handle, aps_seq) = unicast(stack, p, hint)?;
+            let (handle, aps_seq) = unicast(stack, p, hint).await?;
             send = Some(handle);
             Response::SendUnicastResult(SendUnicastResultPayload { aps_seq })
         }
@@ -267,7 +271,65 @@ pub(super) fn dispatch(stack: &Stack, request: Request, hint: Option<Nwk>) -> Re
     Ok((response, Vec::new(), send))
 }
 
-fn unicast(
+// Check the cached first hop before enqueueing anything that can actuate a
+// device. Leave discovery and final route selection to the public driver.
+fn cached_hop(stack: &Stack, dst: Nwk) -> Option<Nwk> {
+    let core = stack.state.core.lock();
+    let nib = &core.nib;
+    if is_direct_neighbor(&nib.neighbors, dst, stack.tunables.direct_max_link_cost()) {
+        return Some(dst);
+    }
+    match nib
+        .routing
+        .route_to(dst, stack.tunables.max_source_route(), |hop| {
+            nib.neighbors.link(hop).is_some_and(|link| {
+                (1..=stack.tunables.source_route_max_first_hop_cost()).contains(&link.outgoing_cost)
+            })
+        })? {
+        routing::Route::NextHop(hop) => Some(hop),
+        routing::Route::SourceRouted(relays) => relays.last().copied(),
+    }
+}
+
+async fn automatic_route(stack: &Stack, dst: Nwk, mut hint: Option<Nwk>) -> RouteDirective {
+    if let Some(hop) = cached_hop(stack, dst).or(hint)
+        && let Some(eui) = stack.radio.unresponsive_ap(hop).await
+    {
+        let mut core = stack.state.core.lock();
+        let nib = &mut core.nib;
+        nib.routing.invalidate_via(hop);
+        // A source route can override a healthy table route. Discard it
+        // only if it still uses the failed first hop after the await.
+        let stale_record = nib
+            .routing
+            .route_record(dst)
+            .is_some_and(|path| path.last().copied().unwrap_or(dst) == hop);
+        if stale_record {
+            nib.routing.remove_route_record(dst);
+        }
+        // The stack's own replies to this AP (including APS ACKs) prefer
+        // its direct link even when discovery already found an RF route.
+        if nib
+            .neighbors
+            .entry(eui)
+            .is_some_and(|n| n.network_address == hop && !n.is_child())
+        {
+            nib.neighbors.remove(eui);
+        }
+        drop(core);
+        if stale_record {
+            stack.mark_dirty(PersistedKey::SourceRoute(dst));
+        }
+        if hint == Some(hop) {
+            hint = None;
+        }
+    }
+    hint.map_or(RouteDirective::StackDecides, |n| {
+        RouteDirective::Hint(HostRoute::NextHop(n))
+    })
+}
+
+async fn unicast(
     stack: &Stack,
     p: SendUnicastPayload,
     hint: Option<Nwk>,
@@ -284,9 +346,7 @@ fn unicast(
     }
     use RouteControl::*;
     let route = match p.route {
-        StackDecides => hint.map_or(RouteDirective::StackDecides, |n| {
-            RouteDirective::Hint(HostRoute::NextHop(n))
-        }),
+        StackDecides => automatic_route(stack, p.destination, hint).await,
         control => {
             let host = match control {
                 HintNextHop | ForceNextHop => {

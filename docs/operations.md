@@ -35,7 +35,11 @@ python3 tools/ap-registry.py --fabric "$dir" revoke "$id" --revision "$revision"
 or [issuing a new AP](evidence/issuance.md). Choose an unused EUI and
 NWK address. Check offline devices separately. Use the existing
 coordinator EUI and IP. Issuance reserves the identity and creates
-private first-boot files. Enrollment is a separate step.
+private first-boot files. Enrollment is a separate step. The example
+below issues an SLZB kit. For [SMHUB Slot 2](radios.md#smhub-essential-slot-2)
+verify the radio first and include both hub flags in the same issuance.
+The registry uses the logical AP EUI. Preserve each physical
+`hub-radio-<factory-eui>` reservation even after revocation.
 
 ```sh
 umask 077

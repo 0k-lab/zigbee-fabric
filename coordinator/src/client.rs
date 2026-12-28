@@ -9,6 +9,7 @@ mod local;
 mod send_tracker;
 
 use crate::{Error, Host};
+pub(crate) use bridge::dispatch;
 use fabric_wire as wire;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
@@ -172,12 +173,13 @@ async fn handle(
         return Err("ambiguous request id".into());
     }
     let mut local_reply = None;
-    let result = if header.frame_type != wire::FrameType::Request {
+    let result: Result<_, wire::Error> = if header.frame_type != wire::FrameType::Request {
         Err(wire::Status::InvalidRequest.into())
     } else if sends.pending() >= 64 {
         Err(wire::Status::BudgetExhausted.into())
     } else {
-        bridge::parse(header.command, &data[offset..], zcl).and_then(|request| {
+        async {
+            let request = bridge::parse(header.command, &data[offset..], zcl)?;
             if let wire::Request::SendUnicast(p) = &request
                 && p.destination.0 == 0
             {
@@ -198,13 +200,14 @@ async fn handle(
                 ),
                 _ => (None, ConfirmKind::Broadcast),
             };
-            let (reply, events, send) = bridge::dispatch(stack, request, hint)?;
+            let (reply, events, send) = dispatch(stack, request, hint).await?;
             if let Some(handle) = send {
                 sends.insert(id, handle, kind);
                 sends.wake().notify_one();
             }
             Ok((reply, events))
-        })
+        }
+        .await
     };
     let response = match result {
         Ok((reply, events)) => {

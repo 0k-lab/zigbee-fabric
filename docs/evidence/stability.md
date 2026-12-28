@@ -514,3 +514,518 @@ for n in 1 2 3; do
   cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator -- tests::fabric_on_public_ziggurat radio::tests::no_rf_fallback --exact --nocapture
 done
 ```
+
+## SLZB cable interruption and restart
+
+**Planned intervention, December 28, 2026, UTC.** Include this event
+in day one of the [alpha trial](#alpha-observation-baseline) and label
+it separately from spontaneous outages. Same pilot, overlapping coverage,
+SLZB-06Mg24U running the [signed application](esp-port.md#physical-update).
+The owner connected USB power, unplugged the PoE cable and reconnected it.
+The owner found the power bank off. Neither rail voltage nor the instant
+of power loss was recorded. No test commands were sent to end devices.
+
+| Observation | Result |
+| --- | --- |
+| Workstation ICMP probe start times | First missed SLZB probe 12:40:57.094, first responding probe after 32 misses 12:41:50.381. The coordinator host answered every control probe. |
+| Observer within those bounds | 83 ingress records on SMHUB, zero on SLZB. Independently, 50 ZCL frames from ten devices, including 44 reports. Four devices had SLZB as the last recorded next hop. |
+| SLZB transport | At 12:40:12 the TX/RX counts were 323,644/314,865. At 12:41:58 they were 3/4 and at 12:43:32 they were 150/149. Both saved counter limits advanced by 4,096. |
+| Recovery | First SLZB ingress 12:41:51.182, first report ingress 12:42:05.578. The next neighbor survey returned SLZB in 420 ms and SMHUB in 1,044 ms. No client, broker, observer or coordinator restart. |
+
+The [volatile transport counters](../../firmware/esp32-slzb/main/secure_zloe.c)
+and [startup state](../../crates/ziggurat-ot/src/lib.rs) show a restart
+between status reads. Its precise timing and cause are unknown. The
+53.287 s ICMP interval estimates loss of IP reachability. Probe spacing
+varied and the time of cable insertion was not measured. The observer
+[excludes AP identities from device attribution](../../integrations/zigbee2mqtt/observer/observe.cjs).
+Sixteen SMHUB ingress records had no identified device. They cannot
+prove that the disconnected SLZB was transmitting or forwarding over RF.
+The remaining traffic establishes continued reception through SMHUB.
+No conclusion about uninterrupted control or individual downlink paths
+follows. A powered link-loss test still needs independent continuous
+power, restart checks and identifiable radio traffic during the cut.
+
+**Method.** Darwin 27.3 arm64, Python 3.15.2, checkout `cdd4a21` with
+working changes. Compare the half-open ICMP interval against observer
+UTC timestamps, keeping ingress separate from ZCL. Check authenticated
+status before and after, then wait for the scheduled survey. The private
+day-one record contains commands, digests and per-device evidence.
+
+## Hub reboot and competing MQTT publishers
+
+**December 28, 2026, UTC, alpha day one.** During the subsequent supply
+changes the owner reported a brief power loss on SMHUB with Ethernet
+connected. The last and next SMHUB ingress records were at 13:13:56.349
+and 13:18:31.685. The [supervisor](hub-restart.md#recovery-after-a-new-boot)
+reported active, ready for the current boot, advancing health and no fault.
+Both APs returned neighbor tables at 13:28:36–37. This is one observed
+automatic Slot 2 recovery. Power timing and storage durability remain open.
+
+The hub also hosts the external MQTT broker. A retired Zigbee2MQTT service
+started on boot using the same base topic as the pilot. The retained bridge
+was online but advertised a different coordinator. Only 31 of its 33 device
+addresses matched the pilot's 34. Device traffic continued even after the
+retired service was stopped and left a retained offline status.
+
+| UTC | Observation |
+| --- | --- |
+| 13:35:44–50 | Disabled autostart and stopped the retired client through the [hub API](https://github.com/smlight-smhub/smhub-services/blob/33c6ad7d96685087686b3233311b60db414cc7a0/api/openapi.yaml). OpenRC confirmed the service was stopped and absent from all runlevels. |
+| 13:37:18 | Restarted only the pilot Zigbee2MQTT client after checking for retained commands. The coordinator and observer kept their process IDs. Count this planned restart in the trial. |
+| 13:37:33–53 | A new subscription confirmed online status, the expected coordinator and all 34 addresses. All names matched and only the intentionally disconnected router was offline. HA discovery coverage remained at 31 current addresses. No HA registry or actuator test. |
+
+**Method.** Same workstation and checkout as the cable test. Compare
+observer ingress, current boot receipt, OpenRC state and fresh MQTT
+subscriptions with the client database. Preserve all windows. SLZB also
+restarted between 13:16:46 and 13:26:34. TX/RX fell from 754/747 to 122/105
+and each reservation advanced by 4,096. The readings span two ingress gaps
+and do not identify the cause or prove continuous USB power.
+
+## Powered SLZB path interruption
+
+**December 28, 2026, UTC, alpha day one.** One router's reports reached
+the coordinator through SLZB before the interruption, through SMHUB
+during it and through SLZB again after expiry. The observer recorded
+seven, three and two [report arrivals](ingress.md) respectively in the
+four minutes before, the blocked minute and the following minute.
+The same router's neighbor table request failed during the interruption.
+Two other routers whose last recorded next hop was SLZB returned their
+tables in 1,058 and 1,572 ms while the path was blocked.
+
+| Consecutive 60 s intervals | SLZB ingress | SMHUB ingress | ZCL frames | ZCL reports |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 50 | 58 | 68 | 53 |
+| Blocked | 0 | 215 | 55 | 47 |
+| After | 48 | 77 | 63 | 53 |
+
+The regular survey overlapped the interruption and generated traffic.
+It obtained 15 of 21 neighbor tables compared with 19 of 21 in the prior
+sweep. SMHUB replied in 777 ms. The SLZB request failed after 250 ms.
+An independent MQTT subscriber saw 55 live device messages and no
+availability changes during the block. These samples do not establish
+a delivery rate, seamless control or the RF hops before the receiving AP.
+There is no evidence here that SLZB itself forwarded a child's traffic
+to SMHUB over RF.
+
+**Method and recovery.** Same pilot as above, Linux 7.0.14-33-pve
+x86_64, nftables 1.1.3. After a dry run, install two directional filters
+as in [path interruptions](#path-interruptions) with one 60 s peer
+element. Installation occurred between 13:53:26.631 and 13:53:26.634.
+Use the latter as the start of the half-open interval. The guest dropped
+112 incoming and 40 outgoing datagrams. Independent HTTP reads showed
+[volatile TX](../../firmware/esp32-slzb/main/secure_zloe.c) advancing
+from 5,676 to 5,697 within the block while RX held at 5,514. Peer status
+went down and recovered. Both counters advanced after expiry and saved
+reservations were unchanged. No restart was observed. Ethernet carrier
+and PoE stayed connected.
+
+The first SLZB ingress followed nominal expiry by 1.7 s and the first
+report by 18.9 s. These are arrival times, dependent on offered traffic.
+Verified expiry, deleted the temporary table and confirmed unchanged
+service PIDs and the original 33 of 34 online. No manual device requests
+or pairing changes. The private record holds scripts, timestamps and hashes.
+
+## SLZB answered over Zigbee during a longer interruption
+
+**Physical pilot with overlapping coverage, December 28, 2026, UTC.**
+The standalone coordinator has no radio. With direct UDP to the powered
+SLZB blocked in both directions, the coordinator still read the SLZB's
+own routing table through SMHUB. A separate scheduled neighbor survey
+had already reached the SLZB without a forced next hop.
+
+| UTC | Evidence |
+| --- | --- |
+| 14:00:11.527–11.533 | Installed the same peer filter as in the [one-minute test](#powered-slzb-path-interruption) with a 900 s element lifetime. Management HTTP remained accessible. |
+| 14:03:39.087 | The scheduled Zigbee neighbor table read of SLZB finished in 2,724 ms. |
+| 14:04:54.425 | Sent one ZDO `Mgmt_Rtg_req` for page zero to SLZB. Selected SMHUB for this send only with [ForceNextHop](../../coordinator/src/client/bridge.rs). |
+| 14:04:54.661–54.662 | [Secured ingress](ingress.md) through SMHUB showed the SLZB short address and cluster `0x8032`. The ZDO reply matched source address, cluster and transaction sequence. Status was success with all 11 entries in one page. Elapsed time was 237 ms. |
+
+The isolation rule had over ten minutes left before and after the explicit
+read. The incoming and outgoing drop counters stayed at 104 and 107
+across that request. The response ingress had no optional source IEEE.
+A separate NWK frame with the expected IEEE also arrived through SMHUB.
+The two records have no shared packet identifier. The matching ZDO reply
+and the isolated topology establish radio reachability of the SLZB itself.
+They leave the intermediate RF hops, delivery for a child that stays
+attached to SLZB and behavior after physical loss of Ethernet carrier open.
+All six SLZB neighbor surveys starting from 13:58 through 14:23 UTC
+returned tables. None listed a known end device as its child. In the
+last sweep, other routers reported all 16 end devices as children.
+No sweep covered every router, so the observer cannot establish unique
+parentage from these records alone.
+
+### Fifteen minutes blocked and five minutes of recovery
+
+Compare three consecutive five-minute windows starting at 14:00:11.533
+with the adjacent five minutes on each side. The comparison period
+started about 45 s after the earlier one-minute interruption. Assign
+each scheduled survey to its start window and include its normal retries.
+The denominator includes the coordinator, two APs and 18 routers,
+one intentionally unpowered. The explicit routing request above is
+separate from these automatic neighbor reads.
+
+During isolation the Linux guest dropped 265 incoming and 218 outgoing
+UDP datagrams. All 2,257 secured ingress records used SMHUB. The observer
+independently counted 1,045 ZCL frames including 868 reports. The AP's
+volatile UDP RX counter stayed at 6,171 across isolation samples, its
+TX counter advanced and its peer flag went down. One router whose
+previous next hop was SLZB sent reports through both APs before the
+block, through SMHUB during the block and through SLZB again afterward.
+
+The kernel element expired automatically. The temporary table was
+removed at 14:15:13.617. The first SLZB ingress arrived 8.023 s after
+nominal expiry and the first SLZB report after 57.749 s. These timings
+depend on device activity. The observer, coordinator and client kept
+their process IDs. The SLZB counters continued without a reset.
+
+| Survey | Tables | SLZB | SMHUB | Same 12 routers, median |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 20/21 | 435 ms | 1,292 ms | 1,268.5 ms |
+| Blocked 1 | 18/21 | 2,724 ms | 793 ms | 1,654.5 ms |
+| Blocked 2 | 19/21 | 2,075 ms | 769 ms | 1,720 ms |
+| Blocked 3 | 20/21 | 1,929 ms | 772 ms | 1,461.5 ms |
+| Recovery | 20/21 | 455 ms | 744 ms | 1,110 ms |
+
+The median uses only routers with a successful first attempt in all
+five sweeps. This excludes slower failures and retries. Two routers in
+the third blocked sweep needed a retry. The timings measure complete
+neighbor table queries. No instrumented appliance commands were issued.
+
+An independent subscriber saw 1,052 live device publications on 24 topics
+during isolation and 374 on 20 topics during recovery. It saw no change
+in bridge or device availability. The observer recorded no rejoin or gap.
+In the recovery window 367 ingress records used SLZB and 431 used SMHUB.
+The broker and client inventories still matched, with 33 of 34 online.
+
+[Time response](clients.md#aqara-e1-time-replies) APS acknowledgement
+timeouts numbered zero in the comparison window, nine during isolation
+and five during recovery. One E1 accounted for eight of nine and all five
+afterward. One router accounted for the remaining timeout. Earlier samples
+show comparable bursts. A single interruption cannot establish causation.
+
+**Reproduction.** Use the guest and firmware from the one-minute trial,
+the regular five-minute [observer](../../integrations/zigbee2mqtt/observer/observe.cjs)
+and a separate subscriber. Count ingress and ZCL independently, and
+apply the [latency parser](../../integrations/zigbee2mqtt/observer/latency.py)
+to the client journal over the same half-open intervals. The one explicit
+read used the [unicast envelope](../../crates/ziggurat-protocol/src/wire.rs)
+and the pinned [driver routing decision](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/nwk/next_hop.rs#L250)
+(reviewed December 28). Exact commands, private identifiers, timestamps
+and hashes are in the day-one operator record.
+
+## Commands during an SLZB interruption
+
+**December 28, 2026, UTC, same pilot.** One dimmer completed an ON/OFF
+cycle over SMHUB while direct SLZB UDP was blocked. The first round of
+reads lost two requests both on interruption and on restoration. The
+actuation followed a successful second round. This leaves the first
+actuation immediately after loss untested.
+
+| Round start UTC | Plug A | Plug B | Dimmer |
+| --- | ---: | ---: | ---: |
+| 14:39:59, before | 94 ms | 133 ms | 170 ms |
+| 14:40:21, blocked | NWK no ACK | 198 ms | NWK no ACK |
+| 14:40:52, blocked | 143 ms | 330 ms | 413 ms |
+| 14:41:25, blocked | 173 ms | 289 ms | 263 ms |
+| 14:42:25, restored | 602 ms | Reply timeout | Reply timeout |
+| 14:43:01, restored | 234 ms | 237 ms | 716 ms |
+
+All three baseline read responses arrived through SLZB. During the block
+all observed responses arrived through SMHUB. The first failed requests
+produced [NwkNoAck](../../crates/ziggurat-protocol/src/wire.rs) in the
+client journal after about 193 and 366 ms. An unsolicited report from
+plug A did not count as a read response. Following restoration, the two
+client reply timeouts took 10 s each. The final round began 48.5 s after
+nominal expiry. It bounds the next observed success for the three selected
+devices. No continuous polling measured the precise recovery time.
+
+With the dimmer confirmed OFF, a single MQTT ON at 14:40:53.613 and a
+single OFF at 14:40:55.100 produced successful ZCL Default Responses in
+335 and 254 ms. Separate reads confirmed ON in 237 ms and OFF in 211 ms.
+The last post-recovery read also confirmed OFF. This verifies the device's
+reported state, without an independent measurement of light output.
+
+**Method.** Same hardware, client and expiring peer filter as above.
+The guest installed the filter at 14:40:13.346–13.349 for 120 seconds.
+It dropped 59 incoming and 40 outgoing datagrams. The element expired
+and the table was removed by 14:42:15.419. Processes kept their PIDs.
+Sent sequential, non-retained MQTT state reads to two TS011F plugs and
+one ZB-DL01 dimmer. Only the dimmer received state changes. Timed from
+publication until the test client saw both a fresh unicast OnOff attribute
+read response for the endpoint and a matching live MQTT update. The
+client waited up to 11.5 seconds per read. Count independent reads in
+later rounds separately from the original failures. Keep pre-deduplication
+ingress separate from ZCL replies. Two ingress records for plug A near
+the first restored read produced one observed ZCL read response.
+
+## Checking an AP before a command
+
+**December 28, 2026. Coordinator-only change, host simulation.** With overlapping coverage
+the first tagged command reached the device through the surviving AP.
+An APS timeout remained possible even after the receiving application
+observed the payload. The pilot continued running the baseline.
+
+For a managed client unicast using `StackDecides`, the
+[bridge](../../coordinator/src/client/bridge.rs) checks the likely direct,
+source-route or table hop, falling back to the temporary join hint.
+The [transport](../../crates/ziggurat-phy-zloe/src/lib.rs) reuses a
+matched ACK less than one second old if no unicast went unanswered.
+Otherwise it sends an empty authenticated `KIND_PROBE` to that AP, with
+the usual 50, 100 and 200 ms ACK waits. Inbound reports alone cannot
+satisfy this check. The [ESP receiver](../../crates/ziggurat-ot/src/zloe.rs)
+already accepts this packet. Each new receive high-water mark incurs
+an [NVS commit](../../firmware/esp32-slzb/main/secure_zloe.c), so the
+coordinator sends no periodic heartbeat.
+
+On failure the bridge invalidates active table routes through that hop,
+discards the selected destination's matching source record and ignores a
+matching join hint. The initial version withdrew the matching non-child
+neighbor only for a direct AP destination. The [AP trial below](#ap-return-path-after-ethernet-loss)
+exposed the need to do this for transit hops too. Peer enrollment and replay state remain intact.
+The [pinned stack](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/nwk/next_hop.rs#L239)
+selects the route and handles discovery. No new client command is queued
+after a timeout. Explicit client routes and stack-originated traffic
+keep their previous behavior. Code reviewed December 28.
+
+**Method.** Extend the [isolated trial](#isolated-ethernet-interruption)
+with a second simulated RF link to the same router. Wait for reciprocal
+Link Status and allow the ACK cache to expire. In the two-way cut, seed
+both directions through AP 2, block its UDP, and require a new table hop
+through AP 3. Check the unaffected zone and send a new tag immediately
+after restoration. In the one-way cut, seed a healthy table route in
+both directions via AP 3 and a higher-priority source route via AP 2.
+Block only coordinator-to-AP 2 and observe authenticated ingress from
+AP 2. Require receipt and APS ACK for the first command, the next one
+and the first after restoration. Check that both APs remain enrolled
+and that a second immediate check uses the previous ACK.
+
+The [test](../../coordinator/src/tests.rs) observes successive tags on
+one receiver. It measures dispatch to receiver observation separately
+from dispatch to the APS verdict, using the normal five-second ACK
+timeout. Herdsman uses an extended timeout for HA devices. Neither
+timing is a physical ZCL readback. The one-way fixture supplies a
+working reverse route and cannot establish automatic reverse repair.
+
+**Results in the workspace suite.** The isolated control still failed
+with `NwkNoAck` and the other zone kept working. With RF overlap the
+coordinator switched the table hop from AP 2 to AP 3. Three probe
+attempts preceded each first command under loss. The receiver reported
+the expected tags in order.
+
+| Condition | Tag | Receiver observation | APS verdict |
+| --- | ---: | ---: | --- |
+| Two-way cut, both routes initially through AP 2 | 77 | 531 ms | Timeout at 5,532 ms |
+| Immediately after restoring UDP | 79 | 135 ms | Timeout at 5,070 ms |
+| One-way cut, working return path via AP 3 | 81 | 398 ms | ACK at 428 ms |
+| Same cut, subsequent command | 82 | 91 ms | ACK at 153 ms |
+| Immediately after restoring UDP | 83 | 102 ms | ACK at 156 ms |
+
+The standalone repeat gave the same five verdicts. Tags 77 and 79
+arrived in 555 and 128 ms. Both timed out waiting for an ACK. Tags
+81, 82 and 83 received ACKs in 427, 136 and 76 ms.
+
+In development runs, restoration sometimes returned an ACK and sometimes
+timed out. A trial adding a Node Descriptor read before the command
+also timed out and delayed the command. That read was removed. The test
+now explicitly seeds the initial route tables because periodic route
+advertisements changed the starting state between runs. Discovery still
+needs usable RF links in both directions.
+
+The check cannot repair the remote device's return path. A cut just
+after a matched ACK can also escape the one-second cache. Measure that
+window, concurrent sends, queue delays and false withdrawals from storage
+stalls before rollout. Trace the actual return hops on both APs and
+verify readback before repeating an uncertain action.
+
+**Reproduce.** The current test includes the AP changes below.
+Darwin 27.3.0 arm64, Rust 1.100.1, checkout `cdd4a21`
+with working changes, driver `86662bd`, offline [host prerequisites](../../tools/README.md).
+Run from the repository root with synthetic PAN state.
+
+```sh
+cargo test --offline --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator -- tests::fabric_on_public_ziggurat --exact --nocapture
+cargo test --offline --locked --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml -- --nocapture
+cargo test --offline --locked -p ziggurat-phy-zloe --lib
+cargo test --offline --locked -p ziggurat-sim --features loopback-test --test distributed -- partition --test-threads=1
+```
+
+## AP return path after Ethernet loss
+
+**December 28, 2026. Host simulation and ESP build.** With AP 2's UDP
+blocked in both directions, AP 2 reached the coordinator over an ordinary
+Zigbee router and AP 3. The first command reached the router before the
+return path recovered. Its APS confirmation still timed out. A new command
+received confirmation while the cut remained in place. These simulations
+preceded the [pilot update](#december-28-routing-update).
+
+The [Linux](../../crates/ziggurat-phy-zloe/src/lib.rs) and
+[ESP](../../crates/ziggurat-ot/src/zloe.rs) APs flag a failed direct
+unicast that requested an ACK from the pinned coordinator. A successful
+acknowledged send clears a pending failure. The coordinator has no radio,
+so retransmitting the same MAC frame over the air cannot reach it.
+On the next one-second health tick the [shared handler](../../coordinator/src/uplink.rs)
+withdraws the matching non-child neighbor and invalidates active routes
+through address zero. It preserves children, enrollment and routes via
+other hops. There is no idle polling traffic.
+
+The pinned driver's [relay decision](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/nwk/next_hop.rs#L179)
+cannot start discovery for traffic relayed from another router. If there
+is a live router link but no route or discovery in progress, the AP
+originates a background ZDO Node Descriptor request to the coordinator.
+This triggers normal NWK discovery. A [route reply](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/nwk/routing.rs#L902)
+can update the intervening router too. The AP attempts at most one such
+read per [discovery window](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-zigbee/src/constants.rs#L367)
+(default 10 s), even if the queue is full. Sources reviewed December 28.
+
+In an intermediate run the router received confirmation but AP 2's own
+tag 84 timed out. The coordinator still preferred its direct neighbor
+when sending APS ACKs. The [bridge](../../coordinator/src/client/bridge.rs)
+now withdraws that neighbor on a failed check even when the AP was only
+the first hop to another destination. Tag 84 then received an ACK.
+
+**Method and results.** The [trial](../../coordinator/src/tests.rs) uses
+two pinned APs with no direct RF link to each other. Establish reciprocal
+Link Status, seed both directions via AP 2, then block its UDP. Sample
+both return tables every 50 ms from dispatch of tag 77. In the workspace
+run AP 2 selected the router and the router selected AP 3 at 3.585 s.
+The unaffected zone also passed. Each command below has its own timer.
+
+| Condition | Tag | Receiver observation | APS verdict |
+| --- | ---: | ---: | --- |
+| Two-way cut, first command | 77 | 594 ms | Timeout at 5,592 ms |
+| Same cut, new command | 78 | 106 ms | ACK at 236 ms |
+| Immediately after restoring UDP | 79 | 150 ms | ACK at 229 ms |
+| Coordinator to AP 2 blocked, working reverse path | 81 | 395 ms | ACK at 419 ms |
+| Same one-way cut | 82 | 122 ms | ACK at 164 ms |
+| Immediately after restoring UDP | 83 | 98 ms | ACK at 152 ms |
+
+Authenticated ingress identified AP 3 for AP 2's tag 84 during the cut
+and AP 2 for tag 85 after restoration. Both received APS ACKs. The test
+accelerates reciprocal Link Status before tag 85, so natural handback
+time remains unknown. A standalone run observed the return hops at
+3.584 s and the same verdicts. The isolated control still failed with
+`NwkNoAck`. These runs do not establish physical recovery times, delivery
+to sleepy children or behavior without an acknowledged uplink attempt.
+No client command was replayed to repair the route.
+
+**Reproduce.** Use the host commands and environment above, plus the
+[ESP build prerequisites](esp-port.md#reproduce-offline) with Xtensa
+Rust `860c29730` and ESP-IDF 5.5.6 (`880a203a`). Run from the repository
+root, using a disposable build tree for the firmware.
+
+```sh
+cargo test --offline --locked -p ziggurat-zloe-core --lib
+cargo test --offline --locked --manifest-path experiments/esp-public/Cargo.toml --workspace --lib
+unset FABRIC_OWNER_KEY
+sh firmware/esp32-slzb/build.sh u-public
+```
+
+The coordinator workspace passed 83 tests, the transport 32, the partition
+filter 2, the core 19 and the ESP workspace 31 including the same 19 core
+tests. Two compatibility tests and one C fixture were ignored by default.
+The ownerless ESP32-S3 app linked at 1,231,872 bytes, SHA-256
+`dcc3fa4cdf19402cc3fab7e2a1a842268c29bcf1d2b0a5c656399b2d928217d4`.
+This was a build check only. No hardware was flashed.
+
+## December 28 routing update
+
+**Physical pilot, December 28, 2026, UTC.** Day one of the [alpha
+observation](#alpha-observation-baseline) spans two software versions.
+Retain all interruptions and the missed SMHUB survey at 15:41:04 in
+the raw results. The update preserved the PAN and both AP identities.
+The device IDs and friendly names in the 15:42 snapshot matched all
+34 entries from 13:37. Only the intentionally unpowered router was
+offline. Joining remained closed.
+
+| Component | Observed interval | Evidence |
+| --- | --- | --- |
+| Coordinator | 15:35:23.997–15:35:33.893 | Observer stop to start, 9.896 s. The coordinator reserved another 4,096 NWK and APS counters each. |
+| SLZB | 15:36:08.191–15:36:41.648 | Gap between ingress packets, 33.457 s. The observer recorded 70 packets via SMHUB and 14 ZCL frames. |
+| SMHUB Slot 2 | 15:38:27.173–15:42:05.935 | Gap between ingress packets, 218.762 s. The observer recorded 399 packets via SLZB and 89 ZCL frames. |
+
+Ingress counts precede deduplication. The observer counted ZCL frames
+separately. Packet gaps include quiet time and maintenance. Neither
+interval measures Ethernet failover latency.
+
+The SLZB update request ended without a complete HTTP response. An
+independent status read verified the new ELF, matching running and boot
+slots, both counter reservations and authenticated traffic. There was
+one upload. On SMHUB the old supervisor saw `AP_IDLE` and then required
+the retired MQTT client to be running. The operator checks verified
+the stop receipt, exclusive ownership, counter floors and unchanged
+state before completing the stop. The revised supervisor keeps the
+old client off and checks the broker and hub services. Slot 2 reported
+`AP_BINDING_OK`, `AP_STARTED` and `AP_HEALTH`. Its radio firmware
+and the other slot were unchanged.
+
+At 15:42:19 a read-only client used the normal route for a ZDO
+`Mgmt_Lqi_req` at index zero on each AP. SLZB returned the first two
+of 19 entries in 72 ms and SMHUB the first two of 15 in 88 ms.
+Both matching replies arrived through their respective APs. At 15:45:34
+and 15:45:35 the scheduled survey refreshed both tables in 601 and
+917 ms respectively. The dashboard feed reported a current inventory
+of 34 devices. These are direct checks after recovery.
+The [first command during a cut](../../README.md#known-issues)
+still needs a separate physical test with the new software.
+
+**Build and verification.** Same checkout and driver as the simulation.
+Use the [Linux AP build](linux-ap.md#reproduce) for RISC-V and the
+coordinator release build for x86-64 Linux musl without `linux-ap`.
+Use the [owner-enabled ESP build](esp-port.md#physical-update) for
+the ESP32-S3. The operator retained the exact artifacts, SHA-256 digests,
+commands and private logs. Compare the running executables and ELF to
+those artifacts, check counter advancement and compare authenticated
+ingress against the service journal and the MQTT inventory.
+
+## SLZB interruption after the routing update
+
+**Physical pilot, December 28, 2026, UTC.** In one repeat of the
+[120-second interruption](#commands-during-an-slzb-interruption),
+all three devices returned fresh states in the first round under loss
+and the first round after restoration. The earlier run returned one
+of three in each round. The first read began 8.615 s after blocking
+UDP, so this leaves the first seconds of the outage unmeasured.
+
+Use the same plugs, dimmer, request order, 11.5 s observation limit
+and [updated software](#december-28-routing-update). Measure each
+sequential MQTT GET until both a unicast ZCL read response and a
+matching live MQTT update arrive. Record client errors independently.
+The AP column identifies where responses entered the coordinator.
+
+| Round start UTC | Plug A | Plug B | Dimmer | AP |
+| --- | ---: | ---: | ---: | --- |
+| 15:53:03, before | 107 ms | 162 ms | 283 ms | SLZB |
+| 15:53:26, blocked | 1,125 ms | 2,019 ms | 2,248 ms | SMHUB |
+| 15:53:57, blocked | 336 ms | 492 ms | 354 ms | SMHUB |
+| 15:54:30, blocked | 264 ms | 545 ms | 430 ms | SMHUB |
+| 15:55:30, restored | 177 ms | 372 ms | 426 ms | SMHUB |
+| 15:56:07, restored | 205 ms | 223 ms | 292 ms | SLZB |
+
+After the second blocked round confirmed OFF, the dimmer returned
+successful ZCL Default Responses to ON and OFF in 229 and 240 ms.
+Two additional reads confirmed ON and OFF in 208 and 281 ms. The
+dimmer ended OFF. The plugs received reads only.
+
+**Two client timeouts despite 20 observed readbacks.** Zigbee2MQTT
+logged `Ziggurat request timed out` for the baseline dimmer read and
+the second blocked read of plug B, 10.005 and 10.003 s after publication.
+Both responses had arrived within 500 ms. The [adapter](../../integrations/zigbee2mqtt/ziggurat.cjs)
+waits for delivery confirmations and the ZCL response separately
+(`request` and `unicast`). The timeout alone cannot identify the missing
+confirmation. [Follow-up tracing](clients.md#delivery-after-a-zcl-reply)
+covered nine more reads without a timeout. Neither first round at a transition logged a GET error.
+Keep the [known issue](../../README.md#known-issues) open.
+
+The guest installed the expiring two-way filter at 15:53:17.774–.777
+and removed the empty table at 15:55:19.834. It dropped 59 incoming
+and 48 outgoing UDP datagrams. The observer counted 204 ingress
+records via SMHUB, zero via SLZB and 65 ZCL frames during the cut.
+SLZB management remained reachable. It reported its peer unavailable
+and later live again. Its counters showed no reset. The first subsequent
+SLZB ingress was 5.310 s after nominal expiry. Both APs answered the
+next scheduled survey. The guest services kept their PIDs.
+
+This run shows continued service with overlapping coverage under UDP
+loss. It cannot establish the exact RF path, behavior on physical link
+loss, or a success rate across independent outages. Keep the intervention
+and timeouts in day one. The operator record holds the timed commands,
+filter counters, per-device observations and journal extracts.

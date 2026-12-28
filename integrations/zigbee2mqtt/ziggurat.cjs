@@ -12,6 +12,8 @@ const ieee = bytes => "0x" + Buffer.from(bytes).reverse().toString("hex");
 // One inventory row per possible non-coordinator unicast address. All
 // other replies retain the smaller managed frame bound.
 const AP_LIST = 0x7d;
+// Extended APS confirmations can take 5 s + 7.68 s after handoff.
+const apsVerdictMs = 15000;
 const freshTableAge = 330000;
 const tableLifetime = freshTableAge + 300000; // keep one missed sweep for display only
 const AP_FRAME_BYTES = 5 + 10 * 0xfff7;
@@ -211,7 +213,7 @@ class Ziggurat extends Adapter {
     async supportsBackup() { return false; }
 
     // Do not recycle a timed-out request ID on this connection.
-    async request(cmd, body = Buffer.alloc(0), timeout = 5000) {
+    async request(cmd, body = Buffer.alloc(0), timeout = 5000, zclReply) {
         check(this.ws?.readyState === WebSocket.OPEN, "Ziggurat disconnected");
         check(body.length <= 4093, "Managed request too large");
         check(this.pending.size + this.retired.size < 0x3fff, "No free request IDs");
@@ -231,17 +233,29 @@ class Ziggurat extends Adapter {
         }
         if (cmd === 0x31 || cmd === 0x32) required.add(0x13); // BroadcastConfirm, never an APS ACK
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
+            const expire = () => {
+                // Only wait past the caller's deadline if the application
+                // already answered and the APS verdict alone is outstanding.
+                const remaining = job.apsUntil - performance.now();
+                if (zclReply?.matched && required.size === 1 && required.has(0x12) && remaining > 0) {
+                    timer = setTimeout(expire, Math.ceil(remaining));
+                    return;
+                }
                 this.retired.add(id);
-                finish(Object.assign(Error("Ziggurat request timed out"),{code:"ETIMEDOUT"}));
-            }, timeout);
+                const missing = [...required].map(c=>c===cmd ? "result" : c===0x11 ? "handoff" :
+                    c===0x12 ? "aps" : "broadcast").join(",");
+                const detail = zclReply?.matched ? " zcl=matched" : "";
+                finish(Object.assign(Error(`Ziggurat request timed out missing=${missing}${detail}`),{code:"ETIMEDOUT"}));
+            };
+            let timer = setTimeout(expire, timeout);
             const finish = (err, value) => {
                 clearTimeout(timer);
                 this.pending.delete(id);
                 if (err) reject(err);
                 else resolve(value);
             };
-            this.pending.set(id, {cmd, required, finish});
+            const job = {cmd, required, finish, zclReply, apsUntil:0};
+            this.pending.set(id, job);
             try {
                 this.ws.send(frame, err => { if (err) finish(err); });
             } catch (err) {
@@ -264,7 +278,8 @@ class Ziggurat extends Adapter {
             if (!job) return;
             check(job.required.has(cmd) && (tag & 3) === (cmd === job.cmd ? 1 : 3) && b.length);
             if (b[0]) {
-                const detail = cmd === 0x12 && b[0] === 7 ? " (APS ACK timeout)" : "";
+                const detail = (cmd === 0x12 && b[0] === 7 ? " (APS ACK timeout)" : "") +
+                    (job.zclReply?.matched ? " zcl=matched" : "");
                 return job.finish(Object.assign(Error("Ziggurat command " + cmd + " status " + b[0] + detail),
                     {command:cmd,status:b[0]}));
             }
@@ -274,6 +289,7 @@ class Ziggurat extends Adapter {
                 job.result = b.subarray(1);
             } else check(b.length === 1);
             job.required.delete(cmd);
+            if (cmd === 0x11 && job.required.has(0x12)) job.apsUntil = performance.now() + apsVerdictMs;
             if (!job.required.size) job.finish(null, job.result);
             return;
         }
@@ -320,7 +336,10 @@ class Ziggurat extends Adapter {
         const finish = (err, value) => {
             cancel();
             if (err) reject(err);
-            else resolve(value);
+            else {
+                result.matched = true;
+                resolve(value);
+            }
         };
         const waiter = {match, finish};
         const expire = () => {
@@ -743,7 +762,8 @@ class Ziggurat extends Adapter {
             // indirect APS ACK. Let it report a verdict, including failure.
             const timeResponse = profile===0x104 && cluster===10 && src && !waiter &&
                 data[0]===0x18 && data[2]===1;
-            const delivery = this.request(0x30, body, timeResponse ? Math.max(timeout,15000) : timeout);
+            const delivery = this.request(0x30, body, timeResponse ? Math.max(timeout,apsVerdictMs) : timeout,
+                src ? waiter : undefined);
             const [, reply] = await Promise.all([delivery.then(() => {
                 if (waiter?.trace) waiter.trace.delivery = "confirmed";
             }), waiter?.promise]);

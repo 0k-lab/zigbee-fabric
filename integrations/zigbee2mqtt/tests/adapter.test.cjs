@@ -189,6 +189,65 @@ test("reject delivery error even if application reply arrived first",async t=>{
     await assert.rejects(send(),/18 status 7/);
 });
 
+test("a matched read waits for a late APS verdict without replaying the request",async t=>{
+    const {adapter:a,lab,send}=await setup(t);
+    let status=0;
+    lab.override=({ws,reply,confirm})=>{
+        ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,1]));
+        reply(1);
+        confirm(17);
+        setTimeout(()=>confirm(18,status),120);
+    };
+    assert.equal((await send("read",60)).data.at(-1),1);
+    status=7;
+    await assert.rejects(send("read",60),{command:18,status:7,message:/APS ACK timeout.*zcl=matched/});
+    assert.equal(lab.history.filter(cmd=>cmd===48).length,2);
+    assert.equal(a.pending.size,0);
+    assert.equal(a.waiters.size,0);
+    assert.equal(a.retired.size,0);
+});
+
+test("a matched ZCL response cannot extend a missing handoff or request result",async t=>{
+    const {adapter:a,lab,send}=await setup(t);
+    for (const missing of ["handoff","result"]) {
+        lab.override=({ws,reply,confirm})=>{
+            if (missing!=="result") reply(1);
+            if (missing!=="handoff") confirm(17);
+            ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,1]));
+        };
+        await assert.rejects(send("read",60),{code:"ETIMEDOUT",message:new RegExp("missing="+missing+".*zcl=matched")});
+    }
+    assert.equal(a.pending.size,0);
+    assert.equal(a.retired.size,2);
+});
+
+test("the APS deadline starts at handoff and a missing verdict retires the ID",async t=>{
+    const {adapter:a,lab,send}=await setup(t);
+    let now=0;
+    t.mock.method(performance,"now",()=>now);
+    t.mock.timers.enable({apis:["setTimeout"]});
+    lab.override=({ws,reply,confirm})=>{
+        reply(1);
+        now=2000;
+        t.mock.timers.tick(2000);
+        confirm(17);
+        ws.send(aps(addr,6,1,1,[24,22,1,0,0,0,16,1]));
+    };
+    const arrived=once(a,"zclPayload");
+    const failure=assert.rejects(send("read",10000),{code:"ETIMEDOUT",message:/missing=aps zcl=matched/});
+    await arrived;
+    for (const tms of [10000,16999,17000]) {
+        const elapsed=tms-now;
+        now=tms;
+        t.mock.timers.tick(elapsed);
+        assert.equal(a.pending.size,now<17000 ? 1 : 0);
+    }
+    await failure;
+    assert.equal(a.retired.size,1);
+    assert.equal(a.waiters.size,0);
+    t.mock.timers.reset();
+});
+
 test("ignore stale, group, wrong endpoint/direction and successful generic replies to read",async t=>{
     const {lab,send} = await setup(t);
     lab.override = ({ws,reply,confirm}) => {

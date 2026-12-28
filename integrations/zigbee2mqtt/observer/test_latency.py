@@ -13,6 +13,40 @@ class Latency(unittest.TestCase):
         self.assertEqual(out["queue_ms"]["n"],20)
         self.assertEqual(out["report_ms"]["n"],20)
 
+    def test_time_reply_failures_are_separate_from_controls(self):
+        prefix = "Read response to private failed (ZCL command private/1 genTime.readRsp({}, {}) failed ("
+        out = summarize([
+            prefix + "Ziggurat command 18 status 7 (APS ACK timeout)))",
+            prefix + "Ziggurat request timed out))",
+            prefix + "Ziggurat command 18 status 70))",
+            prefix.replace("genTime", "genBasic") + "Ziggurat request timed out))",
+            "genTime.readRsp({}, {})",
+        ])
+        self.assertEqual(out["time_reply_aps_timeouts"], 1)
+        self.assertEqual(out["time_reply_client_timeouts"], 1)
+        self.assertEqual(out["time_reply_other_errors"], 1)
+        self.assertEqual(out["command_ms"], {"n": 0})
+        self.assertNotIn("publish_errors", out)
+        self.assertNotIn("configuration_errors", out)
+        self.assertNotIn("private", json.dumps(out))
+
+    def test_get_failures_keep_delivery_and_reply_evidence_separate(self):
+        prefix = "z2m: Publish 'get' 'state' to 'private zcl=matched' failed: 'Error: "
+        out = summarize([prefix + error + "'" for error in (
+            "Ziggurat command 18 status 7 (APS ACK timeout) zcl=matched",
+            "Ziggurat request timed out missing=aps zcl=matched",
+            "Ziggurat request timed out",
+            "Ziggurat reply timeout",
+            "Ziggurat command 17 status 4",
+        )])
+        self.assertEqual(out["get_errors"], 5)
+        self.assertEqual(out["get_aps_timeouts"], 1)
+        self.assertEqual(out["get_client_timeouts"], 2)
+        self.assertEqual(out["get_reply_timeouts"], 1)
+        self.assertEqual(out["get_errors_with_reply"], 2)
+        self.assertNotIn("publish_errors", out)
+        self.assertNotIn("private", json.dumps(out))
+
     def test_not_packet_loss(self):
         out = summarize([
             "z2m: Pilot lamp ep=1 ON command_ms=1 superseded=true",

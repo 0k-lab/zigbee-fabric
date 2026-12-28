@@ -1,0 +1,90 @@
+# Native Linux, dedicated host. The adapter uses the coordinator's loopback.
+x-common: &common
+  image: zigbee-fabric:local
+  pull_policy: never
+  init: true
+  user: "${FABRIC_UID:?set FABRIC_UID}:${FABRIC_GID:?set FABRIC_GID}"
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:mode=1777,size=32m"]
+  stop_grace_period: 45s
+  restart: unless-stopped
+
+services:
+  init:
+    <<: *common
+    profiles: [setup]
+    network_mode: none
+    restart: "no"
+    volumes:
+      - ./state:/state
+    entrypoint: [python3, -IB, /opt/fabric/init.py, init, "${FABRIC_EUI:?set FABRIC_EUI}", --coordinator-ip, "${FABRIC_IPV4:?set FABRIC_IPV4}"]
+
+  coordinator:
+    <<: *common
+    restart: "no"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    volumes:
+      - type: bind
+        source: ./state/pan
+        target: /pan
+        bind: {create_host_path: false}
+    environment:
+      ZIGGURAT_ZCL: "1"
+    command: [fabric-coordinator, serve-lan, /pan, "${FABRIC_EUI}", "${FABRIC_IPV4}", "9999"]
+    healthcheck:
+      test: ["CMD", "python3", "-IBc", "import socket; socket.create_connection(('127.0.0.1',9999),2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+
+  zigbee2mqtt:
+    <<: *common
+    depends_on:
+      coordinator: {condition: service_healthy}
+    working_dir: /opt/fabric/build/zigbee2mqtt
+    environment:
+      ZIGBEE2MQTT_DATA: /data
+      ZIGGURAT_EXPECTED_IEEE: "0x${FABRIC_EUI}"
+      ZIGGURAT_ZCL: "1"
+    volumes:
+      - type: bind
+        source: ./state/z2m
+        target: /data
+        bind: {create_host_path: false}
+    command: [node, --max-old-space-size=256, node_modules/zigbee2mqtt/index.js]
+
+  observer:
+    <<: *common
+    depends_on:
+      coordinator: {condition: service_healthy}
+    working_dir: /observer
+    environment:
+      ZIGGURAT_EXPECTED_IEEE: "0x${FABRIC_EUI}"
+    volumes:
+      - type: bind
+        source: ./state/observer
+        target: /observer
+        bind: {create_host_path: false}
+    command: [node, --max-old-space-size=128, /opt/fabric/build/zigbee2mqtt/watch.cjs]
+
+  panel:
+    <<: *common
+    profiles: [panel]
+    working_dir: /observer
+    volumes:
+      - type: bind
+        source: ./state/observer
+        target: /observer
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./panel.json
+        target: /panel.json
+        read_only: true
+        bind: {create_host_path: false}
+    command: [node, --max-old-space-size=128, /opt/fabric/build/zigbee2mqtt/panel.cjs, /panel.json]

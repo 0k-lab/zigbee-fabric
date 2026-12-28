@@ -79,20 +79,24 @@ async fn operate(phy: &Arc<Phy>, db: Store, kit: &enrollment::Args) -> Result<()
             let mut ticks = tokio::time::interval(Duration::from_secs(1));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut count = 0;
+            let mut uplink = crate::uplink::Uplink::default();
             loop {
                 ticks.tick().await;
                 if radio.access_point_failed() {
                     return Err::<(), Error>("AP stack or radio fault".into());
                 }
                 let stack = z.stack().ok_or("AP stack stopped")?;
+                if store::present(&kit.dir.join("stop"))? {
+                    break Ok(());
+                }
+                if phy.take_uplink_failure() {
+                    uplink.failed(&stack);
+                }
                 routes.save(&stack)?;
                 if count == 0 {
                     println!("AP_HEALTH {}", phy.stats().ok_or("missing transport")?);
                 }
                 count = (count + 1) % 30;
-                if store::present(&kit.dir.join("stop"))? {
-                    break Ok(());
-                }
             }
         }
         .await;
@@ -116,9 +120,9 @@ pub(super) async fn run(args: Vec<String>) -> Result<(), Error> {
     let retired = dir.join("router.retired");
     let adopted = store::present(&retired)?;
     let (_lock, snapshot, _) = enrollment::open(a, adopted)?;
-    let (rows, replay) = store::router::convert(&snapshot, a.factory_eui)?;
+    let (rows, replay) = store::router::convert(&snapshot, a.coordinator())?;
     let peer = Zls2Peer {
-        eui64: a.factory_eui,
+        eui64: a.coordinator(),
         nwk: Nwk(0),
         addr: (a.coordinator_ip, 19790).into(),
         state: dir.join("router.state"),

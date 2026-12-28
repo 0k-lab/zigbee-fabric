@@ -914,8 +914,8 @@ impl<L: CoreLock, C: Clock, T: BackboneTransport> ZloeCore<L, C, T> {
         false
     }
 
-    /// Backbone first: `true` when a unicast went over the backbone. `false` means the frame
-    /// still has to go on the radio (no such peer, or the backbone failed).
+    /// Returns false for a missing peer or a failed send. The caller decides
+    /// whether the destination is reachable over the air.
     pub async fn send_to_peer(&self, mac: &MacHeader, psdu: &[u8]) -> bool {
         let Some(peer) = self.state.with(|s| s.peer_for(&mac.dest)) else {
             return false;
@@ -924,10 +924,7 @@ impl<L: CoreLock, C: Clock, T: BackboneTransport> ZloeCore<L, C, T> {
             tracing::trace!("ZLOE: tx to {:?} via backbone", mac.dest);
             return true;
         }
-        tracing::info!(
-            "ZLOE: backbone to {:?} failed, falling back to air",
-            mac.dest
-        );
+        tracing::info!("ZLOE: backbone to {:?} failed", mac.dest);
         false
     }
 }

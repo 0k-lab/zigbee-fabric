@@ -312,11 +312,22 @@ pub fn init() {
 /// A radio with the backbone around it.
 pub struct ZloePhy<P: RadioPhy> {
     inner: P,
+    #[cfg(public_phy)]
+    uplink_failed: core::sync::atomic::AtomicBool,
 }
 
 impl<P: RadioPhy> ZloePhy<P> {
     pub const fn new(inner: P) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            #[cfg(public_phy)]
+            uplink_failed: core::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(public_phy)]
+    pub fn take_uplink_failure(&self) -> bool {
+        self.uplink_failed.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -395,8 +406,31 @@ impl<P: RadioPhy> RadioPhy for ZloePhy<P> {
                 if mac.frame_type == MAC_FRAME_DATA {
                     core.send_broadcast(&frame.psdu, false, &[]).await;
                 }
-            } else if core.send_to_peer(&mac, &frame.psdu).await {
-                return Ok(TxResult::Acked);
+            } else {
+                #[cfg(public_phy)]
+                {
+                    use ziggurat_zloe_core::MacAddress;
+                    // The pinned coordinator has no radio. A different MAC
+                    // next hop requires NWK routing, never direct RF to zero.
+                    if mac.dest == MacAddress::Short(Nwk(0))
+                        || matches!(mac.dest, MacAddress::Extended(eui)
+                            if coordinator().is_some_and(|(tc, _)| tc == eui))
+                    {
+                        let sent = core.send_to_peer(&mac, &frame.psdu).await;
+                        if mac.ack_request {
+                            self.uplink_failed.store(!sent, Ordering::Relaxed);
+                        }
+                        return Ok(if sent {
+                            TxResult::Acked
+                        } else {
+                            TxResult::NoAck
+                        });
+                    }
+                }
+                #[cfg(not(public_phy))]
+                if core.send_to_peer(&mac, &frame.psdu).await {
+                    return Ok(TxResult::Acked);
+                }
             }
         }
         self.inner.transmit(frame).await

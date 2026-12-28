@@ -30,9 +30,9 @@ struct Args {
     #[arg(long, requires = "fabric")]
     importer: Option<PathBuf>,
     /// Initialize a never-started PAN for the standalone host before issuing its first AP.
-    #[arg(long, requires = "importer", conflicts_with = "hub_radio_eui")]
+    #[arg(long, requires = "importer")]
     new_standalone: bool,
-    /// Slot 2 factory EUI. Must match the migrated coordinator identity.
+    /// Slot 2 factory EUI, independent of the Trust Center except on legacy handovers.
     #[arg(long, requires = "fabric", value_parser = Eui64::try_from_hex)]
     hub_radio_eui: Option<Eui64>,
     /// For a private LAN, repeat the logical EUI verified by the radio probe.
@@ -285,11 +285,11 @@ fn provision(args: Args) -> Result<(), Error> {
     if let Some(radio) = args.hub_radio_eui {
         ziggurat_phy_spinel::ApIdentity::new(radio, args.router_eui)?;
         if args.fabric.is_none()
-            || radio != args.coordinator_eui
+            || (args.new_standalone && radio == args.coordinator_eui)
             || args.probed_ap_eui != (!local_test).then_some(args.router_eui)
             || matches!(args.coordinator_ip.octets()[3], 0 | 255)
         {
-            return Err("Slot 2 needs the original coordinator EUI and a matching probed AP EUI on a private LAN".into());
+            return Err("Slot 2 needs a matching probed AP EUI on a private LAN and a separate coordinator for a fresh PAN".into());
         }
     } else if args.probed_ap_eui.is_some() {
         return Err("a probed AP EUI requires a Slot 2 factory EUI".into());
@@ -362,10 +362,10 @@ fn provision(args: Args) -> Result<(), Error> {
             ];
         }
         let state = existing_network(&args, dir, u64::from_be_bytes(linux[32..40].try_into()?))?;
-        if args.probed_ap_eui.is_some() {
+        if let Some(radio) = args.hub_radio_eui {
             // Reserve this physical radio once even if the operator later
             // supplies another logical EUI. Never recreate a lost AP kit.
-            let factory = hex(&args.coordinator_eui.to_be_bytes());
+            let factory = hex(&radio.to_be_bytes());
             write_new(dir, &format!("hub-radio-{factory}"), eui.as_bytes())?;
         }
         // This EUI starts at counter zero exactly once under this PAN key.
@@ -396,6 +396,7 @@ fn provision(args: Args) -> Result<(), Error> {
         hub_ap::write_kit(
             &args.output,
             radio,
+            args.coordinator_eui,
             args.coordinator_ip,
             router,
             &linux,

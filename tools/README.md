@@ -67,6 +67,7 @@ Run from the repository root. These checks use simulated endpoints.
 | --- | --- | --- |
 | `cargo test --locked --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml` | [Standalone coordinator](../coordinator/) on public Ziggurat, Linux AP, two zones and restart | Unix, Rust 1.98+, Git |
 | `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
+| `node --test tools/test-panel.cjs` | Optional bilingual browser checks after the client tests | Node 24, playwright-core 1.65.1 on NODE_PATH, matching Chromium and WebKit |
 | `python3 -B tools/test_ap_registry.py` | AP registry checks on private temporary files | Python 3.11+ |
 | `python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer` | Pilot timing summaries | Python 3.11+ |
 | `sh tools/test-compat.sh` | [Public driver with pilot APs](../docs/evidence/upstream.md#pilot-ap-compatibility), observer, SLZB codec and [Zigbee2MQTT plug interview and recovery](../docs/evidence/clients.md#managed-plug-and-client-recovery) | Client check first, both Cargo lockfiles cached, Rust 1.98+, Python 3, C17 and mbedTLS |
@@ -92,6 +93,8 @@ and [new AP issuance](../docs/evidence/issuance.md), build both workspaces
 above and use OpenSSL 3 or later.
 
 ```sh
+cargo build --locked --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator
+FABRIC_LINUX_AP="$PWD/coordinator/target/debug/fabric-coordinator" \
 FABRIC_IMPORTER="$PWD/coordinator/target/debug/fabric-coordinator" \
 FABRIC_PROVISIONER="$PWD/target/debug/zloe-provision" \
 python3 -B tools/test_ap_registry.py -v

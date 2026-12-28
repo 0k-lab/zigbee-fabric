@@ -84,6 +84,14 @@ def issued(root, coordinator):
         addresses.add(nwk)
         senders.add(sender)
         records[eui] = nwk, sender
+    hubs = set()
+    for marker in root.glob("hub-radio-*"):
+        factory = marker.name.removeprefix("hub-radio-")
+        ap = private(marker).read_bytes()
+        require(re.fullmatch("[0-9a-f]{16}", factory) and factory not in ("0"*16, "f"*16)
+                and factory not in records and re.fullmatch(rb"[0-9a-f]{16}", ap)
+                and ap.decode() in records and ap not in hubs, "bad radio reservation")
+        hubs.add(ap)
     return records
 
 
@@ -265,17 +273,14 @@ def convert(root, records, rows, conf, importer, *, archive=False):
 
 def cold_archive(root, records, conf, *, candidate=None, state_hash=None):
     """Canonical bytes under all owner locks, with no AP first-boot kits."""
-    coordinator = conf["coordinator_eui"]
     files = ["coordinator.conf", "coordinator.floor", "aps.txt"]
     if state_hash:
         files.extend(["coordinator.retired", "coordinator.transferred", "pan.state"])
     else:
         counter_limits(root, conf)
         files.append("coordinator.snapshot")
-    for marker in root.glob("hub-radio-*"):
-        require(marker.name == "hub-radio-" + coordinator and
-                private(marker).read_text() in records, "bad radio reservation")
-        files.append(marker.name)
+    # issued() validated the complete mapping under the same owner locks.
+    files.extend(sorted(marker.name for marker in root.glob("hub-radio-*")))
     for eui, (_, sender) in records.items():
         files.append("issued-" + eui)
         bundle = root / eui

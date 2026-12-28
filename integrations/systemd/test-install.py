@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,13 +44,39 @@ require("./node_modules/zigbee-herdsman/dist/adapter/ziggurat.cjs");
 """], cwd=client, check=True)
     pan = root / "pan"
     args = SimpleNamespace(eui="0200000000000001", coordinator_ip="10.2.3.4",
-                           router_eui="0200000000000002", router_ip="10.2.3.5", router_nwk="3141")
+                           router_eui="0200000000000002", router_ip="10.2.3.5", router_nwk="3141",
+                           hub_radio_eui=None, probed_ap_eui=None)
     app.provision(stage, pan, args)
     registry = [sys.executable, "-IB", stage / "bin/ap-registry.py", "--fabric", pan, "check"]
     standalone = app.host_name(stage) == "fabric-coordinator"
     if standalone:
         host = stage / "bin/fabric-coordinator"
         registry.extend(["--importer", host])
+        # A fresh Slot 2 can be the first AP. Neither the TC nor its
+        # logical router address may inherit the physical radio address.
+        hub_pan = root / "hub-pan"
+        factory = "0011223344556677"
+        cmd = ["install.py", "init", args.eui, "--coordinator-ip", args.coordinator_ip,
+               "--router-ip", args.router_ip, "--router-eui", args.router_eui,
+               "--router-nwk", args.router_nwk, "--mqtt-server", "mqtt://localhost"]
+        for radio, probe in [(factory, None), (None, args.router_eui), (factory, args.eui),
+                             (args.eui, args.router_eui), (args.router_eui, args.router_eui),
+                             (factory, args.router_eui)]:
+            flags = (["--hub-radio-eui", radio] if radio else []) + (["--probed-ap-eui", probe] if probe else [])
+            with patch.object(sys, "argv", cmd + flags):
+                try:
+                    kit = app.parse()
+                except SystemExit:
+                    assert (radio, probe) != (factory, args.router_eui)
+                    continue
+                assert (radio, probe) == (factory, args.router_eui)
+        app.provision(stage, hub_pan, kit)
+        hub = hub_pan / args.router_eui / "hub"
+        assert (hub / "radio.bin").read_bytes() == bytes.fromhex(factory)
+        assert (hub / "peer.bin").read_bytes()[:8] == bytes.fromhex(args.eui)[::-1]
+        assert (hub_pan / ("hub-radio-" + factory)).read_text() == args.router_eui
+        subprocess.run([hub_pan if part == pan else part for part in registry], check=True)
+        print("Fresh Slot 2 first AP with independent factory, coordinator and logical EUIs OK")
     subprocess.run(registry, check=True)
     assert (pan / "aps.txt").read_text() == f"v1\n{args.router_eui} 10.2.3.5:19790\n"
     assert (pan / args.router_eui / "peer.bin").read_bytes()[31:35] == bytes([10, 2, 3, 4])
@@ -151,6 +178,29 @@ for (let i=0;i<10;i++) write("test",{id,i});
                 with subprocess.Popen(command("ziggurat-z2m@.service"), cwd=client, env=env) as bridge:
                     try:
                         wait_for("verified", mqtt, bridge)
+                        # Separate process, observer journal only. The synthetic AP
+                        # has no radio. An inventory with zero devices is valid.
+                        (observer / "panel.json").write_text(json.dumps(mqtt_settings))
+                        with subprocess.Popen([node, client / "panel.cjs", "panel.json"], cwd=observer) as view:
+                            try:
+                                for _ in range(100):
+                                    assert view.poll() is None
+                                    time.sleep(0.1)
+                                    try:
+                                        with urllib.request.urlopen("http://127.0.0.1:8787/stats", timeout=2) as response:
+                                            stats = json.load(response)["stats"]
+                                    except urllib.error.URLError:
+                                        continue
+                                    if stats["inventory_ok"]:
+                                        break
+                                else:
+                                    raise TimeoutError("Panel did not match the Zigbee2MQTT inventory")
+                                assert stats["stale"] and not stats["members"]
+                                assert "synthetic" not in json.dumps(stats)
+                            finally:
+                                view.terminate()
+                        assert bridge.poll() is None
+                        print("Panel matched the empty inventory, flagged absent monitoring and stopped independently")
                         bridge.terminate()
                         assert bridge.wait(20) == 0
                     finally:

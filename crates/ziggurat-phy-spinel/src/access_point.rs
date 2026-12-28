@@ -55,7 +55,7 @@ impl AccessPoint {
 
 impl<R: Runtime> SpinelPhy<R> {
     /// Use a separately provisioned short address and a distinct MAC on
-    /// the former coordinator's RCP. Never run a second owner on this UART.
+    /// the pinned RCP. Never run a second owner on this UART.
     pub fn access_point(pins: ApIdentity, #[cfg(public_phy)] tx_power: i8) -> Self {
         let ap = AccessPoint {
             pins,
