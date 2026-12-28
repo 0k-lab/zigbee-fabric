@@ -8,8 +8,13 @@ const {sign,publicPin,checkImage} = require("../sign.cjs");
 
 const {privateKey:key} = crypto.generateKeyPairSync("ec",{namedCurve:"prime256v1"});
 const pin = publicPin(key);
-function image() {
-    const data = Buffer.alloc(9000);
+const sha = data => crypto.createHash("sha256").update(data).digest();
+function image(gbl) {
+    const data = Buffer.alloc(9000 + (gbl?.length || 0));
+    if (gbl) {
+        data.set(sha(gbl),2000);
+        data.set(gbl,3000);
+    }
     data.set([0xe9,6,2,0x4f]);
     data[12] = 9;
     data[23] = 1;
@@ -44,6 +49,28 @@ try {
         "-I"+process.env.MBEDTLS_INCLUDE,path.join(root,"owner.c"),path.join(root,"ethernet_update.c"),
         path.join(__dirname,"test_owner.c"),process.env.MBEDCRYPTO_LIB,"-o",exe]);
     execFileSync(exe,[],{input:Buffer.concat([challenge,rebind,update])});
+    function testRadio(dir, app, gbl) {
+        const radio = path.join(tmp, "radio");
+        const eui = "02000000000000ab";
+        const nonce = Buffer.concat([challenge.subarray(0,38), checkImage(app,pin)]);
+        const commands = ["radio","radio-check","radio-retry"].map(op => sign(key,nonce,mac,app,op,gbl,eui));
+        assert.throws(()=>sign(key,nonce,mac,app,"radio",gbl,"0000000000000000"));
+        assert.throws(()=>sign(key,nonce,mac,app,"radio",gbl.subarray(0,-1),eui));
+        execFileSync("cc",["-std=c17","-Wall","-Wextra","-Werror","-DSLZB_BOARD_U=1",
+            '-DFABRIC_OWNER_KEY="'+pin+'"',"-I"+root,"-I"+path.join(__dirname,"mock"),"-I"+dir,
+            "-I"+process.env.MBEDTLS_INCLUDE,path.join(root,"owner.c"),path.join(root,"mg24.c"),
+            path.join(__dirname,"test_mg24.c"),process.env.MBEDCRYPTO_LIB,"-o",radio]);
+        console.log(execFileSync(radio,[],{input:Buffer.concat([nonce,...commands])}).toString().trim());
+    }
+    const synthetic = Buffer.alloc(32901);
+    synthetic.writeUInt32LE(0x03a617eb);
+    fs.writeFileSync(path.join(tmp,"mg24_image.h"), [
+        'const char mg24_version[] = "SL-OPENTHREAD/synthetic; EFR32; test";',
+        "const uint8_t mg24_digest[32] = {"+[...sha(synthetic)]+"};",
+        "const uint8_t mg24_image[32901] = {235,23,166,3};",
+        "const size_t mg24_size = sizeof(mg24_image);"
+    ].join("\n"));
+    testRadio(tmp,image(synthetic),synthetic);
     if (process.argv[2] === "--build-public") {
         // Disposable owner. This build must never be deployed.
         const ap = path.join(__dirname, "..");
@@ -53,6 +80,10 @@ try {
         const candidate = fs.readFileSync(path.join(ap, "build-u-public/ziggurat_slzb_esp32s3_u.bin"));
         const signed = sign(key, challenge, mac, current, "update", candidate);
         execFileSync(exe, ["--image"], {input: Buffer.concat([challenge, signed])});
+        if (process.env.FABRIC_MG24_SHA256) {
+            testRadio(path.join(ap,"build-u-public"),candidate,
+                fs.readFileSync(path.join(ap,"../../build/slzb-mg24u-rcp/slzb-mg24u-rcp-im48.gbl")));
+        }
         console.log("Verified U image with disposable owner, bytes", candidate.length);
     }
     console.log("SLZB signed maintenance, expiry, replay, inactive slot and failure checks passed");

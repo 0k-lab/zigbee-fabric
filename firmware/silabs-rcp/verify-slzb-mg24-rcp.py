@@ -1,6 +1,7 @@
 """Verify SLZB-06Mg24 board-profile OpenThread RCP application-only GBLs."""
 
 import argparse
+import re
 from hashlib import sha256
 from pathlib import Path
 from struct import unpack_from
@@ -60,7 +61,11 @@ profiles = (
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--profile", choices=[p[0] for p in profiles], help="Check one build instead of all three")
+parser.add_argument("--ota-header", type=Path, help="Embed a reviewed IM48-U build for signed S3 maintenance")
+parser.add_argument("--sha256", help="Independently reviewed GBL digest for --ota-header")
 args = parser.parse_args()
+if bool(args.ota_header) != bool(args.sha256) or (args.ota_header and args.profile != "im48-u"):
+    parser.error("--ota-header and --sha256 require --profile im48-u")
 if not __debug__:
     parser.error("Verification requires Python assertions")
 for profile, stem, native_dir, package_dir in profiles:
@@ -89,3 +94,40 @@ for profile, stem, native_dir, package_dir in profiles:
         f"tags={[hex(tag) for tag in tags]}",
         f"sha256={sha256(encoded).hexdigest()}",
     )
+
+    if args.ota_header:
+        # Restrict OTA to the uncompressed application-only Commander format.
+        # The files are build inputs, not a runtime parser for network data.
+        assert sha256(encoded).hexdigest() == args.sha256
+        assert len(encoded) <= 256 * 1024
+        assert tags == [HEADER, APP_INFO] + [PROGRAM] * len(images) + [END]
+        assert unpack_from("<III", encoded, 16) == (APP_INFO, 28, 2)
+        assert unpack_from("<II", encoded, len(encoded) - 12) == (END, 4)
+        previous = start
+        for address, data in images:
+            assert address >= previous and not address % 4 and data and not len(data) % 4
+            previous = address + len(data)
+        assert len(images[0][1]) >= 8
+        stack, reset = unpack_from("<II", images[0][1])
+        assert 0x20000000 < stack <= 0x20040000 and reset & 1 and reset - 1 in memory
+        versions = re.findall(rb"SL-OPENTHREAD/[a-zA-Z0-9._-]+; EFR32; [A-Za-z0-9 :]+\x00", encoded)
+        assert len(versions) == 1 and len(versions[0]) <= 128
+        version = versions[0][:-1].decode("ascii")
+        project = release.parents[2]
+        settings = (project / (stem + ".project.mak")).read_text()
+        for flag in ("EFR32MG24A020F1024IM48=1", "SL_IOSTREAM_EUSART_VCOM_PERIPHERAL=EUSART0",
+                     "SL_IOSTREAM_EUSART_VCOM_TX_PIN=5", "SL_IOSTREAM_EUSART_VCOM_RX_PIN=6",
+                     "SL_IOSTREAM_EUSART_VCOM_CTS_PIN=1", "SL_IOSTREAM_EUSART_VCOM_RTS_PIN=0",
+                     "SL_IOSTREAM_EUSART_VCOM_TX_PORT=SL_GPIO_PORT_A", "SL_IOSTREAM_EUSART_VCOM_RX_PORT=SL_GPIO_PORT_A",
+                     "SL_IOSTREAM_EUSART_VCOM_CTS_PORT=SL_GPIO_PORT_B", "SL_IOSTREAM_EUSART_VCOM_RTS_PORT=SL_GPIO_PORT_B"):
+            assert f"'-D{flag}'" in settings, flag
+        config = (project / "config/sl_iostream_eusart_vcom_config.h").read_text()
+        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_BAUDRATE\s+460800\s*$", config, re.M)
+        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_FLOW_CONTROL_TYPE\s+SL_IOSTREAM_EUSART_UART_FLOW_CTRL_CTS_RTS\s*$", config, re.M)
+        with args.ota_header.open("w") as out:
+            print(f'const char mg24_version[] = "{version}";', file=out)
+            print("const uint8_t mg24_digest[32] = {" + ",".join(map(str, sha256(encoded).digest())) + "};", file=out)
+            print("const uint8_t mg24_image[] = {", file=out)
+            for i in range(0, len(encoded), 32):
+                print(",".join(map(str, encoded[i:i+32])) + ",", file=out)
+            print("};\nconst size_t mg24_size = sizeof(mg24_image);", file=out)

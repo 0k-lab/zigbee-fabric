@@ -35,6 +35,13 @@ function sign(key, challenge, mac, current, operation, input, address) {
         payload = Buffer.concat([Buffer.alloc(4),sha(input)]);
         payload.writeUInt32LE(input.length);
         body = input;
+    } else if (["radio", "radio-check", "radio-retry"].includes(operation)) {
+        assert(/^[0-9a-f]{16}$/.test(address) && !/^(0{16}|f{16})$/.test(address), "Expected radio EUI");
+        assert(input.length >= 64 && input.length <= 256*1024 && input.readUInt32LE() === 0x03a617eb &&
+            current.includes(input) && current.includes(sha(input)), "Expected the GBL embedded in the current S3 app");
+        op = 3;
+        const action = {radio:1, "radio-check":2, "radio-retry":3}[operation];
+        payload = body = Buffer.concat([Buffer.of(action),Buffer.from(address,"hex"),sha(input)]);
     } else {
         assert(operation === "rebind" && input.length === 43 && input.readUInt16LE(16) === 0 &&
             input[18] === 1 && input.readUInt16LE(35) === 19790 && isIPv4(address), "Invalid peer or IP");

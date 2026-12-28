@@ -30,7 +30,8 @@ bool owner_approve(uint8_t op, const uint8_t *payload, size_t len, const uint8_t
     const int64_t deadline = expires;
     expires = 0;
     if (deadline <= esp_timer_get_time() ||
-        !((op == OWNER_UPDATE && len == 36) || (op == OWNER_REBIND && len == 47))) {
+        !((op == OWNER_UPDATE && len == 36) || (op == OWNER_RADIO && len == 41) ||
+          (op == OWNER_REBIND && len == 47))) {
         return false;
     }
     static const char domain[] = "ZigbeeFabric-SLZB-U-v1";

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { OWNER_UPDATE = 1, OWNER_REBIND = 2, OWNER_CHALLENGE_SIZE = 6 + 32 + 32 };
+enum { OWNER_UPDATE = 1, OWNER_REBIND = 2, OWNER_RADIO = 3, OWNER_CHALLENGE_SIZE = 6 + 32 + 32 };
 
 // Only the synchronous HTTP server owns this single-use challenge.
 void owner_issue(const uint8_t challenge[OWNER_CHALLENGE_SIZE]);

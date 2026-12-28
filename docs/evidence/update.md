@@ -105,3 +105,94 @@ This verified one successful OTA0 to OTA1 update. Interrupted writes,
 rollback and long-term flash health remain untested. Keep USB recovery
 access. Never reuse the original OTA0-only recovery procedure after a
 selector change.
+
+## MG24 maintenance
+
+**2026-12-28, target build and host simulation.** Fabric `ec7f412` plus
+this change. The [paired U build](../../firmware/esp32-slzb/README.md#mg24-updates-on-an-enrolled-u)
+fits the existing signed S3 update limit. It stages the verified GBL
+inside that application. A separate signature authorizes use of the
+embedded file. The ordinary S3 update never requests radio installation.
+No new flash partition, radio download server or copy of PAN state is needed.
+
+[Operation 3](../../firmware/esp32-slzb/sign.cjs) signs the same domain
+and challenge as operations 1 and 2. Its 41-byte payload is one action
+byte (1 install, 2 check, 3 retry), the eight-byte radio EUI in display
+order and the 32-byte GBL SHA-256. The [handler](../../firmware/esp32-slzb/main/management.c)
+requires a bearer token, matching active and selected U slots, and a
+fresh signature. Normal installation also requires a stopped router in
+its maintenance window. Recovery registers only challenge and radio routes.
+
+The [boot worker](../../firmware/esp32-slzb/main/mg24.c) reads one
+`zig-mgmt/mg24-v1` NVS blob. Before entering the loader, it checks the
+current S3 ELF and embedded GBL digest, consumes the request and reads
+back the interrupted state. A cold boot with an armed request enters
+recovery without touching the loader. Only a software restart can begin
+a transfer. No block retries on silence or cancellation. Explicit NAK
+permits up to three total attempts per block. Loader acceptance requires
+EOT ACK, the complete message and a matching menu. A hardware reset
+then selects normal boot. Before Zigbee startup, the original radio EUI
+and the expected Spinel build string must match. A separate signed check
+also accepts the recorded previous version. A different EUI locks the
+job. Failure to finish a check allows a separately signed retry of the
+same GBL. Radio application flash has no second slot in this procedure.
+
+**Evidence and limits.** On December 13 the physical U r1.73 RAM bridge
+reached the Gecko 2.05.03 menu and read the Spinel version and EUI using
+TX18, RX17, RTS14 and CTS15. The stock Ethernet bridge separately
+transferred an application. The new [UART owner](../../firmware/esp32-slzb/main/mg24_uart.c)
+has not performed a hardware transfer. The following sources were checked
+on December 28.
+
+- [Simplicity SDK 2025.6.3 UART menu and transfer states](https://github.com/SiliconLabs/simplicity_sdk/blob/842ee761bef215971efedffca91a029e6fd164e6/platform/bootloader/communication/xmodem-uart/btl_comm_xmodem_common.c#L244-L489).
+  This is reference source. Check the exact startup banner, menu, ACKs,
+  reset timing and interruption behavior of the installed loader.
+- [ESP-IDF 5.5.6 Spinel port](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/components/openthread/src/port/esp_openthread_radio_spinel.cpp)
+  `otPlatRadioGetVersionString` and `otPlatRadioGetIeeeEui64`, with
+  [NCP version retrieval](https://github.com/espressif/openthread/blob/43cc05a9bcf780bd758bad53d897e2d88cf8cb75/src/lib/spinel/spinel_driver.cpp#L402)
+  and [hardware address](https://github.com/espressif/openthread/blob/43cc05a9bcf780bd758bad53d897e2d88cf8cb75/src/lib/spinel/radio_spinel.cpp#L154).
+  A matching string identifies a build, without proving all radio flash
+  bytes or a functional RF path.
+
+**Reproduce locally.** Darwin 27.3.0 arm64, Node 24.13.0, Python 3.15.2
+for the package tests, ESP-IDF 5.5.6 with Python 3.9, Xtensa Rust
+1.100.0.0, GCC 14.2.0. Use the [host library environment](monorepo.md#environment),
+the [S3 prerequisites](esp-port.md#fresh-slzb-u) and a clean source tree
+with the [IM48-U build products](../radios.md#build-the-radio-application-and-host).
+Retain the generated project makefile and UART config. Set `reviewed_sha256`
+from the independently checked build. Run at the root.
+
+```sh
+unset FABRIC_OWNER_KEY FABRIC_MG24_SHA256
+export ZIGGURAT_GIT_VERSION=ec7f412-lab SOURCE_DATE_EPOCH=1797120000
+ap=firmware/esp32-slzb
+sh "$ap/test-host.sh"
+node "$ap/tests/test-owner.cjs"
+python3 -B "$ap/tests/test_mg24_package.py"
+. "$IDF_PATH/export.sh"
+FABRIC_MG24_SHA256="$reviewed_sha256" node "$ap/tests/test-owner.cjs" --build-public
+sh "$ap/build.sh" u-public
+python "$ap/fresh-image.py"
+```
+
+The [package test](../../firmware/esp32-slzb/tests/test_mg24_package.py)
+accepted the reviewed GBL and rejected seven changes covering digest,
+part, baud, flow control, UART pin, CRC and incomplete S-record.
+The [C fixture](../../firmware/esp32-slzb/tests/test_mg24.c) exercised
+signed commands, altered fields, replay, packet numbering across wrap,
+CRC, padding, NAK, CAN, wrong loader, missing ACK, aborted upload,
+failed reset, failed NVS operations, unexpected EUI and interrupted
+Spinel start. Both a synthetic 32,901-byte payload and the 123,164-byte
+IM48-U GBL passed. The latter required 963 blocks. The ordinary rebuild
+excluded the GBL, its digest, the radio endpoint, job key and owner pin.
+
+| Observed input or application | Bytes | SHA-256 |
+| --- | ---: | --- |
+| IM48-U GBL | 123,164 | `84767ee648f41df191803e403dc060c7be286fc49d1d741221ad46ce192b4c51` |
+| Paired U with disposable owner, never install | 1,375,376 | `0f381ef361f323a88a73783ae465338821e981baf521b22fc30e047c12da6e2b` |
+| Ordinary U public driver without owner | 1,236,880 | `9ddb0861fa0bab969b5d6813236017d62d75d9a7fc350c143f36db29e9acf1c0` |
+
+The model replaces NVS, GPIO and UART and calls the verifier directly.
+It does not establish HTTP accessibility after a cut, actual flash
+recovery, post-update RF delivery or protection against whole-flash
+rollback. No live credentials, AP or network participated.

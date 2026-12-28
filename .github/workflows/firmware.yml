@@ -6,6 +6,7 @@ on:
       - '.github/workflows/firmware.yml'
       - 'firmware/esp32-slzb/**'
       - 'firmware/glue/**'
+      - 'firmware/silabs-rcp/**'
       - 'experiments/esp-public/**'
       - 'coordinator/**'
       - 'crates/**'

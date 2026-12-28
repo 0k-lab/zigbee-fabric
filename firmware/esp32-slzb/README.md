@@ -142,7 +142,7 @@ export FABRIC_OWNER_KEY="$(node "$ap/sign.cjs" pin "$key")"
 sh "$ap/build.sh" u-public
 ```
 
-Omitting the pin excludes all three maintenance routes. Use a trusted
+Omitting the pin excludes owner maintenance routes. Use a trusted
 isolated Ethernet segment. The bearer token travels in clear text.
 The [offline signer](sign.cjs) makes no network requests.
 
@@ -173,6 +173,71 @@ node "$ap/sign.cjs" rebind "$key" "$challenge" "$mac" "$current" "$peer" "$out" 
 
 See [update evidence](../../docs/evidence/update.md) and
 [peer change limits](../../docs/evidence/rebind.md).
+
+## MG24 updates on an enrolled U
+
+**Experimental, host-tested only.** Use an isolated U r1.73 with a known
+IM48 radio, verified recovery access and stable power. Keep the existing
+PAN, owner pin and counter state. Do not use a factory image for this.
+Read [test limits](../../docs/evidence/update.md#mg24-maintenance)
+and [distribution terms](../../docs/licenses.md#radio-distribution).
+
+The normal S3 build carries no MG24 payload. For a private paired build,
+prepare the [IM48-U GBL](../../docs/radios.md#build-the-radio-application-and-host)
+and keep the generated project, release S-record and Commander round
+trip in their documented locations. Review that build and its SHA-256
+independently. Use the existing owner public pin and reviewed digest.
+
+```sh
+ap=firmware/esp32-slzb
+export FABRIC_OWNER_KEY="$(node "$ap/sign.cjs" pin "$key")"
+FABRIC_MG24_SHA256="$reviewed_sha256" sh "$ap/build.sh" u-public
+```
+
+1. Follow the [signed S3 procedure](#optional-signed-maintenance-on-u-boards)
+   with just the resulting application. It includes the GBL. Confirm
+   the new running ELF, selected slot and authenticated AP traffic.
+   This step leaves the MG24 application untouched. Keep the new S3 app
+   as `current` for subsequent signatures.
+2. Read authenticated `GET /v1/radio`. Check `elf_sha256`, `gbl_sha256`,
+   `running` and `target` against the build records. If `current` is
+   reported as the state, stop. `available` means different build strings,
+   which can differ by timestamp alone. Review compatibility and the
+   reason for the update independently. Stop for `unsupported` or `locked`.
+3. To authorize one radio installation, use the same Shutdown and fresh
+   challenge flow as above. Use the physical radio EUI in display order
+   (16 lowercase hex digits), the Ethernet MAC and the exact embedded GBL.
+   Sign offline using a new output path.
+
+```sh
+gbl=build/slzb-mg24u-rcp/slzb-mg24u-rcp-im48.gbl
+node "$ap/sign.cjs" radio "$key" "$challenge" "$mac" "$current" "$gbl" "$out" "$eui"
+```
+
+4. The resulting 105 bytes are the authenticated `PUT /v1/radio` body.
+   Acceptance schedules a reboot. The boot worker owns UART1 exclusively
+   during transfer. A lost HTTP reply leaves the result uncertain.
+   Check `GET /v1/radio` after reboot. Require `current`, `recovery=false`,
+   normal `/v1/status`, fresh authenticated traffic and actual device
+   readback before declaring success.
+
+### Interrupted radio update
+
+On an interrupted transfer, Ethernet recovery serves only `GET /v1/radio`,
+`GET /v1/challenge` and `PUT /v1/radio` with the existing bearer token.
+There is no Zigbee stack in this mode. Each operation needs a new signed
+challenge. Skip Shutdown only in this mode. Use the same command and
+body format as above with the specified operation in place of `radio`.
+
+| State | Action |
+| --- | --- |
+| `interrupted` | Use `radio-check` to reset the radio and try Spinel once without sending firmware. The exact previous or target version and original EUI allow normal startup. |
+| `unconfirmed` | A check began but the AP could not confirm the radio. Diagnose power and serial logs. A new `radio-check` is safe for radio flash. Only after review can `radio-retry` authorize a complete transfer of the same GBL. |
+| `locked` or no response | Stop. Inspect the serial console and recovery options. Do not erase NVS, restore old counters or blindly resend any request. |
+
+A successful check of the previous version returns `available`. This is
+recovery of the old application, not confirmation of the update. The
+radio has no automatic rollback. USB recovery may still be necessary.
 
 ## Build evidence
 

@@ -28,6 +28,9 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "owner.h"
+#ifdef FABRIC_MG24_OTA
+#include "mg24.h"
+#endif
 #endif
 
 #define CONTROL_FRAME_MAX 512
@@ -43,6 +46,7 @@ static const char *TAG = "zig-mgmt";
 static uint8_t s_token[32];
 static char s_token_hex[65];
 static SemaphoreHandle_t s_control_lock;
+static bool s_recovery;
 
 static void to_hex(const uint8_t *data, size_t len, char *out)
 {
@@ -78,7 +82,7 @@ static bool authorized(httpd_req_t *req)
     }
     // A failed restore is not a new device. Retain authenticated diagnostics
     // while denying all writes, including first-boot provisioning requests.
-    if (req->method != HTTP_GET && ziggurat_restore_status(NULL, NULL)) {
+    if (!s_recovery && req->method != HTTP_GET && ziggurat_restore_status(NULL, NULL)) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Zigbee startup blocked");
         return false;
     }
@@ -299,6 +303,7 @@ static int64_t s_maintenance_until;
 
 static bool maintenance_ready(void)
 {
+    if (s_recovery) return true; // Only radio and challenge handlers are registered.
     uint8_t role;
     bool started;
     ziggurat_runtime_status(&role, &started);
@@ -321,6 +326,44 @@ static esp_err_t challenge_get(httpd_req_t *req)
     httpd_resp_set_type(req, "application/octet-stream");
     return httpd_resp_send(req, (const char *)challenge, sizeof(challenge));
 }
+
+#ifdef FABRIC_MG24_OTA
+static esp_err_t radio_get(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    char digest[65], elf[65], response[576];
+    to_hex(mg24_digest, 32, digest);
+    to_hex(esp_app_get_description()->app_elf_sha256, 32, elf);
+    int n = snprintf(response, sizeof(response),
+        "{\"state\":\"%s\",\"recovery\":%s,\"elf_sha256\":\"%s\","
+        "\"gbl_sha256\":\"%s\",\"target\":\"%s\",\"running\":\"%s\"}",
+        mg24_status(), s_recovery ? "true" : "false", elf, digest, mg24_version, mg24_running());
+    if (n < 0 || (size_t)n >= sizeof(response))
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "radio status overflow");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, response, n);
+}
+
+static esp_err_t radio_put(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    uint8_t body[64 + 41];
+    uint32_t running, boot;
+    owner_app_offsets(&running, &boot);
+    if ((running != 0x20000 && running != 0x420000) || running != boot || !maintenance_ready() ||
+        recv_exact(req, body, sizeof(body)) != ESP_OK || !maintenance_ready() ||
+        !owner_approve(OWNER_RADIO, body + 64, 41, body)) {
+        owner_cancel();
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "radio operation rejected");
+    }
+    s_maintenance_until = 0;
+    if (!mg24_request(body + 64)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "check radio state");
+    }
+    httpd_resp_sendstr(req, "{\"restarting\":true}");
+    esp_restart();
+}
+#endif
 
 static esp_err_t update_put(httpd_req_t *req)
 {
@@ -502,7 +545,7 @@ static esp_err_t load_token(void)
             err = ESP_ERR_INVALID_SIZE;
         }
     }
-    if (err == ESP_ERR_NVS_NOT_FOUND && nvs != 0) {
+    if (!s_recovery && err == ESP_ERR_NVS_NOT_FOUND && nvs != 0) {
         esp_fill_random(s_token, sizeof(s_token));
         err = nvs_set_blob(nvs, "token", s_token, sizeof(s_token));
         if (err == ESP_OK) {
@@ -520,10 +563,14 @@ static esp_err_t load_token(void)
     return err;
 }
 
-esp_err_t management_start(void)
+esp_err_t management_start(bool recovery)
 {
+#ifndef FABRIC_MG24_OTA
+    if (recovery) return ESP_ERR_INVALID_STATE;
+#endif
+    s_recovery = recovery;
     ESP_RETURN_ON_ERROR(load_token(), TAG, "management token");
-    ESP_RETURN_ON_ERROR(configure_peer(NULL), TAG, "pinned peer");
+    if (!recovery) ESP_RETURN_ON_ERROR(configure_peer(NULL), TAG, "pinned peer");
     s_control_lock = xSemaphoreCreateMutex();
     if (s_control_lock == NULL) {
         return ESP_ERR_NO_MEM;
@@ -533,9 +580,19 @@ esp_err_t management_start(void)
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
     config.stack_size = 12288;
 #endif
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 9;
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &config), TAG, "HTTP server");
+#ifdef FABRIC_MG24_OTA
+    const httpd_uri_t radio_routes[] = {
+        {.uri = "/v1/radio", .method = HTTP_GET, .handler = radio_get},
+        {.uri = "/v1/radio", .method = HTTP_PUT, .handler = radio_put},
+        {.uri = "/v1/challenge", .method = HTTP_GET, .handler = challenge_get},
+    };
+    for (size_t i = 0; i < sizeof(radio_routes) / sizeof(*radio_routes); ++i)
+        ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &radio_routes[i]), TAG, "radio route");
+    if (recovery) return ESP_OK;
+#endif
     const httpd_uri_t routes[] = {
         {.uri = "/v1/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/v1/control", .method = HTTP_POST, .handler = control_post},
@@ -543,7 +600,9 @@ esp_err_t management_start(void)
         {.uri = "/v1/peer", .method = HTTP_PUT, .handler = peer_put},
 #if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
         {.uri = "/v1/rebind", .method = HTTP_PUT, .handler = rebind_put},
+#ifndef FABRIC_MG24_OTA
         {.uri = "/v1/challenge", .method = HTTP_GET, .handler = challenge_get},
+#endif
         {.uri = "/v1/update", .method = HTTP_PUT, .handler = update_put},
 #endif
     };

@@ -39,6 +39,18 @@ case "$profile" in
         ;;
 esac
 
+radio=OFF
+if [ -n "${FABRIC_MG24_SHA256:-}" ]; then
+    if [ "$public" != ON ] || [ -z "${FABRIC_OWNER_KEY:-}" ]; then
+        echo "MG24 maintenance requires u-public and an owner pin" >&2
+        exit 2
+    fi
+    mkdir -p "$build_dir"
+    (cd "$ZIGGURAT" && python3 -B firmware/silabs-rcp/verify-slzb-mg24-rcp.py \
+        --profile im48-u --sha256 "$FABRIC_MG24_SHA256" --ota-header "$build_dir/mg24_image.h")
+    radio=ON
+fi
+
 export IDF_PATH IDF_TOOLS_PATH CARGO_HOME
 export RUSTC="$ESP_RUST/bin/rustc"
 export RUSTDOC="$ESP_RUST/bin/rustdoc"
@@ -67,7 +79,7 @@ cp "$ZIGGURAT/firmware/glue/ziggurat_glue.cpp" "$OT_DST/src/ziggurat_glue.cpp"
 export IDF_PATH_FORCE=1  # Ubuntu sh cannot derive the path from BASH_SOURCE.
 . "$IDF_PATH/export.sh" >/dev/null
 cd "$HERE"
-idf.py -B "$build_dir" -D FABRIC_PUBLIC_AP="$public" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
+idf.py -B "$build_dir" -D FABRIC_PUBLIC_AP="$public" -D FABRIC_MG24_OTA="$radio" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
     -D SDKCONFIG="$sdkconfig" build
 idf.py -B "$build_dir" size
 shasum -a 256 "$build_dir"/ziggurat_*.bin "$build_dir"/ota_data_initial.bin "$build_dir"/bootloader/bootloader.bin \

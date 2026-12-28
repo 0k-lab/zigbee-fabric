@@ -36,6 +36,11 @@
 #include "ziggurat_glue.h"
 #include "secure_zloe.h"
 #include "management.h"
+#ifdef FABRIC_MG24_OTA
+#include "mg24.h"
+#include "esp_app_desc.h"
+#include "esp_system.h"
+#endif
 
 #if CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE
 #error "MG24 RCP lacks optional RxOnWhenIdle capability. Regenerate sdkconfig."
@@ -191,6 +196,13 @@ void app_main(void)
     }
 
     (void)start_ethernet();
+#ifdef FABRIC_MG24_OTA
+    if (!mg24_boot(esp_app_get_description()->app_elf_sha256, esp_reset_reason() == ESP_RST_SW)) {
+        ESP_LOGW(TAG, "MG24 recovery only: %s", mg24_status());
+        ESP_ERROR_CHECK(management_start(true));
+        return;
+    }
+#endif
 
     static esp_openthread_config_t config = {
         .netif_config = {0},
@@ -214,6 +226,15 @@ void app_main(void)
     if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
         abort();
     }
+#ifdef FABRIC_MG24_OTA
+    uint8_t eui[8];
+    otInstance *instance = esp_openthread_get_instance();
+    otPlatRadioGetIeeeEui64(instance, eui);
+    if (!mg24_identify(eui, otPlatRadioGetVersionString(instance))) {
+        esp_openthread_lock_release();
+        esp_restart(); // Durable CHECKING marker enters recovery on next boot.
+    }
+#endif
     ESP_LOGI(TAG, "OT locked, starting raw radio");
     ziggurat_glue_start();
     ESP_LOGI(TAG, "glue=%d radio=%d", ziggurat_glue_started(), otPlatRadioIsEnabled(esp_openthread_get_instance()));
@@ -227,7 +248,7 @@ void app_main(void)
              (unsigned)SLZB_UART_PORT, (unsigned long)baud, flow == UART_HW_FLOWCTRL_CTS_RTS);
     ESP_ERROR_CHECK(secure_zloe_start());
     ESP_LOGI(TAG, "transport ready");
-    ESP_ERROR_CHECK(management_start());
+    ESP_ERROR_CHECK(management_start(false));
     ESP_LOGI(TAG, "main stack minimum free=%u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     esp_openthread_lock_release();
 #if SLZB_BOARD_U
