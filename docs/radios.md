@@ -52,10 +52,16 @@ cd "$kit"
 ```
 
 **Full erase.** The included `fresh-u-public.bin` replaces all 16 MiB
-of the S3. Use it only for first installation over USB. It contains
-no owner pin, signed maintenance API, keys, MG24 firmware or network state.
-For signed OTA or peer changes, [build with your own public pin](../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards)
-before commissioning. Never put an owner private key in a release.
+of the S3. Use it only for first installation over USB. Choose the
+signing profile before commissioning. No kit includes MG24 firmware.
+
+- Standard lab kit from the draft workflow. No signed maintenance.
+- Experimental [project-signed kit](../firmware/esp32-slzb/README.md#project-signed-u-images).
+  Verify the USB signature and `slzb-u.ota` with a separately trusted
+  public pin and verifier before use. If a signed kit was expected,
+  stop on missing files or failed verification.
+- For private pilot OTA and peer changes, [build with your own public pin](../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards).
+  Never put a private key in a release.
 
 ### Prepare the MG24 application
 
@@ -125,7 +131,9 @@ Writing just the application on a stock S3 leaves incompatible data.
    Keep the chip in loader mode until the console is ready. Never send
    the merged file to stock OTA or use it on an enrolled AP.
 3. **First boot.** Start a private 115200 serial capture before reset.
-   Store `event=initial_management_token` securely. Verify W5500 DHCP
+   Store `event=initial_management_token` securely. For project-signed
+   kits also save `event=initial_update_secret` privately. Keep this
+   secret separate from the HTTP bearer. Verify W5500 DHCP
    and the reserved IP against the MAC. Check UART1 TX18, RX17, RTS14,
    CTS15 and the [status endpoint](../firmware/esp32-slzb/README.md#management-api).
    On a Spinel timeout, failed storage check or missing token, stop here.

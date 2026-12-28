@@ -1,6 +1,6 @@
 # Development status
 
-Updated 2026-12-28. The [Linux coordinator](adr/0009-coordinator-placement.md)
+Updated 2026-12-29. The [Linux coordinator](adr/0009-coordinator-placement.md)
 remains the active design. **Both [pilot APs](hardware.md) are responding.**
 After the [December 24 power outage](evidence/stability.md#december-24-power-loss),
 the coordinator and SLZB resumed traffic. The [Slot 2 supervisor](evidence/hub-restart.md#december-24-blocked-start)
@@ -285,6 +285,7 @@ does not verify first boot with a separate Trust Center EUI.
 | Radio coverage | [Both APs listed both plugs at 255](evidence/stability.md#december-25-bidirectional-lqi). Compare router-side LQI per AP. The strongest neighbor may differ from the active next hop. The [isolation and restart test](hardware.md#next-hardware-test) remains open. |
 | Parent change | [One physical sensor](evidence/stability.md#sensor-parent-change) changed parents after relocation. Check the [return trip](hardware.md#sleepy-device-return-trip), delivery gap and former parent expiry. The former AP still listed the child immediately after [all 64 forced moves](evidence/scale.md#readiness-and-return-path). |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
+| Release signing | [Project signatures and local approval](adr/0013-release-signing.md) passed [host checks](evidence/update.md#project-signature-rehearsal). Establish signing custody, an independent pin channel and fresh-board evidence before shipping a signed kit. The hosted draft still uses the plain kit. The [alternative MG24 image](evidence/esp-port.md#candidate-third-party-mg24-rcp) has offline checks only. |
 | AP maintenance | Both December 28 S3 uploads lost their HTTP replies. The [bounded close](evidence/update.md#restart-reply) passed loopback and awaits a hardware update from the new handler. Verify the running ELF and boot slot before considering a retry. [Radio status](evidence/update.md#paired-s3-update-on-an-enrolled-u) worked on hardware. MG24 transfer and interruption recovery still need an isolated hardware trial. No automatic rollback. |
 | Hub reuse | The [new supervisor](evidence/hub-restart.md#recovery-after-a-new-boot) recovered on one [physical reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers). Verify storage durability and a single MQTT publisher per base topic across reboots. A restored disk can contain stale leases. |
 | Failover | [Faster detection](#ethernet-failover) may mistake congestion for a failed AP. The [AP itself replied over Zigbee](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption). Verify child delivery and the limits of isolated coverage. A host outage still takes the sole coordinator offline. |
@@ -301,7 +302,7 @@ loss and keep incomplete samples visible. Site details stay private.
 
 The [Linux jobs and kit tests](https://github.com/0k-lab/zigbee-fabric/actions/runs/52391784850)
 and [S3 builds](https://github.com/0k-lab/zigbee-fabric/actions/runs/52391784806)
-passed at `19a46e7`. The [draft workflow](../tools/README.md#linux-alpha-archives)
+passed at `19a46e7`. The [Linux](https://github.com/0k-lab/zigbee-fabric/actions/runs/52396160396) and [ESP32-S3](https://github.com/0k-lab/zigbee-fabric/actions/runs/52396160277) jobs also passed at `c812dce`. The [draft workflow](../tools/README.md#linux-alpha-archives)
 now requires the separate blank-state U archive. A real tag-to-draft run
 remains unverified. Inspect both Linux packages, the U kit, project
 archive, four client source archives and SHA256SUMS before publication.

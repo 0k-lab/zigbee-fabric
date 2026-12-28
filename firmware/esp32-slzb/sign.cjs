@@ -13,14 +13,18 @@ function publicPin(key) {
         Buffer.from(jwk.y,"base64url")]).toString("hex");
 }
 
-function checkImage(data, pin) {
+function checkU(data, marker) {
     assert(data.length >= 320 && data.length <= 1536*1024 && data[0] === 0xe9 &&
         data[3] >> 4 === 4 && data.readUInt16LE(12) === 9 && data[23] === 1 &&
         data.readUInt32LE(32) === 0xabcd5432 &&
         data.subarray(80,104).equals(Buffer.from("ziggurat_slzb_esp32s3_u\0")) &&
-        data.includes(Buffer.from("ZBF-U-v1:" + pin + "\0")) &&
+        data.includes(Buffer.from(marker + "\0")) &&
         sha(data.subarray(0,-32)).equals(data.subarray(-32)), "Invalid U image or wrong owner pin");
     return data.subarray(176,208);
+}
+
+function checkImage(data, pin) {
+    return checkU(data, "ZBF-U-v1:" + pin);
 }
 
 function sign(key, challenge, mac, current, operation, input, address) {
@@ -56,11 +60,15 @@ function sign(key, challenge, mac, current, operation, input, address) {
     return Buffer.concat([crypto.sign("sha256",message,{key,dsaEncoding:"ieee-p1363"}),body]);
 }
 
-if (require.main === module) {
-    const [op,path,challenge,mac,current,input,out,address] = process.argv.slice(2);
+function privateFile(path) {
     const meta = fs.lstatSync(path);
     assert(meta.isFile() && meta.uid === process.getuid() && !(meta.mode & 0o077), "Private key permissions");
-    const key = crypto.createPrivateKey(fs.readFileSync(path));
+    return fs.readFileSync(path);
+}
+
+if (require.main === module) {
+    const [op,path,challenge,mac,current,input,out,address] = process.argv.slice(2);
+    const key = crypto.createPrivateKey(privateFile(path));
     if (op === "pin") {
         console.log(publicPin(key));
     } else {
@@ -69,4 +77,4 @@ if (require.main === module) {
         fs.writeFileSync(out,body,{mode:0o600,flag:"wx"});
     }
 }
-module.exports = {sign,publicPin,checkImage};
+module.exports = {sign,publicPin,checkImage,checkU,privateFile};

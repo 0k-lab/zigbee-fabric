@@ -1,5 +1,5 @@
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
 #include "owner.h"
+#ifdef FABRIC_SIGNED_MAINTENANCE
 #include <string.h>
 #include "esp_ota_ops.h"
 #include "mbedtls/sha256.h"

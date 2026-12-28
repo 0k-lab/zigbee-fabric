@@ -15,6 +15,11 @@ if(NOT "${FABRIC_OWNER_KEY}" STREQUAL "")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY}")
 endif()
 
+if(NOT "${FABRIC_RELEASE_KEY}" STREQUAL "")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        FABRIC_RELEASE_KEY="${FABRIC_RELEASE_KEY}" FABRIC_RELEASE_BUILD="${FABRIC_RELEASE_BUILD}")
+endif()
+
 if(FABRIC_MG24_OTA)
     if(NOT FABRIC_PUBLIC_AP OR "${FABRIC_OWNER_KEY}" STREQUAL "")
         message(FATAL_ERROR "MG24 OTA requires an owner-pinned public U build")

@@ -286,3 +286,45 @@ capture the response status, body and connection close. Independently
 verify ELF, both offsets, peer, advancing counters and traffic after
 boot. The first upload *to* such a build still uses the old HTTP handler.
 Never retry solely because the connection closed early.
+
+## Project signature rehearsal
+
+2026-12-29, Darwin 27.3 arm64, based on `c812dce`. Node 24.13.0,
+ESP-IDF 5.5.6 (`880a203ae603d08a94d06aa01e0d6761958e5e9e`),
+Xtensa Rust 1.100.0.0, esptool 4.14.0 and the IDF Mbed TLS library
+for host tests. Ran from a separate source tree with
+`ZIGGURAT_GIT_VERSION=c812dce-lab` and `SOURCE_DATE_EPOCH=1797120000`.
+The [firmware job](../../.github/workflows/firmware.yml) uses the same
+sequence with its own disposable keys.
+
+```sh
+unset FABRIC_RELEASE_KEY FABRIC_RELEASE_BUILD FABRIC_OWNER_KEY FABRIC_MG24_SHA256
+sh firmware/esp32-slzb/test-host.sh
+node firmware/esp32-slzb/tests/test-owner.cjs --build-public
+node firmware/esp32-slzb/tests/test-release.cjs --build-public
+sh firmware/esp32-slzb/build.sh u-public
+python tools/package-slzb-u.py
+```
+
+After each of the two signed builds, the plain packager also ran and
+refused the configured key. The [release test](../../firmware/esp32-slzb/tests/test-release.cjs)
+used a private temporary directory for the signed kit. It verified the
+application inside the merged image and the two separate signatures.
+The [host C verifier](../../firmware/esp32-slzb/tests/test_release.c)
+accepted the signed Xtensa application as an update from a simulated
+earlier build and rejected replay, expiry, other secrets, altered
+challenge, altered signatures and changed bytes. A synthetic identical
+build number was refused with both proofs valid. A wrong project
+signature was refused with a valid install approval. The previous
+owner-pinned update and failure tests passed separately.
+
+The wire body is a 32-byte HMAC-SHA256 tag, 64-byte P1363 ECDSA P-256
+signature and raw U app. The project signs the raw app using SHA-256.
+The approval input is ASCII `ZigbeeFabric-Install-U-v1` without a NUL,
+the 70-byte challenge above and SHA-256 of the app. The version is
+`zbf-u-` followed by eight decimal digits in the IDF app descriptor.
+The USB signature covers the complete 16 MiB file. Its trust anchor
+must be obtained independently. These tests establish host interoperability
+and target compilation only. No permanent keys, eFuses or physical APs
+were involved. Test the serial credentials, NVS persistence, HTTP path,
+power loss and post-boot traffic on a fresh isolated board before deployment.

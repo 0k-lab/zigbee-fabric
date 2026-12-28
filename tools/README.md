@@ -58,6 +58,10 @@ rebuilds with both owner and radio options cleared. From the same IDF
 environment run `python tools/package-slzb-u.py` after the clean
 `u-public` build. It verifies the merge, screens both link maps and
 collects notices and the local MG24 build recipe. No key or GBL is needed.
+A separate [project signing rehearsal](../firmware/esp32-slzb/README.md#project-signed-u-images)
+uses an ephemeral key and verifies the OTA and fresh image in a temporary
+directory. Keep that output out of the ordinary release path. The draft
+still uses the plain kit until a production signing process is configured.
 Pushing a tag such as `v0.1.0-alpha.1` collects both Linux packages,
 `zigbee-fabric-slzb-06mg24u.tar.gz`,
 [project and client sources](package-sources.sh) and SHA-256 manifest into

@@ -37,8 +37,9 @@ broker. Start the host on native Linux with Compose or in a
 AP separately. The [alpha release workflow](.github/workflows/linux.yml)
 prepares two Linux archives and a [U r1.73 kit](docs/radios.md#download-the-s3-image)
 with a ready-to-flash ESP32-S3 image for blank installations. The kit
-builds the MG24 application locally with the vendor tools. Signed OTA
-requires a separate S3 build with the owner's public key. This [first boot](docs/evidence/esp-port.md#fresh-slzb-u)
+builds the MG24 application locally with the vendor tools. The standard kit
+has no OTA. The [experimental signed profile](docs/adr/0013-release-signing.md)
+supports one project-signed S3 update for multiple APs. This [first boot](docs/evidence/esp-port.md#fresh-slzb-u)
 has passed host tests and still needs a physical trial.
 
 ## Known issues

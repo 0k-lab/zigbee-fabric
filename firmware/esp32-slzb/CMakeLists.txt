@@ -15,6 +15,18 @@ idf_build_set_property(COMPILE_DEFINITIONS
 idf_build_set_property(COMPILE_DEFINITIONS
     "-DOPENTHREAD_RADIO=0" APPEND)
 
+if(NOT "${FABRIC_RELEASE_KEY}" STREQUAL "" OR NOT "${FABRIC_RELEASE_BUILD}" STREQUAL "")
+    string(LENGTH "${FABRIC_RELEASE_KEY}" pin_length)
+    string(LENGTH "${FABRIC_RELEASE_BUILD}" build_length)
+    if(NOT FABRIC_PUBLIC_AP OR NOT "${FABRIC_OWNER_KEY}" STREQUAL "" OR FABRIC_MG24_OTA
+       OR NOT pin_length EQUAL 130 OR NOT FABRIC_RELEASE_KEY MATCHES "^04[0-9a-f]+$"
+       OR NOT build_length EQUAL 8 OR NOT FABRIC_RELEASE_BUILD MATCHES "^[0-9]+$"
+       OR FABRIC_RELEASE_BUILD STREQUAL "00000000")
+        message(FATAL_ERROR "Release requires u-public, a P-256 pin, eight-digit build number and no owner or MG24 inputs")
+    endif()
+    set(PROJECT_VER "zbf-u-${FABRIC_RELEASE_BUILD}")
+endif()
+
 if(FABRIC_PUBLIC_AP)
     if(NOT "$ENV{SLZB_BOARD_U}" STREQUAL "1")
         message(FATAL_ERROR "Public AP requires the ESP32-S3 U profile")

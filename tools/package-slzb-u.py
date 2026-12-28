@@ -1,4 +1,5 @@
 """Package only a blank-state public U image and an offline MG24 build recipe."""
+import argparse
 from pathlib import Path
 import os
 import re
@@ -8,14 +9,24 @@ import sys
 import tempfile
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--signed", nargs=2, metavar=("PUBLIC_PIN", "SIGNATURE_DIR"),
+                    help="Verify offline project signatures and package beside the signatures")
+args = parser.parse_args()
+pin = ""
+if args.signed:
+    pin, directory = args.signed
+    if not re.fullmatch("04[0-9a-f]{128}", pin):
+        parser.error("Expected trusted P-256 pin")
 build = Path("firmware/esp32-slzb/build-u-public")
 idf = Path(os.environ["IDF_PATH"])
 rust = Path(os.environ["ESP_RUST"])
 tools = Path(os.environ["IDF_TOOLS_PATH"])
 name = "zigbee-fabric-slzb-06mg24u"
-release = Path("build/release")
+release = Path(directory) if pin else Path("build/release")
 cache = (build / "CMakeCache.txt").read_text().splitlines()
-for option, value in (("FABRIC_PUBLIC_AP", "ON"), ("FABRIC_OWNER_KEY", ""), ("FABRIC_MG24_OTA", "OFF")):
+for option, value in (("FABRIC_PUBLIC_AP", "ON"), ("FABRIC_OWNER_KEY", ""),
+                      ("FABRIC_MG24_OTA", "OFF"), ("FABRIC_RELEASE_KEY", pin)):
     if not any(re.fullmatch(rf"{option}:\w+={value}", line) for line in cache):
         sys.exit(f"Unsafe or missing {option}")
 
@@ -40,8 +51,11 @@ if linked - reviewed or not {"esp_public", "openthread", "main"} <= linked:
 subprocess.run([sys.executable, "firmware/esp32-slzb/fresh-image.py"], check=True)
 image = build / "fresh-u-public.bin"
 data = image.read_bytes()
+for marker in (b"ZBF-RELEASE-U-v1:", b"/v1/update", b"/v1/challenge"):
+    if (marker in data) != bool(pin):
+        sys.exit("Unexpected release maintenance configuration")
 if b"/v1/backbone-key" not in data or any(marker in data for marker in (
-        b"ZBF-U-v1:", b"/v1/update", b"/v1/radio", b"/v1/challenge", b"/v1/rebind",
+        b"ZBF-U-v1:", b"/v1/radio", b"/v1/rebind",
         b"/Users/", b"/home/", os.fsencode(Path.cwd()) + b"/")):
     sys.exit("Unexpected maintenance feature, missing provisioning or local build path")
 
@@ -52,6 +66,14 @@ with tempfile.TemporaryDirectory(dir=release) as tmp:
     notices.mkdir(parents=True)
     for src in (image, Path("LICENSE"), Path("NOTICE")):
         shutil.copyfile(src, kit / src.name)
+    if pin:
+        ota, sig = "slzb-u.ota", image.name + ".sig"
+        for filename in (ota, sig):
+            shutil.copyfile(Path(directory) / filename, kit / filename)
+        subprocess.run(["node", "firmware/esp32-slzb/release.cjs", "verify",
+                        pin, kit / ota, kit / image.name, kit / sig], check=True)
+        for script in ("sign.cjs", "release.cjs"):
+            shutil.copyfile(Path("firmware/esp32-slzb") / script, kit / script)
     recipe = kit / "mg24"
     recipe.mkdir()
     for src in ("build-im48-u.sh", "stage-slzb-mg24-rcp.py", "verify-slzb-mg24-rcp.py",

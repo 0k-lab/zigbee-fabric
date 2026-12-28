@@ -13,7 +13,7 @@ UART at 460800 8N1 with RTS/CTS. Choose a profile before building.
 | `non-u` | Classic ESP32, LAN8720, 115200 8N1 without flow control | Original stack, build checks only |
 
 The [U release kit](../../docs/radios.md#download-the-s3-image) supplies the
-full blank-state USB image without signed maintenance. Install the
+full blank-state USB image. Check its signing profile before use. Install the
 MG24 application first and use `u-public` directly on the S3. The
 [first-boot tests](../../docs/evidence/esp-port.md#fresh-slzb-u) use
 simulated storage.
@@ -124,6 +124,79 @@ The API intentionally exposes no polished UI. NVS encryption, secure boot,
 flash encryption, eFuse state, TLS termination and protected first-token
 capture are hardware/provisioning acceptance items; bearer authentication does
 not provide confidentiality on an untrusted management LAN.
+
+## Project-signed U images
+
+Experimental, fresh `u-public` only. See [ADR 0013](../../docs/adr/0013-release-signing.md).
+Use one project P-256 key for the release line. Developers can substitute
+their own pair. The private key stays outside the checkout, mode 0600,
+on a trusted offline signing host. No permanent key ships in this tree.
+
+### Maintainer
+
+On the signing host derive the public pin once with
+`node firmware/esp32-slzb/sign.cjs pin "$key"`. Publish it through a trusted
+channel. In a clean checkout set `pin` to that public value. Choose the
+next unused eight-digit build number for this key. Never reuse a number.
+Run from the repository root in the build environment above.
+
+```sh
+unset FABRIC_OWNER_KEY FABRIC_MG24_SHA256
+ap=firmware/esp32-slzb
+dir="$ap/build-u-public"
+FABRIC_RELEASE_KEY="$pin" FABRIC_RELEASE_BUILD=00000002 sh "$ap/build.sh" u-public
+python "$ap/fresh-image.py"
+```
+
+Review the source, build provenance, board, flash layout and both binary
+digests before signing. Transfer the exact application and fresh image to
+the signing host. Use a new private output directory. Return only the
+resulting OTA file and USB signature to the build machine.
+
+```sh
+node "$ap/release.cjs" sign "$key" "$dir/ziggurat_slzb_esp32s3_u.bin" "$dir/fresh-u-public.bin" "$out"
+python tools/package-slzb-u.py --signed "$pin" "$out"
+```
+
+The second command runs on the build machine, re-merges the image,
+verifies both signatures and the exact embedded app, then creates the
+archive beside the signatures. Keep the key outside the output directory.
+Only distribute the verified archive with an updated SHA256SUMS.
+The normal CI draft still contains the unsigned lab kit. The production
+signer is deliberately absent from CI.
+
+### Operator
+
+Obtain the trusted public pin and the verifier scripts from a separately
+trusted source. From the extracted signed kit, use Node 24 with `verifier`
+pointing to that trusted copy of `release.cjs` beside `sign.cjs`.
+
+```sh
+node "$verifier" verify "$pin" slzb-u.ota fresh-u-public.bin fresh-u-public.bin.sig
+```
+
+Record the printed target build and ELF. For a first USB install, follow
+the [radio guide](../../docs/radios.md) and save the two first-boot console
+values privately. Only the management token is an HTTP bearer. Save the
+64 lowercase hex characters from `initial_update_secret` in a separate
+file owned by the operator with mode 0600. Never send this file to the AP.
+
+For an authorized OTA trial on a running **release-profile** AP, record
+the known Ethernet MAC, current ELF and eight-digit build from
+`GET /v1/status` under `release_update`. Verify the running and selected
+offsets match, available PSRAM exceeds the OTA size plus 32 bytes and
+USB recovery is available. Close admission. Follow the stopped-router
+and challenge steps below. Use the current ELF, not the target ELF.
+
+```sh
+node "$verifier" approve "$pin" slzb-u.ota "$secret_file" "$challenge" "$mac" "$elf" "$build" "$request"
+```
+
+Submit only the resulting request to the authenticated `PUT /v1/update`
+within the 60-second window. Check the new build, ELF, both slot offsets,
+counter reservations and actual traffic after restart. Never retry an
+ambiguous write blindly. The USB file erases the entire flash. Keep it
+away from enrolled APs. This profile cannot update MG24 or rebind a peer.
 
 ## Optional signed maintenance on U boards
 

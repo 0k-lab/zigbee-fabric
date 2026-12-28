@@ -21,15 +21,18 @@
 
 #include "secure_zloe.h"
 #include "ziggurat.h"
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#include "owner.h"
+#ifdef FABRIC_SIGNED_MAINTENANCE
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "owner.h"
 #include "lwip/sockets.h"
 #include "restart_reply.h"
+#ifdef FABRIC_RELEASE_KEY
+#include "mbedtls/platform_util.h"
+#endif
 #ifdef FABRIC_MG24_OTA
 #include "mg24.h"
 #endif
@@ -45,7 +48,14 @@ typedef struct {
 extern QueueHandle_t ziggurat_control_queue(void);
 
 static const char *TAG = "zig-mgmt";
+#ifdef FABRIC_RELEASE_KEY
+// Store both credentials atomically. Only the first half is ever a bearer.
+static uint8_t s_token[32 + 32];
+#define UPDATE_STATUS "release_update"
+#else
 static uint8_t s_token[32];
+#define UPDATE_STATUS "owner_update"
+#endif
 static char s_token_hex[65];
 static SemaphoreHandle_t s_control_lock;
 static bool s_recovery;
@@ -132,7 +142,7 @@ static esp_err_t status_get(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "UART unavailable");
     }
     char response[1024];
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
     char elf[65];
     uint32_t running_offset, boot_offset;
     owner_app_offsets(&running_offset, &boot_offset);
@@ -141,8 +151,12 @@ static esp_err_t status_get(httpd_req_t *req)
     int n = snprintf(response, sizeof(response),
         "{\"schema\":1,\"role\":\"%s\",\"started\":%s,"
         "\"startup_block\":%s%s%s,\"nwk_reserved_through\":%lu,\"aps_reserved_through\":%lu,"
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
-        "\"owner_update\":{\"elf_sha256\":\"%s\",\"largest_psram\":%u,"
+#ifdef FABRIC_SIGNED_MAINTENANCE
+        "\"" UPDATE_STATUS "\":{"
+#ifdef FABRIC_RELEASE_KEY
+        "\"build\":\"" FABRIC_RELEASE_BUILD "\","
+#endif
+        "\"elf_sha256\":\"%s\",\"largest_psram\":%u,"
         "\"running_offset\":%lu,\"boot_offset\":%lu},"
 #endif
         "\"spinel\":{\"uart\":%u,\"baud\":%lu,\"hardware_flow_control\":%s},"
@@ -155,7 +169,7 @@ static esp_err_t status_get(httpd_req_t *req)
         started ? "true" : "false",
         blocked ? "\"" : "", blocked ? blocked : "null", blocked ? "\"" : "",
         (unsigned long)nwk, (unsigned long)aps,
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
         elf, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
         (unsigned long)running_offset, (unsigned long)boot_offset,
 #endif
@@ -298,7 +312,7 @@ static esp_err_t peer_put(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"configured\":true}");
 }
 
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
 // Synchronous handlers execute serially on the HTTP server task. A blank
 // board and an unsuccessful shutdown must never open a maintenance window.
 static int64_t s_maintenance_until;
@@ -392,7 +406,7 @@ static esp_err_t update_put(httpd_req_t *req)
         return ESP_FAIL;
     }
     size_t total = req->content_len;
-    if (!maintenance_ready() || total < 64 + 320 || total > 64 + OWNER_IMAGE_MAX) {
+    if (!maintenance_ready() || total < UPDATE_PREFIX + 320 || total > UPDATE_PREFIX + OWNER_IMAGE_MAX) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "update unavailable");
         return ESP_FAIL;
     }
@@ -409,15 +423,22 @@ static esp_err_t update_put(httpd_req_t *req)
         }
         received += (size_t)n;
     }
+    uint8_t *image = body + UPDATE_PREFIX;
+    size_t len = total - UPDATE_PREFIX;
     if (received != total || !maintenance_ready() ||
-        !owner_approve_image(body + 64, total - 64, body) || !maintenance_ready()) {
+#ifdef FABRIC_RELEASE_KEY
+        !release_approve_image(image, len, body, s_token + 32) ||
+#else
+        !owner_approve_image(image, len, body) ||
+#endif
+        !maintenance_ready()) {
         owner_cancel();
         free(body);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "update rejected");
         return ESP_FAIL;
     }
     s_maintenance_until = 0;
-    bool installed = install_inactive_app(body + 64, total - 64);
+    bool installed = install_inactive_app(image, len);
     free(body);
     if (!installed) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "check boot selector");
@@ -425,6 +446,7 @@ static esp_err_t update_put(httpd_req_t *req)
     return respond_and_restart(req, true);
 }
 
+#ifdef FABRIC_OWNER_KEY
 static esp_err_t rebind_put(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -463,6 +485,7 @@ static esp_err_t rebind_put(httpd_req_t *req)
     return respond_and_restart(req, committed);
 }
 #endif
+#endif
 
 static esp_err_t control_post(httpd_req_t *req)
 {
@@ -493,7 +516,7 @@ static esp_err_t control_post(httpd_req_t *req)
         xSemaphoreGive(s_control_lock);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OT busy");
     }
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
     s_maintenance_until = 0;
     owner_cancel();
     uint8_t role;
@@ -535,7 +558,7 @@ static esp_err_t control_post(httpd_req_t *req)
             break;
         }
         if (type == 1) {
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
             if (shutdown && frame.len == 4 && frame.data[3] == 0) {
                 s_maintenance_until = esp_timer_get_time() + 60000000;
             }
@@ -571,9 +594,15 @@ static esp_err_t load_token(void)
     if (nvs != 0) {
         nvs_close(nvs);
     }
-    to_hex(s_token, sizeof(s_token), s_token_hex);
+    to_hex(s_token, 32, s_token_hex);
     if (created) {
         ESP_LOGW(TAG, "event=initial_management_token token=%s store_off_device=true", s_token_hex);
+#ifdef FABRIC_RELEASE_KEY
+        char secret[65];
+        to_hex(s_token + 32, 32, secret);
+        ESP_LOGW(TAG, "event=initial_update_secret secret=%s store_off_device=true", secret);
+        mbedtls_platform_zeroize(secret, sizeof(secret));
+#endif
     }
     return err;
 }
@@ -592,7 +621,7 @@ esp_err_t management_start(bool recovery)
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.stack_size = 6144;
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
     config.stack_size = 12288;
 #endif
     config.max_uri_handlers = 9;
@@ -613,8 +642,10 @@ esp_err_t management_start(bool recovery)
         {.uri = "/v1/control", .method = HTTP_POST, .handler = control_post},
         {.uri = "/v1/backbone-key", .method = HTTP_PUT, .handler = backbone_key_put},
         {.uri = "/v1/peer", .method = HTTP_PUT, .handler = peer_put},
-#if SLZB_BOARD_U && defined(FABRIC_OWNER_KEY)
+#ifdef FABRIC_SIGNED_MAINTENANCE
+#ifdef FABRIC_OWNER_KEY
         {.uri = "/v1/rebind", .method = HTTP_PUT, .handler = rebind_put},
+#endif
 #ifndef FABRIC_MG24_OTA
         {.uri = "/v1/challenge", .method = HTTP_GET, .handler = challenge_get},
 #endif

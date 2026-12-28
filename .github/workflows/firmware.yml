@@ -67,10 +67,16 @@ jobs:
           cmake -S "$tls" -B "$RUNNER_TEMP/tls" -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DGEN_FILES=OFF
           cmake --build "$RUNNER_TEMP/tls" --target mbedcrypto --parallel 4
           export MBEDTLS_INCLUDE="$tls/include" MBEDCRYPTO_LIB="$RUNNER_TEMP/tls/library/libmbedcrypto.a"
-          unset FABRIC_OWNER_KEY FABRIC_MG24_SHA256
+          unset FABRIC_OWNER_KEY FABRIC_MG24_SHA256 FABRIC_RELEASE_KEY FABRIC_RELEASE_BUILD
           CARGO_NET_OFFLINE=false node firmware/esp32-slzb/tests/test-owner.cjs --build-public
           if python tools/package-slzb-u.py; then
             echo 'Disposable owner image passed the release guard' >&2
+            exit 1
+          fi
+          # The test signs with a throwaway key and packages only in its temporary directory.
+          node firmware/esp32-slzb/tests/test-release.cjs --build-public
+          if python tools/package-slzb-u.py; then
+            echo 'Disposable project image passed the release guard' >&2
             exit 1
           fi
           sh firmware/esp32-slzb/build.sh u-public

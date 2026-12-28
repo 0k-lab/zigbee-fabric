@@ -13,6 +13,7 @@ ap=firmware/esp32-slzb
 sh "$ap/tests/build-peer.sh" "$ZLS2_PEER"
 sh "$ap/test-host.sh"
 node "$ap/tests/test-owner.cjs"
+node "$ap/tests/test-release.cjs"
 cargo build --offline --locked -p ziggurat-server --bin ziggurat --bin zloe-provision
 cargo test --workspace --all-targets --locked --offline --no-fail-fast -- \
     --include-ignored --skip mdns_discovery --test-threads=1

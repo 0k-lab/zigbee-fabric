@@ -81,7 +81,8 @@ cp "$ZIGGURAT/firmware/glue/ziggurat_glue.cpp" "$OT_DST/src/ziggurat_glue.cpp"
 export IDF_PATH_FORCE=1  # Ubuntu sh cannot derive the path from BASH_SOURCE.
 . "$IDF_PATH/export.sh" >/dev/null
 cd "$HERE"
-idf.py -B "$build_dir" -D FABRIC_PUBLIC_AP="$public" -D FABRIC_MG24_OTA="$radio" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
+idf.py -B "$build_dir" -D FABRIC_PUBLIC_AP="$public" -D FABRIC_MG24_OTA="$radio" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D FABRIC_RELEASE_KEY="${FABRIC_RELEASE_KEY:-}" \
+    -D FABRIC_RELEASE_BUILD="${FABRIC_RELEASE_BUILD:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
     -D SDKCONFIG="$sdkconfig" build
 idf.py -B "$build_dir" size
 shasum -a 256 "$build_dir"/ziggurat_*.bin "$build_dir"/ota_data_initial.bin "$build_dir"/bootloader/bootloader.bin \
