@@ -60,6 +60,40 @@ test("observer rotation, incomplete lines, LQI zero, invalidation and AP changes
     assert(!JSON.stringify(journal.stats).includes("private"));
 });
 
+test("AP packet gaps and missed surveys are independent of monitoring gaps",()=>{
+    const s=new Journal().stats;
+    function write(sec,event,data={}) {
+        s.record({event,point,utc:new Date(sec*1000).toISOString(),...data});
+    }
+    write(0,"heartbeat");
+    write(1,"ingress");
+    write(2,"table_first_failure");
+    write(3,"table",{ms:12});
+    write(300,"heartbeat");
+    write(301,"table_unavailable");
+    write(302,"table_unavailable");
+    write(303,"table_unavailable",{point:id});
+    write(331,"ingress");
+    write(600,"heartbeat");
+    write(601,"table",{ms:23});
+    write(672,"ingress");
+    assert.deepEqual(s.activity.map(e=>e.event),["ap_table_missed","ap_table_restored","ap_packets_resumed"]);
+    assert.equal(s.activity.at(-1).seconds,341);
+    assert(s.activity.every(e=>e.id===point));
+    write(700,"gap");
+    write(900,"heartbeat");
+    write(1010,"ingress");
+    write(1500,"heartbeat");
+    write(1501,"ingress");
+    write(1502,"access_points",{points:[]});
+    write(1800,"heartbeat");
+    write(1801,"access_points",{points:[point]});
+    write(1900,"ingress");
+    assert.equal(s.activity.length,4);
+    assert.equal(s.activity.at(-1).event,"gap");
+    assert.equal(s.ingress[point].count,6);
+});
+
 test("read-only HTTP, live updates and MQTT inventory on a nested topic", {timeout:15000}, async t=>{
     const root=directory(t);
     const broker=await Aedes.createBroker();

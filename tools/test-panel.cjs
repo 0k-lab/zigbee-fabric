@@ -74,6 +74,16 @@ for (const engine of [chromium,webkit]) test(engine.name()+" Fabric overview",as
     await publish(devices[1].friendly_name+"/availability",{state:"offline"});
     await page.getByText("Devices offline",{exact:true}).waitFor();
     await mobile.getByText("Є пристрої офлайн",{exact:true}).waitFor();
+    for (const p of pages) {
+        await p.locator("#notice .jump").click();
+        await p.locator(".reason").filter({hasText:p===page?"battery":"батарею"}).waitFor();
+        assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
+    write("table_unavailable",{point:points[0]});
+    await page.getByText("Neighbor survey missed",{exact:true}).waitFor();
+    write("table",{point:points[0],ms:19});
+    await mobile.getByText("Таблиця сусідів знову доступна",{exact:true}).waitFor();
+    await page.locator("#stations").getByText("Receiving",{exact:true}).first().waitFor();
     if (process.env.PANEL_SCREENSHOTS && engine===chromium) {
         for (const p of pages) await p.screenshot({path:path.join(process.env.PANEL_SCREENSHOTS,p.viewportSize().width+".png"),fullPage:true});
     }
@@ -81,6 +91,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+" Fabric overview",as
     await page.getByText("Check AP · 00003c",{exact:true}).waitFor();
     write("table",{point:"ap_abc000000000003c",ms:17});
     await page.locator("#headline").getByText("Check Ethernet",{exact:true}).waitFor();
+    await page.getByText("Table only",{exact:true}).waitFor();
     write("ingress",{point:"ap_abc000000000003c"});
     await page.getByText("Devices offline",{exact:true}).waitFor();
     write("interrupted");

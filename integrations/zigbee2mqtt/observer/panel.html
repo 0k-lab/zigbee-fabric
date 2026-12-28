@@ -34,6 +34,7 @@ section{background:white;border:1px solid var(--line);border-radius:17px;min-wid
 .device:focus-visible{outline-offset:-3px}.more{color:#607e7d;font-size:18px;line-height:1}
 .detail{padding:12px 21px 20px;background:#f4f9f8;overflow-wrap:anywhere}
 .detail-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-bottom:14px}.detail small{display:block;margin-bottom:4px}.detail p{font-size:13px;color:var(--dim)}
+.detail .reason{margin-bottom:14px;padding:10px 12px;background:#fff7e9;color:#814315;border-radius:8px;font-size:14px}
 .empty{padding:24px 21px;color:var(--dim)}footer{margin:16px 4px}footer p{margin-top:5px}summary{font-weight:600}
 #list .mobile{display:none}.plain{padding:0;border:0;font-size:13px;font-weight:600;color:var(--green)}
 @media(max-width:810px){.split{grid-template-columns:1fr}.metrics small{margin-left:0}.detail-grid{grid-template-columns:repeat(2,1fr)}.device,.tablehead{grid-template-columns:minmax(150px,1.5fr) 90px 85px 1fr 20px}.device .role,.tablehead .role{display:none}.heading{gap:10px}}
@@ -59,7 +60,7 @@ section{background:white;border:1px solid var(--line);border-radius:17px;min-wid
 <div class="tablehead"><span data-en="Name">Назва</span><span data-en="Status">Стан</span><span class="role" data-en="Type">Тип</span><span data-en="Next hop">Наступний вузол</span><span data-en="Last frame">Останній кадр</span></div><div id="list"></div></section>
 <footer><details><summary data-en="About this data">Як читати ці дані</summary>
 <p data-en="The page receives live events as they are observed. Neighbor surveys run about every five minutes. Updates are grouped by second. If the stream drops, the page checks for summaries automatically. Refreshing does not start a radio scan. Zigbee2MQTT supplies device availability. Sleeping sensors may stay quiet for long periods.">Події з’являються, щойно система їх бачить. Таблиці сусідів опитуються приблизно раз на п’ять хвилин. Оновлення групуються щосекунди. Якщо потік перерветься, сторінка автоматично перевірятиме зведення. Кнопка оновлення не запускає радіоскан. Стан пристроїв береться з Zigbee2MQTT. Сплячий датчик може довго мовчати.</p>
-<p data-en="Each AP&#x27;s share of incoming packets includes retries and control traffic before deduplication. A table reply can travel over Zigbee even if Ethernet is down.">Значення біля точок показують частки вхідних пакетів до усунення дублікатів, включно з повторами й службовими пакетами. Відповідь на запит таблиці може прийти через Zigbee навіть без Ethernet.</p>
+<p data-en="Each AP&#x27;s share of incoming packets includes retries and control traffic before deduplication. The history shows gaps over 330 seconds between packets during continuous monitoring. Quiet traffic alone cannot confirm an outage. A table reply can travel over Zigbee even if Ethernet is down.">Значення біля точок показують частки вхідних пакетів до усунення дублікатів, включно з повторами й службовими пакетами. Історія показує паузи між пакетами понад 330 секунд за безперервного спостереження. Сама тиша не доводить обриву. Відповідь на запит таблиці може прийти через Zigbee навіть без Ethernet.</p>
 <p data-en="Next hop shows the first hop of the last known route from the coordinator. The parent and receiving AP may differ. A dash indicates no current observation. Times show when an event was observed, in your local time.">Наступний вузол — останній відомий маршрут від координатора. Батьківський вузол і точка прийому можуть відрізнятися. Прочерк означає відсутність актуального спостереження. Події позначено часом спостереження. Час місцевий.</p>
 </details></footer>
 </main>
@@ -84,7 +85,11 @@ function localize(){
  for(const [el,uk] of labels)el.textContent=tr(uk,el.dataset.en)
  for(const [el,key,uk] of attributes)el.setAttribute(key,tr(uk,el.getAttribute('data-'+key)))
  roles={router:tr('Роутер',"Router"),end:tr('Кінцевий',"End device"),unknown:tr('Невідомо',"Unknown")},apLabels={coordinator:tr('Координатор',"Coordinator")}
-eventTitles={added:tr('Додано',"Added"),removed:tr('Вибув зі списку',"Removed from inventory"),renamed:tr('Нова назва',"Renamed"),online:tr('Знову онлайн',"Back online"),offline:tr('Офлайн',"Offline"),parent_change:tr('Змінився батьківський вузол',"Parent changed"),route_change:tr('Змінився маршрут',"Route changed"),join_or_rejoin:tr('Підключення до мережі',"Joined or rejoined"),leave:tr('Вихід із мережі',"Left the network"),gap:tr('Прогалина в даних',"Data gap"),interrupted:tr('Перерва спостереження',"Monitoring interrupted"),child_visible_again:tr('Знову видно у батьківському вузлі',"Visible at parent again"),child_missing:tr('Немає в таблиці батьківського вузла',"Missing from parent table")}
+eventTitles={
+ ap_table_missed:tr('Не отримано таблицю сусідів','Neighbor survey missed'),
+ ap_table_restored:tr('Таблиця сусідів знову доступна','Neighbor survey recovered'),
+ ap_packets_resumed:tr('Знову є пакети після паузи','Packets resumed after a gap of'),
+ added:tr('Додано',"Added"),removed:tr('Вибув зі списку',"Removed from inventory"),renamed:tr('Нова назва',"Renamed"),online:tr('Знову онлайн',"Back online"),offline:tr('Офлайн',"Offline"),parent_change:tr('Змінився батьківський вузол',"Parent changed"),route_change:tr('Змінився маршрут',"Route changed"),join_or_rejoin:tr('Підключення до мережі',"Joined or rejoined"),leave:tr('Вихід із мережі',"Left the network"),gap:tr('Прогалина в даних',"Data gap"),interrupted:tr('Перерва спостереження',"Monitoring interrupted"),child_visible_again:tr('Знову видно у батьківському вузлі',"Visible at parent again"),child_missing:tr('Немає в таблиці батьківського вузла',"Missing from parent table")}
 }
 localize()
 $('lang').onchange=()=>{
@@ -99,19 +104,19 @@ function eventList(){
  $('expand').hidden=events.length<=3
  $('expand').textContent=more?tr('Згорнути',"Show less"):tr('Ще ',"Show more · ")+(events.length-3)
  $('events').innerHTML=events.slice(0,more?undefined:3).map(e=>{
- const path=e.from&&e.to?' · '+name(e.from)+' → '+name(e.to):''
+ const path=e.event==='ap_packets_resumed'?' '+num(e.seconds)+tr(' с',' s'):e.from&&e.to?' · '+name(e.from)+' → '+name(e.to):''
  return '<div><time title="'+time(e.utc,true)+'">'+time(e.utc)+'</time><span><b>'+esc(e.name||(e.id?name(e.id):tr('Спостерігач','Observer')))+'</b><small>'+esc((eventTitles[e.event]||tr('Подія',"Event"))+path)+'</small></span></div>'
  }).join('')||tr('<p class="dim">У зведенні немає подій.</p>',"<p class=\"dim\">No events in this summary.</p>")
 }
 function tile(label,ok){return '<span><i class="dot '+(ok?'':'soft')+'"></i>'+label+'</span>'}
+function responding(k){return fresh&&(valid(s.ap_tables?.[k]?.utc)||valid(s.ingress?.[k]?.utc))}
 function render(){
  live=!!s&&!failed&&valid(s.generated,95)
  fresh=live&&!s.stale&&valid(s.last_heartbeat_utc)
  current=live&&s.inventory_ok&&!!s.members
  const tables=s?.ap_tables||{},rx=s?.ingress||{}
  const points=s?.points||[]
- const active=k=>fresh&&(valid(tables[k]?.utc)||valid(rx[k]?.utc))
- const down=points.filter(k=>!active(k)),co=active('coordinator')||fresh&&points.some(k=>active(k))
+ const down=points.filter(k=>!responding(k)),co=responding('coordinator')||points.some(responding)
  const total=points.reduce((a,k)=>a+(rx[k]?.count||0),0)
  devices=Object.entries(s?.members||{}).map(([id,d])=>({...d,id,status:current?d.status:'unknown',obs:s?.devices?.[id]||{}}))
  for(const id of opened)if(!s?.members?.[id])opened.delete(id)
@@ -153,12 +158,32 @@ function render(){
  $('asof').textContent=s?(live?tr('Зведення · ',"Summary · "):tr('Останні дані · ',"Last data · "))+time(s.generated,true):tr('Зведення недоступне',"Summary unavailable")
  $('period').textContent=s?.first_record_utc?tr('Вхідні пакети від ',"Incoming packets since ")+time(s.first_record_utc,true):''
  $('stations').innerHTML=points.map(k=>{
- const n=rx[k]?.count,share=total&&n!=null?n/total*100:null
- const table=tables[k],seen=active(k)
- return '<div><div class="row"><div class="group"><h3>'+esc(name(k))+'</h3>'+status(seen?tr('Є зв’язок',"Responding"):tr('Немає свіжих даних',"No recent data"),seen?'ok':'warn')+'</div><b>'+(share==null?'—':num(n)+' · '+share.toLocaleString(locale,{maximumFractionDigits:1})+'%')+'</b></div><div class="bar"><i style="width:'+(share??0)+tr('%"></i></div><div class="row"><small>Пакет · ',"%\"></i></div><div class=\"row\"><small>Packet · ")+time(rx[k]?.utc,true)+tr('</small><small>Таблиця · ',"</small><small>Table · ")+time(table?.utc)+(table?' · '+num(table.ms)+tr(' мс'," ms"):'')+'</small></div></div>'
+ const n=rx[k]?.count??0,share=total?n/total*100:null
+ const table=tables[k],seen=responding(k),direct=fresh&&valid(rx[k]?.utc)
+ const state=direct?tr('Є пакети','Receiving'):seen?tr('Лише таблиця','Table only'):tr('Немає свіжих даних','No recent data')
+ return '<div><div class="row"><div class="group"><h3>'+esc(name(k))+'</h3>'+status(state,direct?'ok':'warn')+'</div><b>'+(share==null?(s.first_record_utc?'0':'—'):num(n)+' · '+share.toLocaleString(locale,{maximumFractionDigits:1})+'%')+'</b></div><div class="bar"><i style="width:'+(share??0)+tr('%"></i></div><div class="row"><small>Останній пакет · ',"%\"></i></div><div class=\"row\"><small>Last packet · ")+time(rx[k]?.utc,true)+tr('</small><small>Таблиця · ',"</small><small>Table · ")+time(table?.utc,true)+(table?' · '+num(table.ms)+tr(' мс'," ms"):'')+'</small></div></div>'
  }).join('')
  events=[...(s?.activity||[]),...(s?.changes||[])].sort((a,b)=>stamp(b.utc)-stamp(a.utc))
  eventList();list()
+}
+function reason(d){
+ if(!live)return tr('Зведення застаріло. Перевірте зв’язок із панеллю.','The summary is stale. Check the panel connection.')
+ if(!current)return tr('Панель не підтвердила список пристроїв. Перевірте Zigbee2MQTT і MQTT.','The device list is unconfirmed. Check Zigbee2MQTT and MQTT.')
+ const tips=[]
+ if(d.status==='offline')tips.push(d.type==='end'?
+  tr('Zigbee2MQTT повідомив, що пристрій офлайн. Перевірте батарею та розбудіть його за інструкцією виробника.','Zigbee2MQTT marked this device offline. Check the battery and follow the manufacturer’s wake-up instructions.'):
+  tr('Zigbee2MQTT повідомив, що пристрій офлайн. Перевірте живлення.','Zigbee2MQTT marked this device offline. Check power.'))
+ if(d.status==='unknown')tips.push(tr('Немає повідомлення про доступність. Перевірте налаштування availability у Zigbee2MQTT і права читання MQTT.','No availability message. Check Zigbee2MQTT availability settings and MQTT read permissions.'))
+ if(!fresh)tips.push(tr('Дані спостерігача застаріли. Поточний маршрут невідомий.','Observer data is stale. The current route is unknown.'))
+ else {
+  const o=d.obs
+  if(valid(s.coverage?.utc)&&s.coverage.missing.includes(d.id))
+   tips.push(tr('Останнє опитування не отримало таблицю сусідів цього пристрою. Перевірте наступний цикл.','The last survey missed this device’s neighbor table. Check the next survey.'))
+  const ap=d.type==='end'?o.parent:o.next_hop
+  if(valid(o.last_snapshot_utc)&&s.points.includes(ap)&&!responding(ap))
+   tips.push(tr('Останній знімок вказує на ','The last snapshot points to ')+name(ap)+tr('. Від цієї точки немає свіжих даних. Перевірте її живлення й Ethernet.',' with no recent data. Check its power and Ethernet.'))
+ }
+ return tips.join(' ')
 }
 function detail(d,hop){
  const o=d.obs,r=o.received||{}
@@ -170,7 +195,8 @@ function detail(d,hop){
    (d.type==='end'?id===parent:(s.points.includes(id)||s.members?.[id]?.type==='router'&&s.members[id].status!=='offline'))).sort((a,b)=>b[1].lqi-a[1].lqi)
  const counts=Object.entries(r).filter(([key])=>key!=='short_address').sort((a,b)=>b[1]-a[1])
  const pair=(k,v)=>'<div><small>'+k+'</small>'+esc(v)+'</div>'
- return '<div class="detail"><div class="detail-grid">'+
+ const why=reason(d)
+ return '<div class="detail">'+(why?'<p class="reason">'+esc(why)+'</p>':'')+'<div class="detail-grid">'+
  pair(tr('Модель',"Model"),d.model||'—')+pair(tr('Останній кадр',"Last frame"),time(o.last_frame_utc,true))+pair(tr('Останній звіт',"Last report"),time(o.last_report_utc,true))+
  pair(tr('Наступний вузол',"Next hop"),hop)+pair(tr('Батьківський вузол',"Parent"),d.type==='end'?name(parent):tr('Не застосовується',"Not applicable"))+
  pair(d.type==='end'?tr('LQI у батьківського вузла',"LQI at parent"):tr('Найвищий LQI у сусіда',"Best LQI at a neighbor"),links.length?name(links[0][0])+' · '+links[0][1].lqi:'—')+

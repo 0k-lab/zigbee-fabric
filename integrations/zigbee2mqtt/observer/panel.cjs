@@ -20,30 +20,59 @@ class Observations {
     stale = true;
     // Keep the current sweep separate until the corresponding snapshot arrives.
     #links = new Map();
+    #missed = new Set();
+    #packet = new Map();
+
+    #note(change) {
+        this.activity.push(change);
+        if (this.activity.length>12) this.activity.shift();
+    }
+
+    #resetContinuity() {
+        this.#missed.clear();
+        this.#packet.clear();
+    }
 
     record({event,utc,id,point,kind,matchedBy,ms,lqi,relationship,points,missing,from,to,
         observedParent,parent,routeStatus,hop}) {
-        if (!Number.isFinite(Date.parse(utc))) return;
+        const now=Date.parse(utc);
+        if (!Number.isFinite(now)) return;
         this.first_record_utc ??= utc;
         if (event==="access_points") {
             this.points=points.filter(isAP);
+            for (const ap of this.#packet.keys()) if (!this.points.includes(ap)) this.#packet.delete(ap);
+            for (const ap of this.#missed) if (!this.points.includes(ap)) this.#missed.delete(ap);
         } else if (event==="heartbeat") {
+            const elapsed=now-Date.parse(this.last_heartbeat_utc);
+            if (elapsed>330000 || elapsed<0) this.#resetContinuity();
             this.last_heartbeat_utc=utc;
             this.stale=false;
             this.#links.clear();
         } else if (["start","gap","interrupted","stop"].includes(event)) {
             this.stale=true;
+            this.#resetContinuity();
+        } else if (event==="table_unavailable" && isAP(point) && !this.stale && !this.#missed.has(point)) {
+            this.#missed.add(point);
+            this.#note({event:"ap_table_missed",utc,id:point});
         } else if (event==="table" && (isAP(point) || point==="coordinator") && Number.isFinite(ms)) {
             this.ap_tables[point]={utc,ms};
+            if (this.#missed.delete(point)) this.#note({event:"ap_table_restored",utc,id:point});
         } else if (event==="neighbor_coverage") {
             this.coverage={utc,missing:missing.filter(ref)};
         }
         if (changes.has(event)) {
-            this.activity.push({event,utc,id:ref(id),from:ref(from),to:ref(to)});
-            if (this.activity.length>12) this.activity.shift();
+            this.#note({event,utc,id:ref(id),from:ref(from),to:ref(to)});
         }
         if (event==="ingress") {
             if (!isAP(point)) return;
+            // A quiet AP and an Ethernet failure can look identical here.
+            // Compare arrivals only within uninterrupted observation.
+            const age=now-Date.parse(this.last_heartbeat_utc);
+            if (!this.stale && age>=0 && age<=330000) {
+                const gap=now-this.#packet.get(point);
+                if (gap>330000) this.#note({event:"ap_packets_resumed",utc,id:point,seconds:Math.round(gap/1000)});
+                this.#packet.set(point,now);
+            } else this.#packet.delete(point);
             const rx=this.ingress[point]??={count:0};
             rx.utc=utc;
             rx.count++;
