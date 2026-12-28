@@ -17,4 +17,33 @@ source_archive zigbee2mqtt-2.14.4 Koenkk/zigbee2mqtt 11eb3b11ecf942e1668ffefa250
     5489b0552e44ef8eda84255c107d9e6ca9a42089d2517645943472be139baeb4
 source_archive zigbee2mqtt-windfront-2.15.5 Nerivec/zigbee2mqtt-windfront eedbc739829fa2eb2e9ce2a167081169c3d8f5f0 \
     bb4bb5233e9628fc6f9ce9b2f19eb40f6a9da569e7f597f71793fbdf600ff24d
+source_archive zigbee-on-host-0.3.4 Nerivec/zigbee-on-host 1321b316600df2776f5d86055b406576abc0d3be \
+    93fd8399e0345bca4e0005c8ff94e3bb832387305e9d29986a4730c4b30516d8
+
+# The frontend tag marks every path export-ignore. GitHub's tarball is empty.
+# Override only the archive filter in a disposable bare repo. Never run npm.
+rev=4a21fb2780a3a26847ee96a98c49dc3f793c2998
+repo="$work/frontend.git"
+git init -q --bare "$repo"
+git -C "$repo" fetch -q --depth=1 https://github.com/nurikk/zigbee2mqtt-frontend.git "$rev"
+test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$rev"
+mkdir -p "$repo/info"
+echo '* -export-ignore' > "$repo/info/attributes"
+git -C "$repo" archive --format=tar.gz --prefix=zigbee2mqtt-frontend-0.9.21/ \
+    -o "$work/zigbee2mqtt-frontend-0.9.21-source.tar.gz" "$rev"
+# A changed GPL dependency must have a matching source archive before upload.
+python3 - "$work" <<'PYTHON'
+import json, pathlib, sys
+packages = json.loads(pathlib.Path("integrations/zigbee2mqtt/package-lock.json").read_text())["packages"]
+for path, pkg in packages.items():
+    if path and not pkg.get("dev") and pkg.get("license", "").startswith("GPL-"):
+        name = path.split("node_modules/")[-1]
+        archive = pathlib.Path(sys.argv[1]) / f"{name}-{pkg['version']}-source.tar.gz"
+        if not archive.is_file():
+            sys.exit(f"Missing source archive for {path} {pkg['version']}")
+PYTHON
+for archive in "$work/"*-source.tar.gz; do
+    tar -tzf "$archive" > "$work/paths"
+    grep -Eq '/(src|lib)/.+[.](ts|tsx|rs)$' "$work/paths" || { echo "Missing sources in $archive" >&2; exit 1; }
+done
 mv "$work/"*-source.tar.gz "$out/"

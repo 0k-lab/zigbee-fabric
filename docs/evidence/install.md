@@ -385,7 +385,7 @@ The service was active, inventory valid, observer fresh, one AP registered
 and zero members present. After `systemctl stop fabric-panel` all three
 original units remained active. The guest was disposed of.
 
-**Offline radio files.** Followed the [U build sequence](../radios.md#build-the-radio-application-and-host)
+**Offline radio files.** Used the original `u` profile of the [U build sequence](../radios.md#build-the-radio-application-and-host)
 with ESP-IDF 5.5.6, esptool 4.14.0 and no owner pin. The application was
 1,184,096 bytes. The 16 MiB merged image had erased bytes throughout
 [0x9000, 0x20000) and SHA-256
@@ -404,3 +404,47 @@ and 123,076 program bytes within [0x08006000, 0x080240d4).
 These checks leave fresh SLC generation, native host networking,
 physical flashing, RF traffic and Home Assistant discovery on a live
 installation unverified. No radio image was distributed or installed.
+
+## Linux release inputs and AP kits
+
+**Local rehearsal, 2026-12-28.** Fabric `f628772` plus the first-boot and
+packaging changes. Darwin 27.3.0 arm64, Rust 1.100.1, Node 24.13.0,
+Docker 29.10.2. Used the cross-build prerequisites above, a clean tree
+and the pinned Node 24.24.0 Linux archives. From the repository root with
+populated caches, the x86 sysroot and the two Node archives set as absolute paths
+
+```sh
+export ZIGGURAT_GIT_VERSION=local-lab SOURCE_DATE_EPOCH=1797120000
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="--sysroot=$X86_SYSROOT"
+npm_config_offline=true sh tools/test-client.sh
+sh tools/package-linux.sh arm64 "$NODE_ARM_TAR"
+sh tools/package-linux.sh amd64 "$NODE_X64_TAR"
+sh tools/package-sources.sh
+actionlint .github/workflows/*.yml
+```
+
+The client suites passed 79 and 11 tests. Both architectures passed the
+[isolated install test](../../integrations/systemd/test-install.py) including
+the independent Slot 2 first AP, closed admission, empty panel and restart.
+The arm64 archive was rebuilt after updating the guides. Both final archives
+contained the direct SLZB instructions, resolved local guide links and 158
+Rust dependency entries in `licenses/rust.txt`. Local SHA-256 values
+
+| Linux archive | SHA-256 |
+| --- | --- |
+| amd64 | `acc926554f22fe91bd5d5a335f3db63603862ebd0a50ebadbbbf8459644a9c72` |
+| arm64 | `0e5daf30f5c4162ac1c64c2c7722a9e2722c4c4b80ad92964bb401f984e8c6b2` |
+
+For each architecture, ran the [kit issuance command](../../tools/test-slzb-kit.sh)
+in the corresponding Linux container with networking disabled, the same pinned
+Python image as the packaging script and both release executables mounted
+read-only. The first unprivileged bind mount could not execute the binaries.
+The default container user could. Passed each resulting directory as
+`FABRIC_TEST_KIT` to the same native host test command. Both runs passed
+[all 33 tests](esp-port.md#fresh-slzb-u).
+
+The [source packager](../../tools/package-sources.sh) produced the project
+archive and four upstream archives. Each contained implementation sources.
+See [license review](../licenses.md#linux-package-review) for unresolved
+checks. Both workflows passed actionlint 1.7.12 locally. This exercise did
+not create a tag, run hosted jobs or publish assets.

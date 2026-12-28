@@ -8,13 +8,18 @@ UART at 460800 8N1 with RTS/CTS. Choose a profile before building.
 
 | Profile | Board | Use |
 | --- | --- | --- |
-| `u-public` | U | [Public driver](../../experiments/esp-public/) on an already enrolled router |
+| `u-public` | U | [Public driver](../../experiments/esp-public/) for a fresh lab router or one-way migration |
 | `u` (default) | U | [Original stack](../../crates/ziggurat-ot/) for commissioning, coordinator or router |
 | `non-u` | Classic ESP32, LAN8720, 115200 8N1 without flow control | Original stack, build checks only |
 
+For a new unit follow the [radio guide](../../docs/radios.md). Install the
+MG24 application first and use `u-public` directly on the S3. The
+[first-boot tests](../../docs/evidence/esp-port.md#fresh-slzb-u) use
+simulated storage.
+
 **The [pilot migration](../../docs/evidence/esp-port.md#physical-update)
 is one way.** On first boot `u-public` converts the enrolled snapshot to
-`FAP`. It cannot provision a new AP. The earlier `u` firmware cannot resume
+`FAP`. The earlier `u` firmware cannot resume
 the converted state. Never downgrade a migrated router.
 
 ## Reproducible build
@@ -22,7 +27,11 @@ the converted state. Never downgrade a migrated router.
 Set `IDF_PATH` to ESP-IDF 5.5.6, `IDF_TOOLS_PATH` to its installed tools
 and `ESP_RUST` to the Xtensa toolchain root. Use absolute paths.
 Use the Python version used to install the IDF tools. The build uses the
-offline Cargo cache in `CARGO_HOME` or `~/.cargo`.
+offline Cargo cache in `CARGO_HOME` or `~/.cargo`. For a first build with
+an empty cache use `CARGO_NET_OFFLINE=false sh firmware/esp32-slzb/build.sh u-public`
+so Cargo can fetch the locked dependencies for the application and Rust
+standard library. See the [Linux toolchain setup](../../.github/workflows/firmware.yml)
+for pinned compiler downloads and checksums.
 
 ```sh
 cargo fetch --locked --manifest-path crates/ziggurat-ot/Cargo.toml
@@ -93,11 +102,13 @@ unauthenticated credential.
   before interpreting `nwk_reserved_through` and `aps_reserved_through`.
 - `POST /v1/control`: one existing Ziggurat binary request (maximum 512 bytes).
   The response is a stream of little-endian `u16 length` plus frame records,
-  ending with the matching terminal response. The public router accepts
-  only [`Shutdown`](../../experiments/esp-public/src/control.rs). The original
-  stack also supports configuration, commissioning and diagnostics.
+  ending with the matching terminal response. A fresh public AP accepts
+  [`GetHwAddress`, `Configure` and `StartNetwork`](../../experiments/esp-public/src/control.rs).
+  After enrollment only `Shutdown` remains available on that endpoint.
+  The original stack also supports diagnostics.
 
-Use these provisioning requests only with the original stack.
+The following writes on `u-public` are available only during initial setup.
+An existing key without a pending setup marker cannot open a new setup session.
 
 - `PUT /v1/backbone-key`: a one-time 32-byte raw key. The key is committed to NVS
   before it becomes active.

@@ -50,6 +50,10 @@ on loopback. Successful archives go to `build/release/`. Use only the results
 of the current successful job. See the [guest instructions](../integrations/systemd/README.md).
 
 Pull requests, main pushes and manual runs exercise both architectures.
+Linux packages include [Rust notices](rust-notices.py). Each Linux job
+checks Slot 2 enrollment and passes a disposable release kit to the public
+SLZB router tests. The [separate S3 job](../.github/workflows/firmware.yml)
+checks a disposable owner update and a merged image without publishing it.
 Pushing a tag such as `v0.1.0-alpha.1` also collects the two binary packages,
 [project and client sources](package-sources.sh) and SHA-256 manifest into
 an unpublished prerelease draft. Only the draft job receives write permission.
@@ -66,6 +70,7 @@ Run from the repository root. These checks use simulated endpoints.
 | Command | What it runs | Prerequisites |
 | --- | --- | --- |
 | `cargo test --locked --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml` | [Standalone coordinator](../coordinator/) on public Ziggurat, Linux AP, two zones and restart | Unix, Rust 1.98+, Git |
+| `sh tools/test-slzb-kit.sh` | Fresh SLZB kit, public driver and transport host tests | Both debug tools above, `cargo fetch --locked --manifest-path experiments/esp-public/Cargo.toml` |
 | `sh tools/test-client.sh` | Adapter, observer, MQTT and TLS frontend tests | Node 24, npm, OpenSSL with `-addext` |
 | `node --test tools/test-panel.cjs` | Optional bilingual browser checks after the client tests | Node 24, playwright-core 1.65.1 on NODE_PATH, matching Chromium and WebKit |
 | `python3 -B tools/test_ap_registry.py` | AP registry checks on private temporary files | Python 3.11+ |

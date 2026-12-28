@@ -46,7 +46,8 @@ export IDF_TARGET="$idf_target"
 export SLZB_BOARD_U="$board_define"
 export ZIGGURAT_RUST_TARGET="$rust_target"
 
-"$ESP_RUST/bin/cargo" build -Zbuild-std=core,alloc --offline --locked --release \
+export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}"
+"$ESP_RUST/bin/cargo" build -Zbuild-std=core,alloc --locked --release \
     --manifest-path "$manifest" \
     --target "$rust_target" --features esp-idf,zloe
 
@@ -63,10 +64,11 @@ for entry in "$OT_SRC"/*; do
 done
 cp "$ZIGGURAT/firmware/glue/ziggurat_glue.cpp" "$OT_DST/src/ziggurat_glue.cpp"
 
+export IDF_PATH_FORCE=1  # Ubuntu sh cannot derive the path from BASH_SOURCE.
 . "$IDF_PATH/export.sh" >/dev/null
 cd "$HERE"
 idf.py -B "$build_dir" -D FABRIC_PUBLIC_AP="$public" -D FABRIC_OWNER_KEY="${FABRIC_OWNER_KEY:-}" -D SDKCONFIG_DEFAULTS="$sdkconfig_defaults" \
     -D SDKCONFIG="$sdkconfig" build
 idf.py -B "$build_dir" size
-shasum -a 256 "$build_dir"/*.bin "$build_dir"/bootloader/bootloader.bin \
+shasum -a 256 "$build_dir"/ziggurat_*.bin "$build_dir"/ota_data_initial.bin "$build_dir"/bootloader/bootloader.bin \
     "$build_dir"/partition_table/partition-table.bin

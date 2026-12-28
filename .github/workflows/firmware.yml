@@ -1,0 +1,68 @@
+name: SLZB U firmware
+
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/firmware.yml'
+      - 'firmware/esp32-slzb/**'
+      - 'firmware/glue/**'
+      - 'experiments/esp-public/**'
+      - 'coordinator/**'
+      - 'crates/**'
+      - 'third_party/radium-0.7.0/**'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  esp32s3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ESP-IDF for ESP32-S3
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flex bison gperf python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+          export IDF_PATH="$PWD/esp-idf" IDF_TOOLS_PATH="$PWD/idf-tools"
+          echo "IDF_PATH=$IDF_PATH" >> "$GITHUB_ENV"
+          echo "IDF_TOOLS_PATH=$IDF_TOOLS_PATH" >> "$GITHUB_ENV"
+          git clone --depth 1 -b v5.5.6 https://github.com/espressif/esp-idf.git "$IDF_PATH"
+          test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 880a203ae603d08a94d06aa01e0d6761958e5e9e
+          git -C "$IDF_PATH" submodule update --init --recursive --depth 1
+          "$IDF_PATH/install.sh" esp32s3
+      - name: Install Xtensa Rust and matching sources
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=1.100.0.0
+          url="https://github.com/esp-rs/rust-build/releases/download/v$version"
+          curl -fsSL --retry 3 "$url/rust-$version-x86_64-unknown-linux-gnu.tar.xz" -o rust.tar.xz
+          curl -fsSL --retry 3 "$url/rust-src-$version.tar.xz" -o src.tar.xz
+          echo '5a9fad3e2f842dd72719e47e38d58d76dfb8e26074c641083e02d7f66a340a0c  rust.tar.xz' | sha256sum -c -
+          echo 'bec4a2e7d914c237391f9dda1f530975d92fda6fb15b3c7ccc3053cb116f9d4e  src.tar.xz' | sha256sum -c -
+          for part in rust src; do
+            mkdir "$part"
+            tar -xJf "$part.tar.xz" -C "$part" --strip-components=1
+            "$part/install.sh" --prefix="$PWD/esp-rust" --disable-ldconfig
+          done
+          echo "ESP_RUST=$PWD/esp-rust" >> "$GITHUB_ENV"
+      - name: Check disposable owner update and build a blank-state image
+        run: |
+          . "$IDF_PATH/export.sh"
+          # Build the host verifier against the same Mbed TLS API as the target.
+          tls="$IDF_PATH/components/mbedtls/mbedtls"
+          cmake -S "$tls" -B "$RUNNER_TEMP/tls" -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DGEN_FILES=OFF
+          cmake --build "$RUNNER_TEMP/tls" --target mbedcrypto --parallel 4
+          export MBEDTLS_INCLUDE="$tls/include" MBEDCRYPTO_LIB="$RUNNER_TEMP/tls/library/libmbedcrypto.a"
+          unset FABRIC_OWNER_KEY
+          CARGO_NET_OFFLINE=false node firmware/esp32-slzb/tests/test-owner.cjs --build-public
+          sh firmware/esp32-slzb/build.sh u-public
+          python firmware/esp32-slzb/fresh-image.py
+          # No firmware upload. The MG24 RCP and redistribution review are separate.

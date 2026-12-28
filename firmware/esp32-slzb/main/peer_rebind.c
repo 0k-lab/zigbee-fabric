@@ -21,7 +21,7 @@ bool valid_peer(const peer_record_t *peer)
            bytes[19] == 0 && peer->addr.scope == 0;
 }
 
-static bool private_host(const uint8_t ip[4])
+bool private_host(const uint8_t ip[4])
 {
     return ip[3] != 0 && ip[3] != 255 &&
            (ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||

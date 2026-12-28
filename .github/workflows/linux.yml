@@ -50,6 +50,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
           cargo fetch --locked
           cargo fetch --locked --manifest-path coordinator/Cargo.toml
+          cargo fetch --locked --manifest-path experiments/esp-public/Cargo.toml
       - name: Test clients and standalone host
         run: |
           sh tools/test-client.sh
@@ -64,11 +65,15 @@ jobs:
           sh tools/test-compat.sh
       - name: Build package and run isolated smoke test
         run: sh tools/package-linux.sh ${{ matrix.arch }}
-      - name: Test AP registry and backup against release binaries
+      - name: Test AP registry, backup and first boot with release kits
         env:
           FABRIC_IMPORTER: ${{ github.workspace }}/coordinator/target/${{ matrix.target }}/release/fabric-coordinator
           FABRIC_PROVISIONER: ${{ github.workspace }}/target/${{ matrix.target }}/release/zloe-provision
-        run: python3 -B tools/test_ap_registry.py -v
+          FABRIC_LINUX_AP: ${{ github.workspace }}/coordinator/target/debug/fabric-coordinator
+        run: |
+          cargo build --locked --offline --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator
+          python3 -B tools/test_ap_registry.py -v
+          sh tools/test-slzb-kit.sh
       - name: Collect project and client sources
         if: matrix.arch == 'amd64' && github.event_name == 'push' && github.ref_type == 'tag'
         run: sh tools/package-sources.sh
@@ -101,7 +106,8 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.0-alpha\.[0-9]+$ ]] || exit 1
           files=(zigbee-fabric-linux-{amd64,arm64}.tar.gz zigbee-fabric-source.tar.gz
-                 zigbee2mqtt-2.14.4-source.tar.gz zigbee2mqtt-windfront-2.15.5-source.tar.gz)
+                 zigbee2mqtt-2.14.4-source.tar.gz zigbee2mqtt-windfront-2.15.5-source.tar.gz
+                 zigbee-on-host-0.3.4-source.tar.gz zigbee2mqtt-frontend-0.9.21-source.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --draft --prerelease --title "Zigbee Fabric $GITHUB_REF_NAME" \

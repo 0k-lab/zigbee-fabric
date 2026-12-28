@@ -78,6 +78,8 @@ covered an empty PAN with a missing AP and an isolated broker. A stable
 public API and physical checks of the packaged panel remain open.
 
 For new labs start with [standalone SLZB radios](quick-start.md).
+The [public S3 build](evidence/esp-port.md#fresh-slzb-u) now consumes the
+standard kit on a fresh AP. The MG24 still needs its own RCP image.
 The [Slot 2 checks](evidence/hub-ap.md#independent-slot-2-identities)
 now cover independent factory, router and Trust Center identities for
 the first AP and for adding a hub after an SLZB. Existing handover
@@ -264,6 +266,7 @@ does not verify first boot with a separate Trust Center EUI.
 | --- | --- |
 | Dependencies | The [updated client](evidence/clients.md#december-26-dependency-upgrade) uses herdsman 11.3.0. Keep the adapter and converter dependency tree aligned. Pilot reads and selected converter replays passed. Confirm physical actuation and reporting per model. |
 | Device commands | The [general adapter](../integrations/zigbee2mqtt/README.md#general-zcl-commands) accepts manufacturer commands. Check converter behavior, sleepy devices, report support and payload sizes per model. Group and broadcast confirmations cannot establish member state. |
+| First boot | Verify a new SLZB U with the IM48 RCP and `u-public` on spare hardware. Check radio EUI, authenticated traffic and restart without replaying the kit. Host checks cannot establish RF behavior or power-loss recovery. |
 | AP dependencies | Both [Slot 2](evidence/linux-ap.md#physical-transfer) and the [SLZB](evidence/esp-port.md#physical-update) use the public driver. Migration is one-way. The Linux AP [recovered the first ACK](evidence/linux-ap.md#measured-return-routes) in simulation with a measured RF route. Missing measurements and address reuse during downtime can still break the return path. Check state before repeating an action. Verify hardware recovery, sleepy polls, NVS latency, SLZB drops and heap under load. |
 | Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. The previous standalone build rejects endpoint discovery by a fresh client. The [store regression](evidence/recovery.md#directory-lock-lifetime) and [delayed startup](evidence/scale.md#readiness-and-return-path) passed locally. The supervised service restart passed. A [clean guest reboot](evidence/install.md#debian-13-guest-lifecycle) passed without radios. Verify delivery after reboot with a physical AP. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
 | Package recovery | An interrupted switch can leave services disabled until [recovery](../integrations/systemd/README.md#rollback-and-interrupted-updates). The startup check covers early service failure. Confirm MQTT and device operation separately. Verify state compatibility before changing binaries. |
@@ -295,7 +298,10 @@ loss and keep incomplete samples visible. Site details stay private.
 
 The [Linux workflow](../tools/README.md#linux-alpha-archives) passed on amd64
 and arm64 in the [first hosted run](https://github.com/0k-lab/zigbee-fabric/actions/runs/52179256947).
-The tag-to-draft step remains untested. Verify draft assets before promotion.
+The extended kit tests, [S3 build](../.github/workflows/firmware.yml)
+and tag-to-draft step still need hosted verification. Inspect both Linux
+packages, the project archive, four client source archives and SHA256SUMS
+before promotion.
 Keep board-specific firmware separate until provisioning and distribution
 are reviewed.
 

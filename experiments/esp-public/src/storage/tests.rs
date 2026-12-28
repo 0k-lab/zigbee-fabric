@@ -14,6 +14,7 @@ struct Flash {
     writes: usize,
     replay: BTreeMap<Eui64, u32>,
     fail_blob: bool,
+    consumed: bool,
     fail_read: bool,
     fail_write: bool,
 }
@@ -53,6 +54,57 @@ unsafe extern "C" fn ziggurat_platform_state_write(bytes: *const u8, len: usize)
         s.writes += 1;
         true
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fabric_setup_consume() -> bool {
+    NVS.with_borrow_mut(|s| !core::mem::replace(&mut s.consumed, true))
+}
+
+fn fresh(config: &fabric_wire::ConfigurePayload) -> Result<Restored> {
+    let mut payload = Vec::new();
+    assert!(fabric_wire::append(&mut payload, config));
+    prepare(&payload, RADIO, TC, EPAN)
+}
+
+#[test]
+fn first_boot_rejects_wrong_radio_network_and_counter_history() {
+    let original = crate::router_rows::fixture().config;
+    let bad: &[fn(&mut fabric_wire::ConfigurePayload)] = &[
+        |c| c.role = fabric_wire::NodeRole::Coordinator,
+        |c| c.state.ieee_address = TC,
+        |c| c.state.extended_pan_id = TC,
+        |c| c.state.nwk_address = Nwk(0),
+        |c| c.state.channel = 20,
+        |c| c.state.network_key_seq = 1,
+        |c| c.state.network_key_tx_counter = 1,
+        |c| c.state.aps_frame_counter = 1,
+        |c| c.state.tc_link_key = Key([3; 16]),
+        |c| c.state.network_key = Key([0; 16]),
+        |c| c.state.tx_power = 0,
+    ];
+    for change in bad {
+        let mut config = original.clone();
+        change(&mut config);
+        assert!(fresh(&config).is_err());
+    }
+    let state = fresh(&original).unwrap();
+    assert!(blob().is_empty());
+    initialize(&state).unwrap();
+    assert!(blob().starts_with(MAGIC));
+    assert_eq!(limits(&reload().unwrap().rows), Ok((0, 0)));
+    assert!(initialize(&state).is_err());
+    assert_eq!(NVS.with_borrow(|s| s.writes), 1);
+}
+
+#[test]
+fn uncertain_first_commit_cannot_be_retried() {
+    let state = fresh(&crate::router_rows::fixture().config).unwrap();
+    NVS.with_borrow_mut(|s| s.fail_blob = true);
+    assert!(initialize(&state).is_err());
+    NVS.with_borrow_mut(|s| s.fail_blob = false);
+    assert!(initialize(&state).is_err());
+    assert!(blob().is_empty());
 }
 
 fn pilot() -> Vec<u8> {

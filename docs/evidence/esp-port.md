@@ -4,7 +4,8 @@
 plus this change. The [ESP32-S3 application](../../experiments/esp-public/src/entry.rs)
 links ESP-IDF, the [public driver](https://github.com/zigpy/ziggurat/blob/86662bd97e0c3bee7b78306281dbdbe928edd01b/crates/ziggurat-driver/src/ziggurat.rs#L345),
 Embassy, OtLink and Fabric's authenticated Ethernet transport. Firmware
-`u-public` targets an enrolled router. The [physical update](#physical-update) followed these checks.
+`u-public` initially required an enrolled router. The [physical update](#physical-update)
+tested that migration. For a new unit see [fresh SLZB U](#fresh-slzb-u).
 
 ## Storage and radio
 
@@ -29,7 +30,7 @@ Embassy, OtLink and Fabric's authenticated Ethernet transport. Firmware
   one [u32 per sender](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/components/nvs_flash/include/nvs.h)
   under a fixed network key. A new sender also requires a snapshot update.
   Missing or regressed journal entries block recovery. No in-place key
-  change or provisioning. Source links checked 2026-12-15.
+  change. The December 15 build lacked provisioning. Source links checked 2026-12-15.
 
 ## Reproduce offline
 
@@ -107,3 +108,67 @@ No endpoint commands were sent. Verify individual reads and sleepy
 polls separately. The OT lock spans synchronous writes. NVS latency,
 flash wear, power loss, recovery from write failures and independent
 detection of state rollback remain open.
+
+## Fresh SLZB U
+
+**Host simulation and target link, 2026-12-28.** Fabric `f628772` plus this
+change. New lab APs can start on `u-public` with the existing four-file
+[kit](../radios.md#commission-one-fresh-ap). This removes one S3 firmware
+transition. The MG24 still needs the matching IM48 U RCP. No board was
+flashed, and the earlier physical pilot used snapshot migration.
+
+The [NVS backend](../../firmware/esp32-slzb/main/durable_state.c) creates
+a pending marker only when both the state namespace and transport key
+are absent. A pending marker and empty slots let an interrupted setup
+resume. An existing key alone, a consumed marker, invalid slots or a
+leave cannot re-enable setup. This cannot detect erasure or rollback
+of the whole flash. Never reuse an issued kit after erasure.
+
+The [OT worker](../../experiments/esp-public/src/entry.rs) owns the radio.
+During setup it answers GetHwAddress, checks the canonical Configure
+payload against the hardware EUI and the provisioned peer and stages it
+in memory. StartNetwork consumes the marker before committing FAP,
+reopens the record through normal restore and replies with success only
+after driver start. A reset between marker consumption and the first
+valid record blocks startup. Check status after any uncertain reply.
+The public driver keeps the existing shutdown flow after enrollment.
+
+**Reproduction.** Darwin 27.3.0 arm64, Rust 1.100.1, Node 24.13.0,
+ESP-IDF 5.5.6, Xtensa Rust [1.100.0.0](https://github.com/esp-rs/rust-build/releases/tag/v1.100.0.0)
+(`860c29730`), Xtensa GCC 14.2.0, esptool 4.14.0. Use a clean source
+tree with the [build environment](../../firmware/esp32-slzb/README.md#reproducible-build),
+host Mbed TLS 3 and populated Cargo caches. Run at the root.
+
+```sh
+cargo build --locked --offline -p ziggurat-server --bin zloe-provision
+cargo build --locked --offline --manifest-path coordinator/Cargo.toml --features linux-ap --bin fabric-coordinator
+sh tools/test-slzb-kit.sh
+sh firmware/esp32-slzb/test-host.sh
+unset FABRIC_OWNER_KEY
+export ZIGGURAT_GIT_VERSION=f628772-lab SOURCE_DATE_EPOCH=1797120000
+. "$IDF_PATH/export.sh"
+node firmware/esp32-slzb/tests/test-owner.cjs --build-public
+sh firmware/esp32-slzb/build.sh u-public
+python firmware/esp32-slzb/fresh-image.py
+sh firmware/esp32-slzb/build.sh u
+```
+
+The [kit test](../../tools/test-slzb-kit.sh) used a disposable standalone
+PAN and an asymmetric EUI to check byte order. It fed Configure and
+StartNetwork to the Rust handler, with the coordinator and extended PAN
+from the generated peer. The C fixture tested NVS independently. All
+14 AP and 19 transport tests passed with both generated and fixture
+inputs. The [registry suite](../../tools/README.md#integration-tests)
+passed all 17 cases including Slot 2 after SLZB. These tests do not
+exercise HTTP on the target, scheduling, power interruption or RF.
+
+The disposable owner app passed signature and slot checks at 1,248,160
+bytes. Never install it. The subsequent build omitted the owner pin.
+The merge checked all 16 MiB against the four inputs and erased padding.
+Observed SHA-256 values depend on the build environment.
+
+| Local image | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Public S3 application without owner | 1,236,848 | `a4c70fe9c69a990b0b4d8ba9d669b79a077e420cb3f736f3ec7fbf3ceef6df95` |
+| Complete blank-state S3 | 16,777,216 | `a62f09bbbe103587efc51f0be30330ef9e9a4ab7430bcfbfd66214b76bb18be3` |
+| Original U application | 1,184,128 | `3711d6b135da5b90c40717bb2afa25f49eea98bda99a942e72d41a8829faa6b6` |

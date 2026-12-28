@@ -155,6 +155,49 @@ fn restore(bytes: &[u8], radio: Eui64, tc: Eui64, epan: Eui64) -> Result<Restore
     Ok(Restored { rows, replay })
 }
 
+// The standard provisioner sends a Configure payload, never a saved
+// snapshot. Accept only a canonical, unused router for this radio and peer.
+pub(crate) fn prepare(payload: &[u8], radio: Eui64, tc: Eui64, epan: Eui64) -> Result<Restored> {
+    let config: fabric_wire::ConfigurePayload = fabric_wire::parse(payload).ok_or(INVALID)?;
+    let s = &config.state;
+    let mut canonical = Vec::new();
+    if !fabric_wire::append(&mut canonical, &config)
+        || canonical != payload
+        || s.channel != 25
+        || !(1..=0xfff0).contains(&s.pan_id.0)
+        || s.network_key_tx_counter != 0
+        || s.aps_frame_counter != 0
+        || s.network_key_seq != 0
+        || s.tc_link_key != WELL_KNOWN_LINK_KEY
+        || s.tclk_flavor != fabric_wire::TclkFlavorId::ZStack
+    {
+        return Err(INVALID);
+    }
+    let snapshot = fabric_wire::RouterSnapshot {
+        version: fabric_wire::ROUTER_SNAPSHOT_VERSION,
+        config,
+        keys: vec![],
+        children: vec![],
+        addresses: vec![],
+        routes: vec![],
+        replay: vec![],
+        aps_seq: None,
+    };
+    let state = crate::router_rows::restore(&snapshot, tc).map_err(|_| INVALID)?;
+    validate(&state.rows, radio, tc, epan)?;
+    Ok(state)
+}
+
+pub(crate) fn initialize(state: &Restored) -> Result<()> {
+    unsafe extern "C" {
+        fn fabric_setup_consume() -> bool;
+    }
+    if !unsafe { fabric_setup_consume() } {
+        return Err(FAILED);
+    }
+    save(state)
+}
+
 #[cfg(target_os = "none")]
 pub(crate) fn open() -> Result<Storage> {
     use crate::{link_ops::LINK_OPS, zloe};

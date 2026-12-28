@@ -181,11 +181,28 @@ static esp_err_t status_get(httpd_req_t *req)
     return httpd_resp_send(req, response, n + 2);
 }
 
+#ifdef ZIGGURAT_PUBLIC_PHY
+// Called once by the OT worker while writes are still blocked.
+bool fabric_setup_begin(bool keyed);
+bool fabric_setup_active(void);
+bool fabric_setup_allowed(void)
+{
+    secure_zloe_stats_t transport;
+    secure_zloe_get_stats(&transport);
+    return fabric_setup_begin(transport.key_configured);
+}
+#endif
+
 static esp_err_t backbone_key_put(httpd_req_t *req)
 {
     if (!authorized(req)) {
         return ESP_OK;
     }
+#ifdef ZIGGURAT_PUBLIC_PHY
+    if (!fabric_setup_active()) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "commissioning closed");
+    }
+#endif
     uint8_t key[32];
     if (recv_exact(req, key, sizeof(key)) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "expected 32 raw key bytes");
@@ -254,10 +271,20 @@ static esp_err_t peer_put(httpd_req_t *req)
     if (!authorized(req)) {
         return ESP_OK;
     }
+#ifdef ZIGGURAT_PUBLIC_PHY
+    if (!fabric_setup_active()) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "commissioning closed");
+    }
+#endif
     peer_record_t peer;
     if (recv_exact(req, (uint8_t *)&peer, sizeof(peer)) != ESP_OK || !valid_peer(&peer)) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid peer record");
     }
+#ifdef ZIGGURAT_PUBLIC_PHY
+    if (!peer.coordinator || peer.nwk != 0 || !private_host(peer.addr.addr + 12)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "expected private coordinator");
+    }
+#endif
     esp_err_t err = configure_peer(&peer);
     if (err != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
@@ -422,8 +449,10 @@ static esp_err_t control_post(httpd_req_t *req)
     QueueHandle_t queue = ziggurat_control_queue();
     control_frame_t frame;
     esp_err_t result = ESP_FAIL;
+    // StartNetwork replies only after the driver has started and reserved counters.
+    unsigned wait_ms = input[0] == 0x16 ? 15000 : 2000;
     for (unsigned i = 0; i < 128; ++i) {
-        if (xQueueReceive(queue, &frame, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        if (xQueueReceive(queue, &frame, pdMS_TO_TICKS(wait_ms)) != pdTRUE) {
             httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "control timeout");
             result = ESP_OK;
             break;

@@ -16,6 +16,7 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(peer_record_t) == 43, "unexpected peer wire layout");
 #define REBIND_PAYLOAD_SIZE (sizeof(peer_record_t) + 4)
 
+bool private_host(const uint8_t ip[4]);
 bool valid_peer(const peer_record_t *peer);
 bool peer_rebind_prepare(peer_record_t *current, const uint8_t *payload, size_t len,
                          const uint8_t local_ip[4]);

@@ -158,6 +158,41 @@ bool ziggurat_platform_state_write(const uint8_t *data, size_t len)
 }
 
 #ifdef ZIGGURAT_PUBLIC_PHY
+// A missing snapshot alone cannot prove a blank device. Create a pending
+// marker only before the first key on a board without a state namespace.
+// Consume it before writing FAP so a lost slot cannot reopen commissioning.
+bool fabric_setup_begin(bool keyed)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("zig-state", NVS_READONLY, &nvs);
+    if (err == ESP_ERR_NVS_NOT_FOUND && !keyed) {
+        if (nvs_open("zig-state", NVS_READWRITE, &nvs) != ESP_OK) {
+            return false;
+        }
+        bool ok = nvs_set_u32(nvs, "setup", 1) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+        nvs_close(nvs);
+        return ok;
+    }
+    if (err != ESP_OK) {
+        return false;
+    }
+    uint32_t pending;
+    bool ok = nvs_get_u32(nvs, "setup", &pending) == ESP_OK && pending == 1;
+    nvs_close(nvs);
+    return ok && ziggurat_platform_state_read(NULL, 0) == 0;
+}
+
+bool fabric_setup_consume(void)
+{
+    nvs_handle_t nvs;
+    if (!fabric_setup_begin(true) || nvs_open("zig-state", NVS_READWRITE, &nvs) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_set_u32(nvs, "setup", 0) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+    nvs_close(nvs);
+    return ok;
+}
+
 // The fixed-key AP never reuses a journal for a different PAN. Encode the
 // complete sender EUI in 13 base32 digits under NVS's 15-character limit.
 // A scalar update takes one NVS entry instead of replacing both tables.

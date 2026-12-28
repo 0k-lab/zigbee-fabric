@@ -1,4 +1,4 @@
-//! Experimental ESP32-S3 AP for an already enrolled SLZB U.
+//! Experimental ESP32-S3 AP for a fresh or enrolled SLZB U.
 #![no_std]
 
 #[cfg(not(all(feature = "esp-idf", feature = "zloe")))]

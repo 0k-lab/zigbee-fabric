@@ -1,4 +1,4 @@
-//! Resume one enrolled router from the OpenThread worker. The C host starts
+//! Commission or resume one router from the OpenThread worker. The C host starts
 //! authenticated transport and loads the pinned peer before the first poll.
 #[path = "control.rs"]
 mod control;
@@ -24,7 +24,23 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 
 #[embassy_executor::task]
 async fn main_task(spawner: embassy_executor::SendSpawner) {
-    let storage = match storage::open() {
+    use ziggurat_phy_otlink::LinkOps;
+    unsafe extern "C" {
+        fn fabric_setup_allowed() -> bool;
+    }
+    let mut start = None;
+    let result = if unsafe { fabric_setup_allowed() } {
+        let radio = crate::link_ops::LINK_OPS.hw_eui64();
+        recovery::finish(None);
+        let (id, state) = control::setup(radio, zloe::coordinator).await;
+        recovery::finish(Some(c"restoring"));
+        start = Some(id);
+        // Load the committed FAP through the same path as a subsequent boot.
+        storage::initialize(&state).and_then(|()| storage::open())
+    } else {
+        storage::open()
+    };
+    let storage = match result {
         Ok(storage) => storage,
         Err(reason) => {
             storage::close();
@@ -38,12 +54,15 @@ async fn main_task(spawner: embassy_executor::SendSpawner) {
                 _ => c"restore_failed",
             };
             recovery::finish(Some(blocked));
+            control::start_reply(start, Status::NetworkStartFailed);
             return;
         }
     };
 
     // A remote duplicate cache can outlive the previous process.
-    EmbassyRuntime::sleep(Tunables::default().aps_duplicate_rejection_timeout()).await;
+    if start.is_none() {
+        EmbassyRuntime::sleep(Tunables::default().aps_duplicate_rejection_timeout()).await;
+    }
     let spawner = EmbassySpawner::new(spawner);
     let router = Arc::new(crate::router(spawner, storage));
     let driver = router.clone();
@@ -51,10 +70,12 @@ async fn main_task(spawner: embassy_executor::SendSpawner) {
     if router.start().await.is_err() {
         storage::close();
         recovery::finish(Some(c"network_start_failed"));
+        control::start_reply(start, Status::NetworkStartFailed);
         return;
     }
     control::running(true);
     recovery::finish(None);
+    control::start_reply(start, Status::Ok);
 
     let mut uplink = uplink::Uplink::default();
     // The driver handles remote leave requests independently of HTTP.

@@ -34,7 +34,9 @@ The Linux alpha package includes Zigbee2MQTT with the Fabric adapter,
 the observer and an optional local UA/EN panel. Use an existing MQTT
 broker. Start the host on native Linux with Compose or in a
 [Debian 13 systemd guest](integrations/systemd/README.md). Prepare the
-AP separately. The public SLZB driver requires an enrolled radio.
+AP separately. A fresh SLZB can use `u-public` directly with a compatible
+MG24 radio image. This [first boot](docs/evidence/esp-port.md#fresh-slzb-u)
+has passed host tests and still needs a physical trial.
 
 ## Known issues
 

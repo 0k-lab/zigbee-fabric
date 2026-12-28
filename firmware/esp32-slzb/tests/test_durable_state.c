@@ -16,13 +16,21 @@ static slot_t a, b;
 static unsigned writes, commits;
 static char stored[16];
 static uint32_t floor_counter;
-static bool fault;
+static bool fault, missing;
+static uint32_t setup = UINT32_MAX;
+bool fabric_setup_begin(bool keyed);
+bool fabric_setup_consume(void);
 
 bool fabric_replay_read(const uint8_t sender[8], uint32_t *out, bool *found);
 bool fabric_replay_write(const uint8_t sender[8], uint32_t counter);
 
 esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *out)
 {
+    if (!strcmp(key, "setup")) {
+        if (fault) return -1;
+        *out = setup;
+        return setup == UINT32_MAX ? ESP_ERR_NVS_NOT_FOUND : ESP_OK;
+    }
     assert(handle == 1 && strlen(key) == 15);
     if (fault) return -1;
     if (strcmp(stored, key)) return ESP_ERR_NVS_NOT_FOUND;
@@ -32,6 +40,10 @@ esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *out)
 
 esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 {
+    if (!strcmp(key, "setup")) {
+        setup = value;
+        return ESP_OK;
+    }
     assert(handle == 2 && strlen(key) == 15);
     memcpy(stored, key, sizeof(stored));
     floor_counter = value;
@@ -48,6 +60,8 @@ static slot_t *slot(const char *key)
 esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
     assert(!strcmp(name, "zig-state"));
+    if (missing && mode == NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
+    missing = false;
     *handle = mode == NVS_READONLY ? 1 : 2;
     return ESP_OK;
 }
@@ -99,6 +113,17 @@ static void reject(slot_t left, slot_t right)
 
 int main(void)
 {
+    assert(!fabric_setup_begin(false)); // existing empty namespace is ambiguous
+    missing = true;
+    assert(!fabric_setup_begin(true)); // old key, lost state
+    assert(fabric_setup_begin(false));
+    assert(fabric_setup_begin(true)); // interrupted before StartNetwork
+    fault = true;
+    assert(!fabric_setup_consume());
+    fault = false;
+    assert(fabric_setup_consume());
+    assert(!fabric_setup_consume() && !fabric_setup_begin(false));
+    commits = 0;
     slot_t gen[6] = {0};
     assert(ziggurat_platform_state_read(NULL, 0) == 0);
     for (uint8_t i = 1; i <= 5; ++i) {
@@ -110,6 +135,8 @@ int main(void)
         assert(ziggurat_platform_state_read(NULL, 0) == 1);
         assert(ziggurat_platform_state_read(&out, 1) == 1 && out == i);
     }
+    setup = 1;
+    assert(!fabric_setup_begin(true) && !fabric_setup_consume());
     // Loss of the newest record must not revive an older counter reservation.
     reject(gen[0], gen[4]);
     reject(gen[3], gen[0]);

@@ -76,6 +76,7 @@ cp integrations/docker/Dockerfile* integrations/docker/compose.yaml integrations
 cp -R third_party/licenses "$bundle/"
 cp "$work/$runtime/LICENSE" "$bundle/licenses/node.txt"
 cp third_party/radium-0.7.0/LICENSE.txt "$bundle/licenses/radium.txt"
+python3 -B tools/rust-notices.py "$target" > "$bundle/licenses/rust.txt"
 
 # The broker lives only on the test mount. No route to an actual PAN.
 docker run --rm --network none --platform "linux/$arch" --read-only \

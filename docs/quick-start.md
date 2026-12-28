@@ -165,7 +165,10 @@ time separately. Observer data older than 330 seconds is stale.
 
 ## 5. Connect the AP and first device
 
-Follow the [radio guide](radios.md) using the issued directory in
+On a fresh SLZB U install the MG24 RCP first, then the `u-public`
+ESP32-S3 image. The [direct setup](evidence/esp-port.md#fresh-slzb-u) has
+passed host tests and awaits a physical trial. Never write a full image
+to an enrolled AP. Follow the [radio guide](radios.md) using the issued directory in
 `state/pan/`. Confirm an authenticated packet via the AP and a fresh
 table reply. Until then leave pairing closed. For another AP follow
 [offline issuance and enrollment](operations.md#transferred-pan) with

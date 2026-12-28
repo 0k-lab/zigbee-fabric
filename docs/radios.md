@@ -73,15 +73,15 @@ owner key outside the checkout and [set its public pin](../firmware/esp32-slzb/R
 **before** building the first image. Omitting the pin excludes owner OTA.
 
 ```sh
-cargo fetch --locked --manifest-path crates/ziggurat-ot/Cargo.toml
-sh firmware/esp32-slzb/build.sh u
-(
-  cd firmware/esp32-slzb/build-u
-  cat flash_args
-  python -m esptool --chip esp32s3 merge_bin -o fresh-u.bin --fill-flash-size 16MB @flash_args
-)
+. "$IDF_PATH/export.sh"
+# The first build may download locked Rust dependencies.
+CARGO_NET_OFFLINE=false sh firmware/esp32-slzb/build.sh u-public
+python firmware/esp32-slzb/fresh-image.py
 ```
 
+The [merge tool](../firmware/esp32-slzb/fresh-image.py) compares the full
+16 MiB against the four inputs and erased space and prints SHA-256.
+Use only the output from a successful run. It never connects to the board.
 Verify the generated layout against the [board profile](../firmware/esp32-slzb/README.md#u-board-and-flash-layout).
 The fresh image has bootloader at 0, partition table at 0x8000, blank
 0x9000–0x1ffff, application at 0x20000 and OTA selector at 0x820000.
@@ -97,7 +97,7 @@ Writing just the application on a stock S3 leaves incompatible data.
    Spinel at 460800 8N1 with RTS/CTS. The old host may no longer see it.
 2. **S3 over USB.** Only on a verified, backed-up, uncommissioned spare,
    select the ESP32-S3 USB download port. In esptool 4.14.0 write the
-   complete `build-u/fresh-u.bin` at offset 0 and verify by readback
+   complete `firmware/esp32-slzb/build-u-public/fresh-u-public.bin` at offset 0 and verify by readback
    before allowing normal boot. This replaces the entire host flash.
    Keep the chip in loader mode until the console is ready. Never send
    the merged file to stock OTA or use it on an enrolled AP.
@@ -134,7 +134,7 @@ The first host initialization issues a private kit under
 on Debian. Verify the Linux coordinator is ready, and check that the kit
 matches the intended EUI, channel, short address and coordinator IP.
 Keep `linux.state` on Linux. Send the four raw files **one at a time**
-to the original `u` firmware over the isolated link. Use the same protected
+to `u-public` over the isolated link. Use the same protected
 header and `Content-Type: application/octet-stream`. Require HTTP 200
 and the indicated body at each step. Record each attempt privately.
 Stop on any mismatch or uncertain response. Never automate a retry.
@@ -154,8 +154,17 @@ Afterward expect `role=router`, `started=true`, no startup block and
 observer before [opening admission](quick-start.md#5-connect-the-ap-and-first-device).
 On reboot let the AP restore its own state. Never replay the kit.
 
-**Moving to the public driver is a separate, one-way migration.** Only
-an enrolled AP with a valid snapshot can use `u-public`. Build it
+**First boot on a spare.** The [host tests](evidence/esp-port.md#fresh-slzb-u)
+cover direct setup. Physical first boot is still unverified. The key and
+peer persist. Configure is held in RAM until StartNetwork. A reset before
+StartNetwork discards Configure. Check the recorded steps and status
+before continuing with the same kit. StartNetwork closes setup before
+the first persistent network write. A timeout or power cut may leave the
+AP enrolled or blocked. Inspect the status and serial log. Never clear
+the state, reload a backup or resend StartNetwork to resolve uncertainty.
+
+**Migrating an enrolled `u` router is one way.** Preserve the valid
+snapshot and use only the `u-public` application for the update. Build it
 with the same owner pin and follow the [signed maintenance procedure](../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards).
 It converts the snapshot to FAP. Do not downgrade or restore older flash.
 [What was measured](evidence/esp-port.md#physical-update).
