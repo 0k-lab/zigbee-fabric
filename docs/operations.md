@@ -258,6 +258,9 @@ after export, keep the network stopped.
 
 For a fresh Linux guest, [install the boot services](../integrations/systemd/README.md).
 One provisioned AP is sufficient. The coordinator can start before the AP.
+To undo a completed package update use [rollback](../integrations/systemd/README.md#rollback-and-interrupted-updates).
+For a pending switch use `recover` with the same coordinator EUI. Both
+select installed code and preserve the current data directories.
 Check the bridge identity and read a device before accepting recovery.
 
 The WebSocket is privileged and loopback-only. Keep the host trusted.

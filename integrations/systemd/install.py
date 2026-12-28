@@ -12,10 +12,12 @@ import pwd
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 SOURCE = Path(__file__).resolve().parent
@@ -25,6 +27,7 @@ DATA = Path("/var/lib/zigbee2mqtt")
 OBS = Path("/var/lib/ziggurat-observer")
 USERS = ("ziggurat", "zigbee2mqtt", "ziggurat-observer")
 OWNER = Path("/etc/zigbee-fabric")
+TEMPLATES = Path("/etc/systemd/system")
 UNITS = ("ziggurat@.service", "ziggurat-z2m@.service", "ziggurat-observer@.service")
 # Node 24.24.0 from the official Linux archives, indexed by ELF e_machine.
 NODE = {
@@ -174,9 +177,177 @@ def configure_clients(args, standalone, mqtt):
 
 
 def publish(release, live):
-    next_link = live.with_name(live.name + ".next")
-    next_link.symlink_to(release)
-    next_link.replace(live)
+    # A killed installer must not leave a fixed .next name blocking recovery.
+    with tempfile.TemporaryDirectory(dir=live.parent) as tmp:
+        link = Path(tmp) / "link"
+        link.symlink_to(release)
+        link.replace(live)
+
+
+def release_path(digest):
+    require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "Invalid release ID")
+    return LIVE.with_name("zigbee-fabric-" + digest)
+
+
+def fingerprint(root):
+    """Bind a payload ID to the actual installed files, including modes and names."""
+    digest = hashlib.sha256()
+    require(root.is_dir() and not root.is_symlink(), "Missing or unsafe release directory")
+    for path in [root, *sorted(root.rglob("*"))]:
+        meta = path.lstat()
+        directory = stat.S_ISDIR(meta.st_mode)
+        require(meta.st_uid == os.geteuid() and not meta.st_mode & 0o7022
+                and (directory or stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1),
+                "Unsafe release entry: " + str(path))
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0" + meta.st_mode.to_bytes(4))
+        if not directory:
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
+def verified(entry):
+    path = release_path(entry["payload"])
+    require(fingerprint(path) == entry["tree"], "Installed release has changed: " + str(path))
+    return path
+
+
+def save(state):
+    # A single durable record selects both the committed and fallback versions.
+    with tempfile.NamedTemporaryFile(dir=OWNER, mode="w", delete=False) as f:
+        try:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, OWNER / "releases.json")
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+    fd = os.open(OWNER, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def releases(eui):
+    path = OWNER / "releases.json"
+    live = LIVE.readlink()
+    if not os.path.lexists(path):
+        # One-time adoption of the original installer's root-owned deployment.
+        digest = live.name.removeprefix("zigbee-fabric-")
+        require(live == release_path(digest), "Unknown installed release")
+        current = dict(payload=digest, tree=fingerprint(live))
+        return dict(eui=eui, current=current, previous=None)
+    require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid()
+            and not path.stat().st_mode & 0o077, "Unsafe release record")
+    state = json.loads(path.read_bytes())
+    allowed = [release_path(state["current"]["payload"])]
+    if "pending" in state:
+        allowed.append(release_path(state["pending"]))
+    require(state["eui"] == eui and live in allowed, "Unexpected live release")
+    return state
+
+
+def check_variant(release):
+    host = host_name(release)
+    binary = Path("/usr/local/bin") / host
+    standalone = host == "fabric-coordinator"
+    require(binary.is_symlink() and binary.readlink() == LIVE / "bin" / host
+            and (OWNER / "lan").is_file() == standalone, "Coordinator change requires an explicit migration")
+    if standalone:
+        require((PAN / "coordinator.transferred").is_file() and (PAN / "pan.state").is_file()
+                and not os.path.lexists(PAN / "coordinator.snapshot"), "Ambiguous standalone state")
+    else:
+        require((PAN / "coordinator.snapshot").is_file() and not os.path.lexists(PAN / "pan.state"),
+                "Ambiguous legacy state")
+
+
+def client_versions(release):
+    modules = release / "build/zigbee2mqtt/node_modules"
+    return [json.loads((modules / name / "package.json").read_bytes())["version"]
+            for name in ("zigbee2mqtt", "zigbee-herdsman")]
+
+
+def deploy(release):
+    publish(release, LIVE)
+    with tempfile.TemporaryDirectory(dir=TEMPLATES) as tmp:
+        for unit in UNITS:
+            path = Path(tmp) / unit
+            shutil.copyfile(release / unit, path)
+            path.chmod(0o644)
+            path.replace(TEMPLATES / unit)
+    run("sync", "-f", LIVE.parent)
+    run("sync", "-f", TEMPLATES)
+
+
+def activate(release, units):
+    # Prevent a boot halfway through replacing the three unit files.
+    run("systemctl", "disable", "--now", *reversed(units))
+    run("sync", "-f", TEMPLATES)
+    host = release / "bin/fabric-coordinator"
+    run("runuser", "-u", "ziggurat", "--", "python3", "-IB", release / "bin/ap-registry.py",
+        "--fabric", PAN, "check", *(["--importer", host] if host.is_file() else []))
+    deploy(release)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", *units)
+    # Type=simple can briefly look active before Node exits. Stay inside RestartSec.
+    time.sleep(3)
+    for unit in units:
+        run("systemctl", "is-active", "--quiet", unit)
+    run("systemctl", "enable", *units)
+    for unit in units:
+        run("systemctl", "is-enabled", "--quiet", unit)
+    run("sync", "-f", TEMPLATES)
+
+
+def restore(state, units):
+    release = verified(state["current"])
+    check_variant(release)
+    activate(release, units)
+    state.pop("pending", None)
+    save(state)
+    print("Recovered", release.name)
+
+
+def change(args, units):
+    state = releases(args.eui)
+    if args.action == "recover":
+        require("pending" in state, "No interrupted switch")
+        restore(state, units)
+        return
+    require("pending" not in state, "Interrupted switch. Run install.sh recover " + args.eui)
+    current = verified(state["current"])
+    check_variant(current)
+    if args.action == "rollback":
+        target = state["previous"]
+        require(target, "No previous release recorded")
+        release = verified(target)
+    else:
+        with tempfile.TemporaryDirectory(dir=LIVE.parent) as tmp:
+            stage = Path(tmp)
+            digest = unpack(stage, platform.machine())
+            release = release_path(digest)
+            require(release != current, "Release already active")
+            stage.chmod(0o755)
+            target = dict(payload=digest, tree=fingerprint(stage))
+            if os.path.lexists(release):
+                verified(target)
+            else:
+                stage.rename(release)
+    require(host_name(current) == host_name(release), "Coordinator change requires an explicit migration")
+    require(client_versions(current) == client_versions(release), "Client change requires an explicit migration")
+    run("sync", "-f", LIVE.parent)
+    save(dict(state, pending=target["payload"]))
+    print(f"If interrupted, run sh install.sh recover {args.eui}", flush=True)
+    try:
+        activate(release, units)
+    except (OSError, subprocess.CalledProcessError, SystemExit) as failure:
+        print("Activation failed. Restoring the last committed release.", file=sys.stderr)
+        restore(state, units)
+        raise SystemExit(f"{args.action} failed. Previous release restored: {failure}") from failure
+    previous = state["current"] if args.action == "update" else None
+    save(dict(eui=args.eui, current=target, previous=previous))
+    print("Activated", release.name)
 
 
 def check_unused():
@@ -191,33 +362,32 @@ def install(args):
     require(os.geteuid() == 0 and platform.machine() in ("x86_64", "aarch64") and
             Path("/etc/debian_version").read_text().startswith("13.") and Path("/run/systemd/system").is_dir(),
             "Requires root on a dedicated Debian 13 amd64 or arm64 systemd guest")
-    templates = Path("/etc/systemd/system")
     binaries = [Path("/usr/local/bin") / name for name in ("ziggurat", "fabric-coordinator")]
     marker = OWNER / "coordinator"
-    fresh = args.action == "init"
-    if fresh:
-        check_unused()
-        require(args.router_eui != args.eui and args.coordinator_ip != args.router_ip,
-                "Use distinct router and coordinator identities and addresses")
-        require(not any(shutil.which(b.name) for b in binaries) and not any(os.path.lexists(p) for p in
-                (PAN, DATA, OBS, LIVE, OWNER, *binaries,
-                 "/opt/pilot", *(templates / u for u in UNITS))), "Guest already in use")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind((args.coordinator_ip, 19790))
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 9999))
-        for user in USERS:
-            try:
-                pwd.getpwnam(user)
-            except KeyError:
-                continue
-            raise SystemExit("Existing service account")
-        mqtt = mqtt_settings(args)
-    else:
+    units = [u.replace("@", "@" + args.eui) for u in UNITS]
+    if args.action != "init":
         require(marker.is_file() and marker.read_text() == args.eui and LIVE.is_symlink()
                 and (PAN / "coordinator.floor").read_text().startswith(args.eui + " ")
                 and (OBS / "observer.json").is_file() and (DATA / "configuration.yaml").is_file(), "Unknown installation or coordinator")
-    units = [u.replace("@", "@" + args.eui) for u in UNITS]
+        change(args, units)
+        return
+    check_unused()
+    require(args.router_eui != args.eui and args.coordinator_ip != args.router_ip,
+            "Use distinct router and coordinator identities and addresses")
+    require(not any(shutil.which(b.name) for b in binaries) and not any(os.path.lexists(p) for p in
+            (PAN, DATA, OBS, LIVE, OWNER, *binaries,
+             "/opt/pilot", *(TEMPLATES / u for u in UNITS))), "Guest already in use")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind((args.coordinator_ip, 19790))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 9999))
+    for user in USERS:
+        try:
+            pwd.getpwnam(user)
+        except KeyError:
+            continue
+        raise SystemExit("Existing service account")
+    mqtt = mqtt_settings(args)
     opt = LIVE.parent
     with tempfile.TemporaryDirectory(dir=opt) as tmp:
         stage = Path(tmp)
@@ -225,50 +395,35 @@ def install(args):
         host = host_name(stage)
         standalone = host == "fabric-coordinator"
         binary = Path("/usr/local/bin") / host
-        if not fresh:
-            require(host_name(LIVE) == host and binary.is_symlink() and binary.readlink() == LIVE / "bin" / host
-                    and (OWNER / "lan").is_file() == standalone,
-                    "Coordinator change requires an explicit migration")
-            if standalone:
-                require((PAN / "coordinator.transferred").is_file() and (PAN / "pan.state").is_file()
-                        and not os.path.lexists(PAN / "coordinator.snapshot"), "Ambiguous standalone state")
-            else:
-                require((PAN / "coordinator.snapshot").is_file() and not os.path.lexists(PAN / "pan.state"),
-                        "Ambiguous legacy state")
-        release = opt / ("zigbee-fabric-" + digest)
+        release = release_path(digest)
         require(not os.path.lexists(release), "Release already staged. Check deployment state")
-        if fresh:
-            subprocess.run(["apt-get", "update"], check=True, umask=0o022)
-            subprocess.run(["apt-get", "install", "-y", "--no-install-recommends",
-                            "libstdc++6"], check=True, umask=0o022)
-            for user in USERS:
-                run("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
-            OWNER.mkdir(mode=0o700)
-            provision(stage, PAN, args)
-            run("chown", "-R", "ziggurat:ziggurat", PAN)
-            configure_clients(args, standalone, mqtt)
-            binary.symlink_to(LIVE / "bin" / host)
-        else:
-            run("systemctl", "stop", *reversed(units))
+        subprocess.run(["apt-get", "update"], check=True, umask=0o022)
+        subprocess.run(["apt-get", "install", "-y", "--no-install-recommends",
+                        "libstdc++6"], check=True, umask=0o022)
+        for user in USERS:
+            run("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
+        OWNER.mkdir(mode=0o700)
+        provision(stage, PAN, args)
+        run("chown", "-R", "ziggurat:ziggurat", PAN)
+        configure_clients(args, standalone, mqtt)
+        binary.symlink_to(LIVE / "bin" / host)
         stage.chmod(0o755)
         stage.rename(release)
-    publish(release, LIVE)
-    for unit in UNITS:
-        run("install", "-m", "0644", release / unit, templates / unit)
-    if fresh:
-        marker.write_text(args.eui)
+    deploy(release)
+    marker.write_text(args.eui)
+    save(dict(eui=args.eui, current=dict(payload=digest, tree=fingerprint(release)), previous=None))
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", "--now", *units)
-    run("systemctl", "is-active", *units)
+    for unit in units:
+        run("systemctl", "is-active", unit)
 
 
 def parse():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("verify")
-    update = actions.add_parser("update")
     init = actions.add_parser("init")
-    for action in (init, update):
+    for action in (init, actions.add_parser("update"), actions.add_parser("rollback"), actions.add_parser("recover")):
         action.add_argument("eui")
     init.add_argument("--coordinator-ip", type=address, required=True)
     init.add_argument("--router-ip", type=address, required=True)
@@ -298,4 +453,7 @@ if __name__ == "__main__":
     else:
         with open("/run/ziggurat-install.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            install(args)
+            try:
+                install(args)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+                raise SystemExit(f"{args.action} failed: {exc}") from exc

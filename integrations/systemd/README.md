@@ -129,26 +129,58 @@ with OpenSSL 3 while the services are stopped.
 
 ## Upgrade
 
-Build the same coordinator variant into an empty directory. The installer
-rejects a change of coordinator before stopping the running services.
-Transfer the package as above.
-Use the original coordinator EUI on the guest.
+Use the installer from the new, verified package as root. Keep that
+directory available for recovery. Use the original coordinator EUI in
+place of the example below.
 
 ```sh
 sh install.sh update 0200000000000001
+```
+
+The first update from a pre-journal installation takes the existing
+root-owned release as its baseline. Verify its origin first. Updates
+require the same coordinator variant and matching Zigbee2MQTT and
+zigbee-herdsman versions. Changing those requires a separate migration
+review because the client can rewrite its database on startup.
+
+The installer stages the release before stopping services and records
+the switch in `/etc/zigbee-fabric/releases.json`. It temporarily disables
+the three units, validates the current AP registry with the selected
+release, replaces the code link and templates, and starts the services.
+It checks each unit three seconds after startup and restores autostart.
+A failed activation triggers one attempt to restore the last committed
+release. The command reports failure even if that attempt succeeds.
+
+## Rollback and interrupted updates
+
+Choose the command that matches the situation. Run it from the same
+verified installer directory. Neither command needs the previous archive.
+
+| Situation | Command |
+| --- | --- |
+| The update completed but the new release has a problem | `sh install.sh rollback 0200000000000001` |
+| A switch was interrupted or the installer reports a pending switch | `sh install.sh recover 0200000000000001` |
+
+Rollback selects the previous installed release. It consumes that
+rollback point on success, so repeating the command cannot reapply a
+bad update. Use `update` with a verified package to install it again.
+Recovery returns to the last committed release. After an interruption
+services may stay disabled across a reboot until you run `recover`.
+If there is no pending switch, inspect service status before retrying.
+
+Keep the release directories, journal and data intact. If verification
+fails, stop and investigate the mismatch. Never edit the journal, restore
+old counters, or use `init` to repair an existing PAN. See the
+[recovery rules](../../docs/operations.md#restart-and-upgrade).
+
+```sh
 systemctl status ziggurat@0200000000000001 ziggurat-z2m@0200000000000001 \
   ziggurat-observer@0200000000000001
 ```
-
-The update checks the installation marker, stages a new release,
-stops the observer, client and coordinator, switches the code symlink
-and reloads the units. It preserves all data directories, MQTT credentials and
-discovery settings. Existing installations with a local broker retain it.
-Manage that broker independently. Inspect failures before retrying. Never downgrade
-a state reader or restore old counters. See [recovery](../../docs/operations.md#restart-and-upgrade).
 
 The [standalone coordinator](fabric-coordinator@.service) runs as
 `ziggurat@<eui>` and signals readiness after loading
 state, reserving counters and binding the API. Check the [client](ziggurat-z2m@.service)
 logs, MQTT bridge identity, admission status and an actual device read.
-See [offline checks and remaining limits](../../docs/evidence/install.md).
+A running process alone cannot confirm MQTT or radio delivery.
+See [guest checks and remaining limits](../../docs/evidence/install.md#interrupted-update-and-rollback).

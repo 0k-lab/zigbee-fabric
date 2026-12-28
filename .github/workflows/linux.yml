@@ -56,6 +56,7 @@ jobs:
           cargo test --locked --offline -p ziggurat-server --bin zloe-provision
           cargo test --locked --offline --workspace --all-targets --features linux-ap --manifest-path coordinator/Cargo.toml
           python3 -B -m unittest discover -s integrations/zigbee2mqtt/observer
+          python3 -IB integrations/systemd/test_update.py
           sh firmware/esp32-slzb/test-host.sh
           export MBEDTLS_INCLUDE=/usr/include
           MBEDCRYPTO_LIB=$(cc -print-file-name=libmbedcrypto.a)

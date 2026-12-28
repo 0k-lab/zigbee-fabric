@@ -192,3 +192,110 @@ attributes. Both Linux packages were rebuilt using the commands above.
 The offline installer tests passed on both architectures. Check the outer
 archive and nested payload for UID and GID zero, empty owner names and no
 extended attributes. Keep private observations outside the source export.
+
+## Debian 13 guest lifecycle
+
+**2026-12-28, isolated arm64 guests.** Tested a local standalone package
+from the tree published as `14b7f46`. The archive SHA-256 was
+`a56187a9339abadcbc719a0bc92a2e9b9fdbe0790ef0d66f082ca8a544ec2e71`.
+The [first hosted Linux build](https://github.com/0k-lab/zigbee-fabric/actions/runs/52179256947)
+passed on amd64 and arm64. That push did not produce release assets.
+
+Both guests ran Debian 13.8 with systemd 257.13 and Python 3.13.5.
+A separately installed Mosquitto 2.0.21 required authentication on
+loopback. The two synthetic IPv4 addresses were bound to loopback as
+well. No physical radio or existing network participated.
+
+- An isolated LXC guest reached the Debian repositories. Its systemd
+  instance restarted twice on a shared kernel. The client logged MQTT
+  `ECONNRESET` on both shutdowns as the broker stopped. It stopped
+  cleanly and reconnected on startup. Two kernel-related mounts failed
+  before installation and remained failed in LXC.
+- A fresh VM booted Debian kernel `6.12.117+deb13-cloud-arm64` three
+  times with distinct boot IDs on one persistent disk, with a clean
+  power-off between boots. It had no network interface beyond loopback.
+  APT sources were disabled and libstdc++6 was present in the image.
+  The final systemd check reported zero failed units.
+
+From the extracted package directory as root, run the
+[installation procedure](../../integrations/systemd/README.md#first-installation)
+with the sample synthetic addresses, `--mqtt-server mqtt://127.0.0.1:1883`,
+`--mqtt-user fabric` and `--base-topic test/zigbee2mqtt`. Supply a fresh
+test password via stdin. At each checkpoint verify the current service
+invocations, MQTT bridge state and identity, observer heartbeat, live AP
+registry and the coordinator's `Ready` line.
+
+| Checkpoint in each guest | NWK TX | APS TX |
+| --- | ---: | ---: |
+| Initial install A | 2 | 1 |
+| Guest restart | 4,098 | 4,097 |
+| Update to fixture B | 8,194 | 8,193 |
+| Manual return to A | 12,290 | 12,289 |
+| Guest restart | 16,386 | 16,385 |
+
+All three services were enabled and active with no automatic restarts.
+The bridge came online with admission closed and the same coordinator,
+PAN and channel within each run. The AP registry matched one enrolled
+AP. The observer correctly reported an incomplete survey with the
+radio absent. Coordinator configuration, AP registry and peer file,
+client and observer settings, and broker configuration retained their
+hashes. Updates left the broker process running.
+
+**Return to the original package.** B changed only the observer unit
+description. The [installer](../../integrations/systemd/install.py)
+refused a wrong coordinator ID and a direct return to the already staged
+A digest before stopping services. After verifying that the code and state
+readers were identical, the operator moved the inactive A directory aside
+and used `sh install.sh update 0200000000000001` from A. The resulting
+release matched the original files byte for byte. No state was restored.
+
+This tests package switching and manual recovery with identical binaries.
+Cross-version compatibility, automatic rollback, abrupt power loss,
+physical device delivery and the private overview remain unverified.
+The private run record retains commands, fixture scripts and journal digests.
+
+## Interrupted update and rollback
+
+**2026-12-28, isolated Debian 13.8 arm64.** Used the guest setup above
+and the same A payload with the revised [installer](../../integrations/systemd/install.py)
+(SHA-256 `119f471d0a70816c8d9e07a515a5f0a9b2dc8bf19d4595444248bdf71cd457fc`).
+For the [switch tests](../../integrations/systemd/test_update.py) run
+`python3 -IB integrations/systemd/test_update.py -v` from the repository
+root. Nine cases passed. Both original Linux payloads also passed
+the offline smoke test with the new installer.
+
+**LXC.** Started with A installed by the original installer. An early
+recovery attempt failed because systemd had unloaded the stopped units
+before `reset-failed`. Removing that step allowed `recover` to complete.
+A subsequent update and rollback passed. To test automatic recovery,
+replace the observer command in a disposable fixture with
+`ExecStart=/usr/bin/false` and regenerate the test payload checksum.
+The coordinator and client started, but the observer failed its individual
+active check. The update returned failure, A was restored automatically
+and all three services ran with MQTT online. Startup counters advanced
+from 12,290 / 12,289 to 20,482 / 20,481 across the two starts.
+
+**VM.** Used three distinct kernel boots with a persistent disk. Fixture B
+changed the observer description and appended a log message to `watch.cjs`.
+From the extracted directory run the [update](../../integrations/systemd/README.md#upgrade)
+with the synthetic EUI. In the guest test harness, a systemctl wrapper sent
+SIGKILL to the installer immediately before the explicit daemon reload.
+The live link and templates already selected B. The installer exited 137.
+Power off the guest cleanly and boot it again.
+
+1. All three units stayed disabled and inactive. Repeating the update
+   reported an interrupted switch. `sh install.sh recover 0200000000000001`
+   restored A and its autostart settings.
+2. Repeating B's update reused the verified directory. The observer
+   logged the new message. `sh install.sh rollback 0200000000000001`
+   restored A. A second rollback was refused.
+3. After another power-off and boot all three services started, the live
+   AP registry matched disk, the bridge was online and admission stayed
+   closed. The configuration hashes and five startup counter pairs
+   matched the checks above. One MQTT disconnect during guest shutdown
+   logged `ECONNRESET`. The client reconnected on the next boot.
+
+This covers process termination and clean guest restarts. A three-second
+systemd check cannot certify sustained health. Abrupt storage loss,
+different state readers, client database migrations and physical radio
+traffic remain open. Fixture scripts and logs stay in the private record.

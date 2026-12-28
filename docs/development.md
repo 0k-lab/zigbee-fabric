@@ -1,6 +1,6 @@
 # Development status
 
-Updated 2026-12-27. The [Linux coordinator](adr/0009-coordinator-placement.md)
+Updated 2026-12-28. The [Linux coordinator](adr/0009-coordinator-placement.md)
 remains the active design. **Both [pilot APs](hardware.md) are responding.**
 After the [December 24 power outage](evidence/stability.md#december-24-power-loss),
 the coordinator and SLZB resumed traffic. The [Slot 2 supervisor](evidence/hub-restart.md#december-24-blocked-start)
@@ -79,7 +79,7 @@ a public build. The private pilot currently depends on local client patches.
 | Device support | [Selected cases for 18 models](evidence/clients.md#alpha-model-compatibility) passed on loopback. Confirm real state and reporting per feature, especially thermostat configuration and the two models with set timeouts. |
 | Link loss | Repeat the [isolated host test](evidence/stability.md#isolated-ethernet-interruption) with asymmetric loss and RF overlap. Verify the first request, other zone, recovery and duplicate delivery on isolated hardware. |
 | Restart | Demonstrate automatic recovery from power loss on isolated hardware, including the guest and each AP, without re-pairing. |
-| Installation | [Standalone package](evidence/install.md#standalone-alpha-package) passed isolated amd64 and arm64 rehearsals. Verify full systemd installation, reboot, upgrade and rollback on a clean guest. Check that the bilingual overview survives client replacement. |
+| Installation | [Clean arm64 LXC and VM](evidence/install.md#debian-13-guest-lifecycle) passed installation, two restarts and a package switch with unchanged binaries. [Rollback and recovery](evidence/install.md#interrupted-update-and-rollback) passed with an observer change and the same state reader. Verify compatible coordinator changes, physical delivery and the bilingual overview. |
 | Publication | Review the release diff, third-party licenses, build instructions and published limitations. Exclude private site files and credentials. |
 
 ## Roadmap
@@ -202,7 +202,8 @@ Keep failed traces and report the exact revision and workload.
 | Dependencies | The [updated client](evidence/clients.md#december-26-dependency-upgrade) uses herdsman 11.3.0. Keep the adapter and converter dependency tree aligned. Pilot reads and selected converter replays passed. Confirm physical actuation and reporting per model. |
 | Device commands | The [general adapter](../integrations/zigbee2mqtt/README.md#general-zcl-commands) accepts manufacturer commands. Check converter behavior, sleepy devices, report support and payload sizes per model. Group and broadcast confirmations cannot establish member state. |
 | AP dependencies | Both [Slot 2](evidence/linux-ap.md#physical-transfer) and the [SLZB](evidence/esp-port.md#physical-update) use the public driver. Migration is one-way. The Linux AP [recovered the first ACK](evidence/linux-ap.md#measured-return-routes) in simulation with a measured RF route. Missing measurements and address reuse during downtime can still break the return path. Check state before repeating an action. Verify hardware recovery, sleepy polls, NVS latency, SLZB drops and heap under load. |
-| Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. The previous standalone build rejects endpoint discovery by a fresh client. The [store regression](evidence/recovery.md#directory-lock-lifetime) and [delayed startup](evidence/scale.md#readiness-and-return-path) passed locally. The supervised service restart passed. A guest reboot remains open. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
+| Upstream compatibility | [First commands](evidence/upstream.md#pilot-ap-compatibility) passed with a temporary parent hint in simulation. Test [cold admission](evidence/upstream.md#managed-clients) with APs coming online at different times, guard latency and process loss under traffic. The previous standalone build rejects endpoint discovery by a fresh client. The [store regression](evidence/recovery.md#directory-lock-lifetime) and [delayed startup](evidence/scale.md#readiness-and-return-path) passed locally. The supervised service restart passed. A [clean guest reboot](evidence/install.md#debian-13-guest-lifecycle) passed without radios. Verify delivery after reboot with a physical AP. Use [transfer-aware tools](operations.md#transferred-pan). Keep the old owner fenced. |
+| Package recovery | An interrupted switch can leave services disabled until [recovery](../integrations/systemd/README.md#rollback-and-interrupted-updates). The startup check covers early service failure. Confirm MQTT and device operation separately. Verify state compatibility before changing binaries. |
 | Recovery | [Replay floors survived SIGKILL](evidence/recovery.md#replay-after-process-loss) on the host. A [separate digest](evidence/recovery.md#independent-stopped-state-digest) can detect rollback of both cold copies. It requires a trusted final stop and does not guard live startup. Verify independent storage and [SLZB power recovery](evidence/esp-recovery.md#startup-diagnostics). |
 | Capacity | The [grouped writes](evidence/load.md#grouped-replay-writes) passed the two-AP simulation alone. [Competing storage activity](evidence/load.md#overlapping-storage-activity) exhausted retries even with six addresses. At 64 APs all four emulated amd64 runs on [separate virtual CPUs](evidence/load.md#separate-virtual-cpus) passed with little margin. Shared quotas and arm64 repeats still exceeded the transport retry budget. Verify on native amd64 with a separate generator. |
 | Key rotation | The [offline witnesses](evidence/rotation.md#restartable-offline-witnesses) share a test filesystem with the node records. Verify separate protected storage, link-key enrollment and sleeping devices on hardware. The deployed firmware and host lack live rotation. |
@@ -228,11 +229,11 @@ loss and keep incomplete samples visible. Site details stay private.
 
 ## Release checks
 
-The [Linux workflow](../tools/README.md#linux-alpha-archives) targets amd64
-and arm64. The [local package rehearsal](evidence/install.md#two-architecture-rehearsal)
-covers the binaries and client. Hosted CI and the tag-to-draft step still need
-a run. Verify the exact draft assets before promotion. Keep board-specific
-firmware separate until provisioning and distribution are reviewed.
+The [Linux workflow](../tools/README.md#linux-alpha-archives) passed on amd64
+and arm64 in the [first hosted run](https://github.com/0k-lab/zigbee-fabric/actions/runs/52179256947).
+The tag-to-draft step remains untested. Verify draft assets before promotion.
+Keep board-specific firmware separate until provisioning and distribution
+are reviewed.
 
 Use a clean checkout. Review commit identity, secrets, dependency terms
 and [distribution obligations](licenses.md). Keep lab archives out of releases.
