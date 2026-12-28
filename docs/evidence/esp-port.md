@@ -172,3 +172,33 @@ Observed SHA-256 values depend on the build environment.
 | Public S3 application without owner | 1,236,848 | `a4c70fe9c69a990b0b4d8ba9d669b79a077e420cb3f736f3ec7fbf3ceef6df95` |
 | Complete blank-state S3 | 16,777,216 | `a62f09bbbe103587efc51f0be30330ef9e9a4ab7430bcfbfd66214b76bb18be3` |
 | Original U application | 1,184,128 | `3711d6b135da5b90c40717bb2afa25f49eea98bda99a942e72d41a8829faa6b6` |
+
+## Candidate third-party MG24 RCP
+
+2026-12-29, offline file check only. Our [U stager](../../firmware/silabs-rcp/stage-slzb-mg24-rcp.py)
+uses the SDK OpenThread RCP sample with board-specific EUSART, clock
+and [volatile NVM3](../../firmware/silabs-rcp/smhub-volatile-nvm.c).
+The [ESP host](../../firmware/glue/ziggurat_glue.cpp) uses LinkRaw,
+including the local receive, transmit and source-match operations.
+A compatible radio does not have to implement the Fabric Ethernet
+transport or Zigbee routing.
+
+[Nerivec pre2](https://github.com/Nerivec/silabs-firmware-builder/releases/tag/v2026.6.2-pre2)
+lists `smlight_slzb06Mg24u_openthread_rcp_2026.6.2_3.1.2_460800_hw_flow.gbl`.
+The [IM48-U manifest](https://github.com/Nerivec/silabs-firmware-builder/blob/68c3126c346a759089b0357a3f0d2a7c5954da6d/manifests/smlight/smlight_slzb06Mg24u_openthread_rcp.yaml)
+matches TX PA5, RX PA6, CTS PB1, RTS PB0 and CTUNE 140. Pre1 had
+the opposite flow-control pins. The publisher specifies SLZB-OS 3.4.6
+or later. Our host replaces that software.
+
+On Darwin arm64, in a private directory, checked the release asset
+with `shasum -a 256 "$file"` and
+`commander gbl parse "$file" --app app.s37 --metadata metadata.bin`.
+SHA-256 `62fd71025e6c39ed687d295872d7888803bcc36cc0703f091f4c272d4429f014`
+matched GitHub. The GBL was 125,908 bytes. Metadata identified RCP
+3.1.2 on SDK 2026.6.2 at 460800 with hardware flow control. The
+[GBL and S-record readers](../../firmware/silabs-rcp/verify-slzb-mg24-rcp.py)
+agreed on 125,664 bytes from 0x08006000 to 0x08024af0 exclusive.
+Erase ends at 0x08026000. The metadata tag is outside our paired OTA
+format. This candidate is unqualified. Runtime NVM use, Spinel,
+source match, sleeping children and cold restart still need hardware
+evidence. Do not distribute the binary or use it as a pilot update.
