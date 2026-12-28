@@ -73,7 +73,12 @@ for guide in quick-start.md quick-start.uk.md radios.md; do
 done
 mkdir "$bundle/docker"
 cp integrations/docker/Dockerfile* integrations/docker/compose.yaml integrations/docker/init.py "$bundle/docker/"
-cp -R third_party/licenses "$bundle/"
+mkdir "$bundle/licenses"
+cp third_party/licenses/*.txt "$bundle/licenses/"
+# Ship the unmodified MPL source alongside its notice, even for offline users.
+serial=serialport-4.10.1.crate
+cp "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*/"$serial" "$bundle/licenses/$serial"
+echo "6ba5f8f29aa20853c4e3e85a33ec580eb66be1f057142e77a333834a318bacf2  $bundle/licenses/$serial" | shasum -a 256 -c -
 cp "$work/$runtime/LICENSE" "$bundle/licenses/node.txt"
 cp third_party/radium-0.7.0/LICENSE.txt "$bundle/licenses/radium.txt"
 python3 -B tools/rust-notices.py "$target" > "$bundle/licenses/rust.txt"

@@ -21,6 +21,8 @@ case "$profile" in
         board_define=1
         if [ "$profile" = u-public ]; then
             public=ON
+            remap="--remap-path-prefix=$ZIGGURAT=/fabric --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$ESP_RUST=/rust"
+            export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS="${CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS:-} $remap"
             manifest="$ZIGGURAT/experiments/esp-public/Cargo.toml"
             build_dir="$HERE/build-u-public"
         fi

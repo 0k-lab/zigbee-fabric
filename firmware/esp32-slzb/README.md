@@ -12,7 +12,8 @@ UART at 460800 8N1 with RTS/CTS. Choose a profile before building.
 | `u` (default) | U | [Original stack](../../crates/ziggurat-ot/) for commissioning, coordinator or router |
 | `non-u` | Classic ESP32, LAN8720, 115200 8N1 without flow control | Original stack, build checks only |
 
-For a new unit follow the [radio guide](../../docs/radios.md). Install the
+The [U release kit](../../docs/radios.md#download-the-s3-image) supplies the
+full blank-state USB image without signed maintenance. Install the
 MG24 application first and use `u-public` directly on the S3. The
 [first-boot tests](../../docs/evidence/esp-port.md#fresh-slzb-u) use
 simulated storage.
@@ -164,7 +165,9 @@ node "$ap/sign.cjs" rebind "$key" "$challenge" "$mac" "$current" "$peer" "$out" 
 
 4. In an approved hardware trial the signed binary is the body of
    authenticated `PUT /v1/update` or `PUT /v1/rebind`. Never retry a
-   timed-out write blindly. Check the active slot, firmware, fresh
+   timed-out write blindly. The server requests connection close and
+   [waits briefly for EOF](../../docs/evidence/update.md#restart-reply) before
+   restart. A successful reply acknowledges only the request. Check the active slot, firmware, fresh
    authenticated traffic and device readback after restart. Under
    `owner_update`, `running_offset` and `boot_offset` must both match
    the intended partition address in bytes (zero means unknown). An aborted

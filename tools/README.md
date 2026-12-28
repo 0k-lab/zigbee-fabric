@@ -53,15 +53,20 @@ Pull requests, main pushes and manual runs exercise both architectures.
 Linux packages include [Rust notices](rust-notices.py). Each Linux job
 checks Slot 2 enrollment and passes a disposable release kit to the public
 SLZB router tests. The [separate S3 job](../.github/workflows/firmware.yml)
-checks a disposable owner update and a merged image without publishing it.
-Pushing a tag such as `v0.1.0-alpha.1` also collects the two binary packages,
+tests an owner update, rejects that disposable build for packaging and
+rebuilds with both owner and radio options cleared. From the same IDF
+environment run `python tools/package-slzb-u.py` after the clean
+`u-public` build. It verifies the merge, screens both link maps and
+collects notices and the local MG24 build recipe. No key or GBL is needed.
+Pushing a tag such as `v0.1.0-alpha.1` collects both Linux packages,
+`zigbee-fabric-slzb-06mg24u.tar.gz`,
 [project and client sources](package-sources.sh) and SHA-256 manifest into
 an unpublished prerelease draft. Only the draft job receives write permission.
-For local preparation run `sh tools/package-sources.sh` from a clean revision
+After the client tests, run `sh tools/package-sources.sh` from the same clean revision
 and `(cd build/release && shasum -a 256 *.tar.gz > SHA256SUMS)`.
 Check the [release criteria](../docs/development.md#release-checks)
-before publishing. AP firmware has a [separate build](../firmware/README.md)
-and the pilot overview is site-specific.
+before publishing. Never attach a lab build, stock backup, owner-pinned
+image or locally generated MG24 file.
 
 ## Integration tests
 

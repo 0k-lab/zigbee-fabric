@@ -385,7 +385,7 @@ The service was active, inventory valid, observer fresh, one AP registered
 and zero members present. After `systemctl stop fabric-panel` all three
 original units remained active. The guest was disposed of.
 
-**Offline radio files.** Used the original `u` profile of the [U build sequence](../radios.md#build-the-radio-application-and-host)
+**Offline radio files.** Used the original `u` profile of the [U build sequence](../radios.md#prepare-the-mg24-application)
 with ESP-IDF 5.5.6, esptool 4.14.0 and no owner pin. The application was
 1,184,096 bytes. The 16 MiB merged image had erased bytes throughout
 [0x9000, 0x20000) and SHA-256
@@ -448,3 +448,37 @@ archive and four upstream archives. Each contained implementation sources.
 See [license review](../licenses.md#linux-package-review) for unresolved
 checks. Both workflows passed actionlint 1.7.12 locally. This exercise did
 not create a tag, run hosted jobs or publish assets.
+
+## U release kit and dependency sources
+
+2026-12-29, Darwin 27.3 arm64, based on `19a46e7`. Used the same
+[Linux prerequisites](../../tools/README.md#linux-alpha-archives) and
+offline caches as above. Ran the client tests, both Linux package
+commands and the source packager from the checkout root. Both CPU
+targets passed isolated install and restart and rejected the other CPU.
+After adding the development-only JS parser, the client suites passed
+80 and 11 tests. Source packaging reported `Verified 23 frontend locale files`.
+The [license inventory](../licenses.md) records why the tag alone was
+incomplete. No frontend JS was executed to recover the JSON.
+
+Ran the [S3 build sequence](update.md#restart-reply) in a separate
+clean source tree with `ZIGGURAT_GIT_VERSION=19a46e7-lab` and
+`SOURCE_DATE_EPOCH=1797120000`. The merged 16 MiB image SHA-256 was
+`63708b7954bb62e4e344053a2bcaaea2850b58d451447073bc543039c72ccd48`.
+The archive included the recipe and 89 normal Rust dependency notices.
+These are lab results. Use the manifest of the actual release for installation.
+
+From the extracted kit ran `sh mg24/build-im48-u.sh`. SLC CLI 6.0.22
+ran in an offline Linux arm64 container with JRE 21.0.6, configured
+Python and ZAP tool paths, the 2025.6.3 SDK and matching Linux Arm GNU
+12.2.Rel1 tools. The SLC wrapper used `--no-daemon --no-cache --ignore-slt`.
+Native Arm GNU 12.2.Rel1 and Commander handled compilation and GBL
+creation and parsing on the Mac. The generated EUSART header warned
+about missing generic pin configuration. Checked the board definitions
+in the generated project makefile and baud and flow control in the header.
+The application-only GBL was 123,164 bytes, SHA-256
+`1d61a039901ab4275e9d378d496b292d4bcb1d0b89db640860d6597f122a81ce`.
+The 123,076 program bytes matched both S-records, starting at 0x08006000
+with erase end 0x08026000. No GBL was included in the public kit.
+No board, production broker, release tag or public upload of binaries
+was involved in this rehearsal.

@@ -9,6 +9,7 @@
     "zigbee2mqtt": "2.14.4"
   },
   "devDependencies": {
+    "acorn": "8.15.0",
     "aedes": "2.2.1"
   }
 }

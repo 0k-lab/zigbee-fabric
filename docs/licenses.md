@@ -59,38 +59,88 @@ or GPL 3.0. In addition to the two projects above, the draft now includes
   manifest differed in scripts, packageManager and pnpm. Its
   [.gitattributes](https://github.com/nurikk/zigbee2mqtt-frontend/blob/4a21fb2780a3a26847ee96a98c49dc3f793c2998/.gitattributes)
   excludes all files from GitHub archives. The packager exports the pinned
-  tree with that filter disabled locally. Confirm the built assets and
-  complete build inputs against that tag before publication.
+  tree with that filter disabled locally. The [tag workflow](https://github.com/nurikk/zigbee2mqtt-frontend/blob/4a21fb2780a3a26847ee96a98c49dc3f793c2998/.github/workflows/release.yml)
+  downloads and trims translations before building. On 2026-12-29, 21 of
+  the 23 locale files in the tag were placeholders. English matched the
+  installed bundle. Basque differed after trimming. The [source step](../tools/frontend-locales.cjs)
+  restores all 23 editable JSON files from the pinned npm asset using
+  Acorn 8.15.0 without executing the bundle. It verifies the asset hash,
+  the English reference, locale list and combined JSON digest. See
+  `FABRIC-SOURCE.txt` inside the archive. A byte-identical frontend rebuild
+  remains unverified.
 
-The [Rust notice collector](../tools/rust-notices.py) reads normal dependency
-trees for the Linux targets. It includes package source locations and
-available root license files in `licenses/rust.txt`. It can include crates
-absent from the final executable, such as dependencies of other tools in
-the same Cargo package. The tree includes [serialport 4.10.1](https://crates.io/api/v1/crates/serialport/4.10.1/download)
-under MPL 2.0. The release review must also cover embedded assets,
-prebuilt native code, runtime libraries and notices inside source files.
-File presence alone does not establish compliance.
+The [Rust collector](../tools/rust-notices.py) records source locations
+and license texts for the locked normal dependency trees. This includes
+some code unused by individual binaries. Both Linux archives supply
+[serialport 4.10.1](https://crates.io/api/v1/crates/serialport/4.10.1/download)
+as unmodified MPL 2.0 source in `licenses/serialport-4.10.1.crate`
+(tar.gz), checked against Cargo.lock. Keep this file with the notices.
+Node 24.24.0 ships with its upstream LICENSE. The staged npm tree retains
+the installed packages' own notices. The undeclared `glossy` 0.1.7
+license is MIT according to its installed LICENSE.
+
+On 2026-12-29 the frontend and WindFront source locks matched the npm
+integrities of [Font Awesome Free 6.6.0](https://www.npmjs.com/package/@fortawesome/fontawesome-free/v/6.6.0),
+[SVG Core](https://www.npmjs.com/package/@fortawesome/fontawesome-svg-core/v/7.3.1)
+and [Free Solid 7.3.1](https://www.npmjs.com/package/@fortawesome/free-solid-svg-icons/v/7.3.1)
+and [React FontAwesome 3.5.0](https://www.npmjs.com/package/@fortawesome/react-fontawesome/v/3.5.0).
+Keep the [supplied notices](../third_party/licenses/) for code (MIT),
+icons (CC BY 4.0) and fonts (OFL 1.1). WindFront's NotoSans-Regular.ttf
+credits the [Noto Project Authors](https://github.com/notofonts/latin-greek-cyrillic)
+in its name table. Its copyright and OFL text accompany both packages.
+Review bundled assets and upstream source correspondence on each release.
+This inventory alone cannot establish clearance of every transitive work.
 
 ## Radio distribution
 
-Checked the following SDK trees and linker maps on 2026-12-28.
-The [firmware workflow](../.github/workflows/firmware.yml) builds the S3
-and checks the merged layout. It has no firmware upload step.
+### ESP32-S3
 
-- The [S3 application](evidence/esp-port.md#fresh-slzb-u) links ESP-IDF
-  [5.5.6](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/LICENSE)
-  components including OpenThread, lwIP and Mbed TLS. For binary distribution
-  reproduce the notices, terms and disclaimers from
-  [OpenThread](https://github.com/espressif/openthread/blob/43cc05a9bcf780bd758bad53d897e2d88cf8cb75/LICENSE)
-  and [lwIP](https://github.com/espressif/esp-lwip/blob/c6f2f878e7b0f86033214b85547d579be43351e3/COPYING).
-  [Mbed TLS](https://github.com/espressif/mbedtls/blob/2b96dd8eebe880f304c69976b3c2fa0c5100cbb6/LICENSE)
-  offers an Apache 2.0 option. Review the bootloader, remaining IDF components,
-  Rust crates and compiler runtimes before distributing the image.
-- The [MG24 U build](evidence/install.md#compose-and-the-lab-panel) pulled
-  objects from `librail_efr32xg24_gcc_release.a` and `libsl_openthread_cm33_gcc.a`.
-  [Simplicity SDK 2025.6.3 License.txt](https://github.com/SiliconLabs/simplicity_sdk/blob/842ee761bef215971efedffca91a029e6fd164e6/License.txt)
-  lists a Zlib exception for the first archive's directory. The second
-  lives under `protocol/openthread/libs`, outside that exception. Confirm
-  [MSLA](https://www.silabs.com/about-us/legal/master-software-license-agreement)
-  terms for this use and any per-file exceptions before redistributing a
-  GBL. The Linux bundle contains no Silicon Labs SDK or radio binary.
+On 2026-12-28 and 29 the fresh U app and bootloader link maps were
+checked against the [ESP-IDF 5.5.6 license inventory](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/docs/en/COPYRIGHT.rst).
+The only linked member of `libesp_phy.a` was `phy_override.c.obj`.
+The [U packager](../tools/package-slzb-u.py) checks the archive names
+in both maps, rejects other PHY objects and includes the IDF Apache
+license, component credits, Newlib, FreeRTOS, Xtensa HAL, TLSF,
+HTTP parser, [OpenThread](https://github.com/espressif/openthread/blob/43cc05a9bcf780bd758bad53d897e2d88cf8cb75/LICENSE)
+and NOTICE, [lwIP](https://github.com/espressif/esp-lwip/blob/c6f2f878e7b0f86033214b85547d579be43351e3/COPYING)
+and [Mbed TLS](https://github.com/espressif/mbedtls/blob/2b96dd8eebe880f304c69976b3c2fa0c5100cbb6/LICENSE)
+(Apache option). It carries the GCC runtime exception and GPL text for
+the Xtensa runtime, the Rust library inventory and local crate credits.
+[void 1.0.2](https://crates.io/api/v1/crates/void/1.0.2/download) declares
+MIT and names Jonathan Reem but omits the license file. The bundle supplies
+the standard MIT text with that attribution. Recheck headers and linked
+objects when changing the pinned SDK, compiler, board or Cargo graph.
+
+### MG24
+
+The public U kit carries only the Fabric recipe for the MG24. It uses
+the operator's SDK locally. The Linux packages contain no radio firmware.
+Do not attach a standalone GBL or a paired S3 image to a public release.
+
+The [Simplicity SDK 2025.6.3 license](https://github.com/SiliconLabs/simplicity_sdk/blob/842ee761bef215971efedffca91a029e6fd164e6/License.txt)
+lists Zlib for `platform/radio/rail_lib/autogen/librail_release`. The
+[IM48-U build](evidence/install.md#compose-and-the-lab-panel) linked
+`librail_efr32xg24_gcc_release.a` there. Its map also shows 12 bytes
+of `sl_openthread_init` in .text at 0x08011e88 from
+`protocol/openthread/libs/libsl_openthread_cm33_gcc.a(sl_openthread.o)`.
+That archive falls under the SDK's default library terms. OpenThread's
+BSD license alone does not cover it.
+
+The [Silicon Labs MSLA](https://www.silabs.com/about-us/legal/master-software-license-agreement)
+(version 20260804, reviewed 2026-12-28) sections 1, 4.1.6 and 4.2.5
+allow specific distribution of integrated object code to end users for
+authorized applications. Sections 5.1.2 and 5.4 preserve the library and
+require enforceable limits on use, copying, modification, resale,
+marketing, sublicensing, redistribution, reverse engineering and
+decompilation. Sections 7.3–7.4 require downstream protections for closed
+components. Sections 8 and 9 cover modified open source and third-party
+terms. An Apache notice on the project cannot impose those conditions.
+
+Before offering a prebuilt IM48-U download, confirm the applicable
+agreement and whether free alpha users qualify as end users for this
+SLZB application. Confirm the delivery mechanism and required end-user
+terms with Silicon Labs. A candidate is a board-specific download with
+terms accepted before delivery. Check the complete SDK, OpenThread and
+toolchain notices for that exact binary. Keep the vendor code separate
+from the project's open-source grant. No approval for unrestricted
+GitHub distribution has been established.

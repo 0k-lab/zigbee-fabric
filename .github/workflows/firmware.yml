@@ -10,11 +10,16 @@ on:
       - 'experiments/esp-public/**'
       - 'coordinator/**'
       - 'crates/**'
-      - 'third_party/radium-0.7.0/**'
+      - 'third_party/**'
+      - 'docs/radios.md'
+      - 'tools/package-slzb-u.py'
+      - 'tools/release-tar.sh'
+      - 'tools/rust-notices.py'
   push:
     branches: [main]
     paths: *inputs
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -62,8 +67,19 @@ jobs:
           cmake -S "$tls" -B "$RUNNER_TEMP/tls" -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DGEN_FILES=OFF
           cmake --build "$RUNNER_TEMP/tls" --target mbedcrypto --parallel 4
           export MBEDTLS_INCLUDE="$tls/include" MBEDCRYPTO_LIB="$RUNNER_TEMP/tls/library/libmbedcrypto.a"
-          unset FABRIC_OWNER_KEY
+          unset FABRIC_OWNER_KEY FABRIC_MG24_SHA256
           CARGO_NET_OFFLINE=false node firmware/esp32-slzb/tests/test-owner.cjs --build-public
+          if python tools/package-slzb-u.py; then
+            echo 'Disposable owner image passed the release guard' >&2
+            exit 1
+          fi
           sh firmware/esp32-slzb/build.sh u-public
-          python firmware/esp32-slzb/fresh-image.py
-          # No firmware upload. The MG24 RCP and redistribution review are separate.
+          python tools/package-slzb-u.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: slzb-06mg24u
+          path: build/release/zigbee-fabric-slzb-06mg24u.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

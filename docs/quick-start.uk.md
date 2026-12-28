@@ -37,8 +37,10 @@ Zigbee2MQTT, спостерігач і панель. До підключення
 мережу хоста. Забронюй приватні IPv4 для Linux та AP. Дозволь UDP 19790 в
 обидва боки лише між ними. Порти TCP 9999 і 8787 залиш на loopback.
 
-1. Візьми Linux-архів потрібної архітектури з цього проєкту й звір
-   SHA-256 із довіреним результатом тієї самої збірки. Якщо готового
+1. З [одного релізу](https://github.com/0k-lab/zigbee-fabric/releases)
+   завантаж `SHA256SUMS` і `zigbee-fabric-linux-amd64.tar.gz` або
+   `zigbee-fabric-linux-arm64.tar.gz`. Компілятор на Linux не потрібен.
+   Перевір контрольну суму перед розпакуванням. Якщо готового
    архіву ще немає, [збери його з коду](quick-start.md#2-prepare-the-matching-package).
    Розпакуй у приватний постійний каталог поза Git.
 2. Заміни приклади адрес та ідентифікаторів. EUI координатора має бути
@@ -50,6 +52,7 @@ Zigbee2MQTT, спостерігач і панель. До підключення
 ```sh
 umask 077
 arch=amd64  # або arm64
+grep "  zigbee-fabric-linux-$arch.tar.gz$" SHA256SUMS | sha256sum -c -
 mkdir -m 700 "$HOME/fabric-lab"
 tar -xzf "zigbee-fabric-linux-$arch.tar.gz" -C "$HOME/fabric-lab"
 cd "$HOME/fabric-lab/zigbee-fabric-linux-$arch"
@@ -122,6 +125,14 @@ curl -fsS http://127.0.0.1:8787/stats
 клієнт. Z2M може почати опитувати активні прилади.
 
 ## Як під’єднати перший прилад
+
+Для SLZB-06Mg24U r1.73 візьми з того ж релізу
+`zigbee-fabric-slzb-06mg24u.tar.gz`. [Перевір і розпакуй комплект](radios.md#download-the-s3-image).
+У ньому є готовий `fresh-u-public.bin` для ESP32-S3. Для MG24 після
+[налаштування інструментів](radios.md#prepare-the-mg24-application)
+виконай `sh mg24/build-im48-u.sh` з каталогу комплекту. Команда збирає
+і перевіряє GBL локально. Вона нічого не прошиває. Якщо плануєш підписані
+OTA, ще до першого запуску збери ESP32-S3 із власним публічним ключем.
 
 1. Перевір модель плати, резервні копії обох компонентів і шлях
    відновлення. [Інструкція для радіоточки](radios.md) містить профілі,

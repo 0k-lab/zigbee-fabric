@@ -52,9 +52,16 @@ the journal and subscribes to MQTT. Opening it sends no radio requests.
 
 ## 2. Prepare the matching package
 
-Use a trusted Linux alpha archive containing `docker/compose.yaml` and
-verify its digest against the same build. If building from source, follow
-the [Linux prerequisites](../tools/README.md#linux-alpha-archives). With
+Download `zigbee-fabric-linux-amd64.tar.gz` or `zigbee-fabric-linux-arm64.tar.gz`
+and `SHA256SUMS` from the same [alpha release](https://github.com/0k-lab/zigbee-fabric/releases).
+For a fresh U r1.73, also get the [SLZB kit](radios.md#download-the-s3-image).
+The kit supplies the S3 USB image. Only the MG24 needs a local build for
+a standard fresh install. No compiler is needed on the Linux host.
+
+<details>
+<summary>Optional Linux build from source</summary>
+
+Follow the [Linux prerequisites](../tools/README.md#linux-alpha-archives). With
 Rust 1.100.1, Node 24, npm, musl-tools, OpenSSL, Python 3.12+, Docker and
 the archive tools installed, run from the repository root on native Linux.
 
@@ -69,14 +76,19 @@ cargo fetch --locked --manifest-path coordinator/Cargo.toml
 sh tools/test-client.sh
 sh tools/package-linux.sh "$arch"
 cd build/release
+sha256sum "zigbee-fabric-linux-$arch.tar.gz" > SHA256SUMS
 ```
 
+</details>
+
+Check the archive against the trusted manifest before extraction.
 Keep the extracted package outside your source tree in a private,
 permanent directory. The Compose project stores its live data there.
 
 ```sh
 umask 077
 arch=amd64                         # match the archive
+grep "  zigbee-fabric-linux-$arch.tar.gz$" SHA256SUMS | sha256sum -c -
 mkdir -m 700 "$HOME/fabric-lab"
 tar -xzf "zigbee-fabric-linux-$arch.tar.gz" -C "$HOME/fabric-lab"
 cd "$HOME/fabric-lab/zigbee-fabric-linux-$arch"

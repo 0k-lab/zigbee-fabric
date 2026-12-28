@@ -158,7 +158,7 @@ on December 28.
 for the package tests, ESP-IDF 5.5.6 with Python 3.9, Xtensa Rust
 1.100.0.0, GCC 14.2.0. Use the [host library environment](monorepo.md#environment),
 the [S3 prerequisites](esp-port.md#fresh-slzb-u) and a clean source tree
-with the [IM48-U build products](../radios.md#build-the-radio-application-and-host).
+with the [IM48-U build products](../radios.md#prepare-the-mg24-application).
 Retain the generated project makefile and UART config. Set `reviewed_sha256`
 from the independently checked build. Run at the root.
 
@@ -247,3 +247,42 @@ Each returned the first two of 19 neighbors in 78 ms (SLZB) and
 
 The MG24 loader, transfer, interruption recovery and first installation
 on a fresh board remain separate hardware tests.
+
+## Restart reply
+
+**2026-12-29, source and host evidence.** On ESP-IDF 5.5.6
+(`880a203ae603d08a94d06aa01e0d6761958e5e9e`, inspected December 28),
+[`httpd_resp_send`](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/components/esp_http_server/src/httpd_txrx.c)
+sends the headers and body separately. The default socket send can
+succeed with data still queued. [`esp_restart`](https://github.com/espressif/esp-idf/blob/880a203ae603d08a94d06aa01e0d6761958e5e9e/components/esp_system/esp_system.c)
+suspends scheduling. The previous handler called it immediately, even
+on send failure. This is a plausible explanation for the two incomplete
+December 28 replies. No packet trace establishes the exact cause.
+
+After a committed S3 update, radio request or peer change, the HTTP task
+now sets TCP_NODELAY and Connection close, sends the reply, half-closes
+the socket and waits up to one second for peer EOF. The same restart
+rule applies to an uncertain peer commit with HTTP 500. A send error,
+disconnect, extra input or timeout cannot cancel the restart. EOF alone
+cannot prove that the client read the body or the new app booted.
+
+On Darwin 27.3 arm64 from the repository root, Node 24, C17, Mbed TLS
+and the [firmware toolchain](../../.github/workflows/firmware.yml), with
+both owner and radio inputs unset, ran
+
+```sh
+sh firmware/esp32-slzb/test-host.sh
+node firmware/esp32-slzb/tests/test-owner.cjs --build-public
+sh firmware/esp32-slzb/build.sh u-public
+python tools/package-slzb-u.py
+```
+
+The TCP loopback test read a complete example response after 100 ms,
+observed EOF, and exercised a silent peer, extra input and an invalid
+descriptor. The disposable signed app passed the host verifier. The
+separate fresh image passed layout checks. Neither was installed.
+At the next authorized update **from a build containing this change**,
+capture the response status, body and connection close. Independently
+verify ELF, both offsets, peer, advancing counters and traffic after
+boot. The first upload *to* such a build still uses the old HTTP handler.
+Never retry solely because the connection closed early.

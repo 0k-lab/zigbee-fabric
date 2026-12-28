@@ -85,6 +85,19 @@ for profile, stem, native_dir, package_dir in profiles:
     assert start == 0x08006000 and end < 0x080F4000
     erased_end = (end + 0x1FFF) & ~0x1FFF
     assert erased_end <= 0x080F4000
+    if profile == "im48-u":
+        project = release.parents[2]
+        settings = (project / (stem + ".project.mak")).read_text()
+        for flag in ("EFR32MG24A020F1024IM48=1", "SL_IOSTREAM_EUSART_VCOM_PERIPHERAL=EUSART0",
+                     "SL_IOSTREAM_EUSART_VCOM_TX_PIN=5", "SL_IOSTREAM_EUSART_VCOM_RX_PIN=6",
+                     "SL_IOSTREAM_EUSART_VCOM_CTS_PIN=1", "SL_IOSTREAM_EUSART_VCOM_RTS_PIN=0",
+                     "SL_IOSTREAM_EUSART_VCOM_TX_PORT=SL_GPIO_PORT_A", "SL_IOSTREAM_EUSART_VCOM_RX_PORT=SL_GPIO_PORT_A",
+                     "SL_IOSTREAM_EUSART_VCOM_CTS_PORT=SL_GPIO_PORT_B", "SL_IOSTREAM_EUSART_VCOM_RTS_PORT=SL_GPIO_PORT_B"):
+            assert f"'-D{flag}'" in settings, flag
+        config = (project / "config/sl_iostream_eusart_vcom_config.h").read_text()
+        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_BAUDRATE\s+460800\s*$", config, re.M)
+        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_FLOW_CONTROL_TYPE\s+SL_IOSTREAM_EUSART_UART_FLOW_CTRL_CTS_RTS\s*$", config, re.M)
+
     print(
         profile,
         f"GBL={len(encoded)}",
@@ -113,17 +126,6 @@ for profile, stem, native_dir, package_dir in profiles:
         versions = re.findall(rb"SL-OPENTHREAD/[a-zA-Z0-9._-]+; EFR32; [A-Za-z0-9 :]+\x00", encoded)
         assert len(versions) == 1 and len(versions[0]) <= 128
         version = versions[0][:-1].decode("ascii")
-        project = release.parents[2]
-        settings = (project / (stem + ".project.mak")).read_text()
-        for flag in ("EFR32MG24A020F1024IM48=1", "SL_IOSTREAM_EUSART_VCOM_PERIPHERAL=EUSART0",
-                     "SL_IOSTREAM_EUSART_VCOM_TX_PIN=5", "SL_IOSTREAM_EUSART_VCOM_RX_PIN=6",
-                     "SL_IOSTREAM_EUSART_VCOM_CTS_PIN=1", "SL_IOSTREAM_EUSART_VCOM_RTS_PIN=0",
-                     "SL_IOSTREAM_EUSART_VCOM_TX_PORT=SL_GPIO_PORT_A", "SL_IOSTREAM_EUSART_VCOM_RX_PORT=SL_GPIO_PORT_A",
-                     "SL_IOSTREAM_EUSART_VCOM_CTS_PORT=SL_GPIO_PORT_B", "SL_IOSTREAM_EUSART_VCOM_RTS_PORT=SL_GPIO_PORT_B"):
-            assert f"'-D{flag}'" in settings, flag
-        config = (project / "config/sl_iostream_eusart_vcom_config.h").read_text()
-        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_BAUDRATE\s+460800\s*$", config, re.M)
-        assert re.search(r"^#define SL_IOSTREAM_EUSART_VCOM_FLOW_CONTROL_TYPE\s+SL_IOSTREAM_EUSART_UART_FLOW_CTRL_CTS_RTS\s*$", config, re.M)
         with args.ota_header.open("w") as out:
             print(f'const char mg24_version[] = "{version}";', file=out)
             print("const uint8_t mg24_digest[32] = {" + ",".join(map(str, sha256(encoded).digest())) + "};", file=out)

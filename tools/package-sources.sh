@@ -21,7 +21,7 @@ source_archive zigbee-on-host-0.3.4 Nerivec/zigbee-on-host 1321b316600df2776f5d8
     93fd8399e0345bca4e0005c8ff94e3bb832387305e9d29986a4730c4b30516d8
 
 # The frontend tag marks every path export-ignore. GitHub's tarball is empty.
-# Override only the archive filter in a disposable bare repo. Never run npm.
+# Override only the archive filter in a disposable bare repo. Never execute the frontend bundle.
 rev=4a21fb2780a3a26847ee96a98c49dc3f793c2998
 repo="$work/frontend.git"
 git init -q --bare "$repo"
@@ -29,8 +29,17 @@ git -C "$repo" fetch -q --depth=1 https://github.com/nurikk/zigbee2mqtt-frontend
 test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$rev"
 mkdir -p "$repo/info"
 echo '* -export-ignore' > "$repo/info/attributes"
-git -C "$repo" archive --format=tar.gz --prefix=zigbee2mqtt-frontend-0.9.21/ \
-    -o "$work/zigbee2mqtt-frontend-0.9.21-source.tar.gz" "$rev"
+frontend=zigbee2mqtt-frontend-0.9.21
+git -C "$repo" archive --format=tar --prefix="$frontend/" -o "$work/frontend.tar" "$rev"
+tar -xf "$work/frontend.tar" -C "$work"
+node tools/frontend-locales.cjs "$work/$frontend"
+cat > "$work/$frontend/FABRIC-SOURCE.txt" <<EOF
+Upstream revision $rev. Zigbee Fabric restored the 23 editable
+locale files on 2026-12-29 from the locked 0.9.21 npm release using
+tools/frontend-locales.cjs. Keep them in place of the POEditor download
+and trim steps. Use the pinned pnpm lockfile and run pnpm build.
+EOF
+sh tools/release-tar.sh -czf "$work/$frontend-source.tar.gz" -C "$work" "$frontend"
 # A changed GPL dependency must have a matching source archive before upload.
 python3 - "$work" <<'PYTHON'
 import json, pathlib, sys

@@ -285,7 +285,7 @@ does not verify first boot with a separate Trust Center EUI.
 | Radio coverage | [Both APs listed both plugs at 255](evidence/stability.md#december-25-bidirectional-lqi). Compare router-side LQI per AP. The strongest neighbor may differ from the active next hop. The [isolation and restart test](hardware.md#next-hardware-test) remains open. |
 | Parent change | [One physical sensor](evidence/stability.md#sensor-parent-change) changed parents after relocation. Check the [return trip](hardware.md#sleepy-device-return-trip), delivery gap and former parent expiry. The former AP still listed the child immediately after [all 64 forced moves](evidence/scale.md#readiness-and-return-path). |
 | Guest handover | [One physical move](evidence/handover.md#physical-handover) worked. Prevent rollback of the guest disk and keep DHCP reservations stable. |
-| AP maintenance | Both December 28 S3 uploads lost their HTTP replies. Verify the running ELF and boot slot before considering a retry. [Radio status](evidence/update.md#paired-s3-update-on-an-enrolled-u) worked on hardware. MG24 transfer and interruption recovery still need an isolated hardware trial. No automatic rollback. |
+| AP maintenance | Both December 28 S3 uploads lost their HTTP replies. The [bounded close](evidence/update.md#restart-reply) passed loopback and awaits a hardware update from the new handler. Verify the running ELF and boot slot before considering a retry. [Radio status](evidence/update.md#paired-s3-update-on-an-enrolled-u) worked on hardware. MG24 transfer and interruption recovery still need an isolated hardware trial. No automatic rollback. |
 | Hub reuse | The [new supervisor](evidence/hub-restart.md#recovery-after-a-new-boot) recovered on one [physical reboot](evidence/stability.md#hub-reboot-and-competing-mqtt-publishers). Verify storage durability and a single MQTT publisher per base topic across reboots. A restored disk can contain stale leases. |
 | Failover | [Faster detection](#ethernet-failover) may mistake congestion for a failed AP. The [AP itself replied over Zigbee](evidence/stability.md#slzb-answered-over-zigbee-during-a-longer-interruption). Verify child delivery and the limits of isolated coverage. A host outage still takes the sole coordinator offline. |
 
@@ -299,14 +299,14 @@ loss and keep incomplete samples visible. Site details stay private.
 
 ## Release checks
 
-The [Linux workflow](../tools/README.md#linux-alpha-archives) passed on amd64
-and arm64 in the [first hosted run](https://github.com/0k-lab/zigbee-fabric/actions/runs/52179256947).
-The extended kit tests, [S3 build](../.github/workflows/firmware.yml)
-and tag-to-draft step still need hosted verification. Inspect both Linux
-packages, the project archive, four client source archives and SHA256SUMS
-before promotion.
-Keep board-specific firmware separate until provisioning and distribution
-are reviewed.
+The [Linux jobs and kit tests](https://github.com/0k-lab/zigbee-fabric/actions/runs/52391784850)
+and [S3 builds](https://github.com/0k-lab/zigbee-fabric/actions/runs/52391784806)
+passed at `19a46e7`. The [draft workflow](../tools/README.md#linux-alpha-archives)
+now requires the separate blank-state U archive. A real tag-to-draft run
+remains unverified. Inspect both Linux packages, the U kit, project
+archive, four client source archives and SHA256SUMS before publication.
+Keep the [MG24 application](licenses.md#radio-distribution) local until
+the distribution channel and end-user terms are resolved.
 
 Use a clean checkout. Review commit identity, secrets, dependency terms
 and [distribution obligations](licenses.md). Keep lab archives out of releases.

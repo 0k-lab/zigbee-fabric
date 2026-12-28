@@ -86,9 +86,13 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  firmware:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/firmware.yml
+
   draft:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: linux
+    needs: [linux, firmware]
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -96,7 +100,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: linux-*
+          pattern: '{linux-amd64,linux-arm64,slzb-06mg24u}'
           merge-multiple: true
           path: release
       - name: Create unpublished alpha draft
@@ -106,10 +110,11 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.0-alpha\.[0-9]+$ ]] || exit 1
           files=(zigbee-fabric-linux-{amd64,arm64}.tar.gz zigbee-fabric-source.tar.gz
+                 zigbee-fabric-slzb-06mg24u.tar.gz
                  zigbee2mqtt-2.14.4-source.tar.gz zigbee2mqtt-windfront-2.15.5-source.tar.gz
                  zigbee-on-host-0.3.4-source.tar.gz zigbee2mqtt-frontend-0.9.21-source.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --draft --prerelease --title "Zigbee Fabric $GITHUB_REF_NAME" \
-            --notes "Debian 13. Includes Zigbee2MQTT. Requires an existing MQTT broker. AP firmware is separate. Review licenses and guest tests before publication." \
+            --notes "Debian 13. Includes Zigbee2MQTT. Requires an existing MQTT broker. SLZB-06Mg24U r1.73 kit includes a full erase ESP32-S3 USB image for fresh boards only. No owner OTA. MG24 requires a local build. Read docs/radios.md before flashing." \
             SHA256SUMS "${files[@]}"

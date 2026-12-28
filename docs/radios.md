@@ -37,27 +37,47 @@ python -m esptool --chip esp32s3 --port "$PORT" read_flash 0 0x1000000 "$PRIVATE
 cmp "$PRIVATE/stock-a.bin" "$PRIVATE/stock-b.bin"
 ```
 
-### Build the radio application and host
+### Download the S3 image
 
-From the repository root, use Simplicity SDK 2025.6.3, Silicon Labs
-SLC, Arm GNU Toolchain 12.2.Rel1 and Simplicity Commander. Set `SISDK`
-and `ARM_GCC_DIR` to the respective absolute paths. Use an empty build
-tree. The [stager](../firmware/silabs-rcp/stage-slzb-mg24-rcp.py) sets
-the board-specific EUSART and volatile NVM configuration.
+For a fresh U r1.73, download `zigbee-fabric-slzb-06mg24u.tar.gz` and
+`SHA256SUMS` from the same [alpha release](https://github.com/0k-lab/zigbee-fabric/releases).
+Check the trusted manifest before extracting into a new private directory.
 
 ```sh
-python3 -B firmware/silabs-rcp/stage-slzb-mg24-rcp.py im48-u "$SISDK" build/radio-u
-name=slzb-mg24u-rcp-im48
-out=build/silabs-rcp/native-slzb-mg24u-im48
-slc generate "build/radio-u/$name.slcp" -np -d "$out" -name "$name" \
-  --with EFR32MG24A020F1024IM48 -o makefile --sdk "$SISDK" \
-  --toolchain toolchain_gcc --toolchain-locations="gcc:$ARM_GCC_DIR" --copy-proj-sources
-make -C "$out" -f "$name.Makefile" SDK_PATH="$SISDK" ARM_GCC_DIR="$ARM_GCC_DIR" release
-mkdir -p build/slzb-mg24u-rcp
-commander gbl create "build/slzb-mg24u-rcp/$name.gbl" --app "$out/build/release/$name.s37"
-commander gbl parse "build/slzb-mg24u-rcp/$name.gbl" --app "build/slzb-mg24u-rcp/$name-roundtrip.s37"
-python3 -B firmware/silabs-rcp/verify-slzb-mg24-rcp.py --profile im48-u
+umask 077
+kit=zigbee-fabric-slzb-06mg24u
+grep "  $kit.tar.gz$" SHA256SUMS | sha256sum -c -
+tar -xzf "$kit.tar.gz"
+cd "$kit"
 ```
+
+**Full erase.** The included `fresh-u-public.bin` replaces all 16 MiB
+of the S3. Use it only for first installation over USB. It contains
+no owner pin, signed maintenance API, keys, MG24 firmware or network state.
+For signed OTA or peer changes, [build with your own public pin](../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards)
+before commissioning. Never put an owner private key in a release.
+
+### Prepare the MG24 application
+
+The kit includes the recipe. The [Silicon Labs terms](https://www.silabs.com/about-us/legal/master-software-license-agreement)
+restrict distribution of part of the linked application. Obtain Simplicity
+SDK 2025.6.3, SLC with the SDK configured, Python 3, Make, Arm GNU
+Toolchain 12.2.Rel1 and Simplicity Commander from their providers.
+Set `SISDK` and `ARM_GCC_DIR` to absolute paths and put `slc` and
+`commander` on PATH. In a clean extracted kit run
+
+```sh
+sh mg24/build-im48-u.sh
+```
+
+From a source checkout use `sh firmware/silabs-rcp/build-im48-u.sh` instead.
+The script never opens a serial port. Use
+`build/slzb-mg24u-rcp/slzb-mg24u-rcp-im48.gbl` only after a successful
+exit and the final `im48-u` verification line with a SHA-256 digest.
+The verifier checks EUSART0 pin assignments, 460800 baud, RTS/CTS, GBL
+CRC, application tags, decoded bytes and erase range. SLC may warn
+about an unconfigured EUSART in the generic header. The board settings
+must be present in the generated Makefile definitions.
 
 Check the application-only GBL against the target loader. Verify identical
 decoded S-record bytes and ensure the application starts at 0x08006000,
@@ -66,7 +86,9 @@ radio NVM. See the [GBL checks](../firmware/silabs-rcp/verify-slzb-mg24-rcp.py).
 Generation requires a configured SLC environment including the SDK tools
 and Python. Stop if any board setting or linker check fails.
 
-For the S3, set up [ESP-IDF 5.5.6 and Xtensa Rust](../firmware/esp32-slzb/README.md#reproducible-build),
+### Optional S3 source build
+
+Skip this section when using the supplied USB image. Otherwise set up [ESP-IDF 5.5.6 and Xtensa Rust](../firmware/esp32-slzb/README.md#reproducible-build),
 including the matching IDF Python environment, Rust sources and offline
 Cargo dependencies. To enable signed updates later, generate a private
 owner key outside the checkout and [set its public pin](../firmware/esp32-slzb/README.md#optional-signed-maintenance-on-u-boards)
@@ -97,7 +119,8 @@ Writing just the application on a stock S3 leaves incompatible data.
    Spinel at 460800 8N1 with RTS/CTS. The old host may no longer see it.
 2. **S3 over USB.** Only on a verified, backed-up, uncommissioned spare,
    select the ESP32-S3 USB download port. In esptool 4.14.0 write the
-   complete `firmware/esp32-slzb/build-u-public/fresh-u-public.bin` at offset 0 and verify by readback
+   complete `fresh-u-public.bin` from the kit (or your own
+   `firmware/esp32-slzb/build-u-public/` output) at offset 0 and verify by readback
    before allowing normal boot. This replaces the entire host flash.
    Keep the chip in loader mode until the console is ready. Never send
    the merged file to stock OTA or use it on an enrolled AP.
