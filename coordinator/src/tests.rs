@@ -382,6 +382,12 @@ async fn trial(fixture: &Fixture) {
     // Subscribing a second time must leave the driver receiving frames too.
     assert_eq!(observer.recv().await.unwrap().channel, CHANNEL);
     drop(observer);
+    // Coordinator exchanges can work before Link Status has populated
+    // both directions. Cross-zone discovery needs every hop to be usable.
+    for (ap, child) in &zones {
+        establish_link(coordinator, ap).await;
+        establish_link(ap, child).await;
+    }
     // Neither zone sees the other over RF.
     send(&zones[0].1, &zones[1].1, 48).await;
     send(&zones[1].1, &zones[0].1, 49).await;
