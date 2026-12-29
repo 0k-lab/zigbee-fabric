@@ -20,6 +20,7 @@
 | How many synthetic reports reached the adapter? | [Concurrent load](load.md) |
 | Can Fabric run on unmodified Ziggurat? | [Physical transfer](lan.md#physical-transfer) · [Two-zone simulation](upstream.md) · [Final stop](final-sync.md) |
 | Can the APs use the public driver? | [Linux router restart](linux-ap.md) · [ESP32-S3 firmware and OTA checks](esp-port.md) |
+| Does upstream ot-efr32 remove the MG24 license dependency? | [SLZB and reference board linker maps](ot-efr32.md) |
 | Can the shared source build and run without pilot files? | [Repository checks](monorepo.md) |
 | What still needs physical verification? | [Acceptance plan](../hardware.md#next-hardware-test) |
 

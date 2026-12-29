@@ -126,6 +126,12 @@ of `sl_openthread_init` in .text at 0x08011e88 from
 That archive falls under the SDK's default library terms. OpenThread's
 BSD license alone does not cover it.
 
+The [ot-efr32 comparison](evidence/ot-efr32.md) on 2026-12-29 removed
+that archive dependency. Both the SLZB build and the upstream reference
+board still linked Silicon Labs crash handling and queue code supplied
+under the MSLA. Sections 4.2.5 and 5.4 remain relevant to distribution
+of the compiled application. Keep the same release restrictions for both builds.
+
 The [Silicon Labs MSLA](https://www.silabs.com/about-us/legal/master-software-license-agreement)
 (version 20260804, reviewed 2026-12-28) sections 1, 4.1.6 and 4.2.5
 allow specific distribution of integrated object code to end users for
