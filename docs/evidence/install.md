@@ -482,3 +482,48 @@ The 123,076 program bytes matched both S-records, starting at 0x08006000
 with erase end 0x08026000. No GBL was included in the public kit.
 No board, production broker, release tag or public upload of binaries
 was involved in this rehearsal.
+
+## Hosted draft and packaged Docker setup
+
+2026-12-29, commit `17df956591db300548cdf5caf114108c517e06ad`.
+The [manual rehearsal](https://github.com/0k-lab/zigbee-fabric/actions/runs/52543433299)
+ran from main at 14:39:14–14:48:26 UTC. The
+[Linux workflow](../../.github/workflows/linux.yml) used Ubuntu 24.04
+on native amd64 and arm64, Rust 1.100.1 and Node 24.24.0. Both ran
+`sh tools/test-compose.sh "$arch"` against the freshly packaged kit.
+Both logged `Packaged setup, separate broker accounts, closed admission and panel OK`.
+The [S3 workflow](../../.github/workflows/firmware.yml) tested disposable
+keys and produced a separate plain USB kit. The draft job waited for all
+three jobs. From the checkout root with authorized maintainer access,
+the commands were
+
+```sh
+gh workflow run linux.yml --ref main -f preview=true
+gh release view preview-17df956591db --json isDraft,isPrerelease,tagName,targetCommitish
+gh release download preview-17df956591db -D "$out"
+(cd "$out" && shasum -a 256 -c SHA256SUMS)
+git ls-remote --tags origin 'refs/tags/preview-*'
+```
+
+GitHub reported a draft prerelease targeting the exact commit. There
+was no preview tag ref. All eight archives matched the manifest. All nine
+downloads matched the asset digests from GitHub. The manifest SHA-256 was
+`d44002058d664ad123c01b1f9ff5db3acbf50c0d7e8a5ed7bdc5fa357411ecd6`.
+These identifiers describe this unpublished rehearsal only.
+
+Both inner payload checksums passed. Inspected the installer, notices,
+project and four client source archives, including 23 frontend locale
+files. The U kit had a single 16 MiB blank-state S3 image, SHA-256
+`39c1a0eedb0a8a292a3a71b26bc4675ba84ff0f245ec7ca6eb6ec81f5b6dbeb5`,
+no OTA route and no MG24 binary. The MG24 recipe still needs a local build.
+
+Repeated on Darwin 27.3 arm64 with Docker 29.10.2 and Compose 5.8.1.
+After `sh tools/test-client.sh` in the isolated setup workspace, placed
+the downloaded arm64 archive in `build/release/` and ran
+`sh tools/test-compose.sh arm64`. The [installer](../../integrations/docker/setup.sh)
+rejected a shared broker account, accepted separate accounts, generated
+a private configuration and started all four services. The panel saw
+the inventory and the observer. Repeating setup stopped at the existing
+state guard. This used a separate broker fixture in a network namespace
+without external connectivity. Native LAN binding, a real AP, external
+broker ACLs and the version-tag trigger remain separate checks.

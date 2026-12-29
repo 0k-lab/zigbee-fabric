@@ -479,6 +479,39 @@ interval remains unknown. Check for reboot or journal rotation before
 assessing continuity. The private log holds the commands, digests and
 per-device details. The publication decision remains open.
 
+### Day one and a rolling checkpoint
+
+**Physical pilot, December 29, 2026.** The first scheduled cut covers
+December 27 21:09:04.573860 UTC through the next 24 hours. The observer
+journal reached the start boundary. This interval includes planned
+[interruptions](#slzb-cable-interruption-and-restart) and the
+[routing update](#december-28-routing-update). It mixes firmware versions.
+
+| Day one | Observed |
+| --- | --- |
+| Observer | 288 heartbeats, maximum interval including boundaries 300.004 s, two starts and two stops |
+| Incoming packets before deduplication | 84,422 via SLZB and 85,069 via SMHUB. Independently counted 53,630 ZCL frames |
+| AP neighbor table success, median / p95 | SLZB 286/288, 454 / 822 ms. SMHUB 287/288, 813 / 1,419 ms |
+| Survey gaps | 418 first failures, 335 unavailable table records including 288 for the unpowered router |
+| Client | No matched configuration or SET failures. No instrumented command durations. The scheduled parser omits GET and Time reply errors |
+
+AP denominators count successful and unavailable records for each AP.
+The journal also holds 289 neighbor coverage events. Use each event's
+own timestamp at the cut boundaries.
+
+**Separate rolling 24 hours ending December 29 14:33:25 UTC.** At
+41 h 24 min into the trial, the read-only overview reported 33 of 34
+devices online. The unpowered router was the only missing table (20/21).
+One LED controller had two offline intervals of about 15 minutes each.
+The observer recorded 98,231 ingress packets via SLZB, 92,401 via SMHUB,
+287 heartbeats, five late intervals and zero reported interruptions.
+The client summary counted ten failed SET log entries and no instrumented
+command times. Attribution and physical delivery remain unknown. Reconcile
+with the client journal and keep [Time replies](clients.md#aqara-e1-time-replies)
+separate. This window overlaps day one and includes the
+[paired S3 change](update.md#paired-s3-update-on-an-enrolled-u). Exclude it
+from the sum of the three scheduled cuts.
+
 ## Isolated Ethernet interruption
 
 **Host simulation, December 27, 2026.** The
