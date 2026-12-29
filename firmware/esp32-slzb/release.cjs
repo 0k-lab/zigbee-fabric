@@ -89,4 +89,4 @@ if (require.main === module) {
         throw Error("Expected sign KEY APP FRESH OUTDIR, verify PIN OTA FRESH SIG or approve PIN OTA SECRET CHALLENGE MAC ELF BUILD OUT");
     }
 }
-module.exports = {signRelease, verifyRelease, approve};
+module.exports = {signRelease, verifyRelease, verify, approve};

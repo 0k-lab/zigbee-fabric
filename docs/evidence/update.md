@@ -328,3 +328,35 @@ must be obtained independently. These tests establish host interoperability
 and target compilation only. No permanent keys, eFuses or physical APs
 were involved. Test the serial credentials, NVS persistence, HTTP path,
 power loss and post-boot traffic on a fresh isolated board before deployment.
+
+## Read-only update confirmation
+
+2026-12-29, Darwin 27.3 arm64, base `17df956` plus the
+[confirmation helper](../../firmware/esp32-slzb/check-update.cjs).
+Used the [same toolchain](#project-signature-rehearsal), fresh source
+tree, disposable test keys, `ZIGGURAT_GIT_VERSION=17df956-lab` and
+`SOURCE_DATE_EPOCH=1797120000`. From the repository root ran
+
+```sh
+unset FABRIC_RELEASE_KEY FABRIC_RELEASE_BUILD FABRIC_OWNER_KEY FABRIC_MG24_SHA256
+sh firmware/esp32-slzb/test-host.sh
+node firmware/esp32-slzb/tests/test-owner.cjs
+node firmware/esp32-slzb/tests/test-release.cjs --build-public
+```
+
+Owner preflight accepted the matching pin and exact memory boundary,
+and rejected another pin, a short buffer and the running image. The
+release case used both a synthetic app and the 1,242,672-byte Xtensa app.
+The C verifier accepted the authorized candidate. The temporary signed
+kit included the helper. The test USB image SHA-256 was
+`49ddf0e67f3fbbea79398f061c9967a581de583f959d1269ead4eb3378cf62f6`.
+Rebuilding with a new ephemeral key changes the digest.
+
+The [loopback server](../../firmware/esp32-slzb/tests/check-update.cjs)
+saw only status GETs. A reset yielded no sample and a redirect was refused.
+Simulated polls confirmed a target after a missing sample, the old image,
+restore and two healthy samples. Wrong build, ELF, boot slot, coordinator,
+regressing counters and one-way traffic failed confirmation. See the
+[operator steps](../../firmware/esp32-slzb/README.md#confirm-an-s3-update-after-a-lost-reply).
+This tests how to assess an ambiguous result. The new HTTP close behavior,
+physical restart, radio traffic and endpoint state still need hardware evidence.

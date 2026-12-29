@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(dir=release) as tmp:
             shutil.copyfile(Path(directory) / filename, kit / filename)
         subprocess.run(["node", "firmware/esp32-slzb/release.cjs", "verify",
                         pin, kit / ota, kit / image.name, kit / sig], check=True)
-        for script in ("sign.cjs", "release.cjs"):
+        for script in ("sign.cjs", "release.cjs", "check-update.cjs"):
             shutil.copyfile(Path("firmware/esp32-slzb") / script, kit / script)
     recipe = kit / "mg24"
     recipe.mkdir()

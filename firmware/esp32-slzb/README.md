@@ -198,6 +198,47 @@ counter reservations and actual traffic after restart. Never retry an
 ambiguous write blindly. The USB file erases the entire flash. Keep it
 away from enrolled APs. This profile cannot update MG24 or rebind a peer.
 
+### Confirm an S3 update after a lost reply
+
+Use [check-update.cjs](check-update.cjs) from a trusted checkout with
+`sign.cjs` and `release.cjs` alongside it. Signed kits also include these
+scripts. The plain CI kit has no OTA route. This check targets one
+enrolled U router and its single coordinator on a trusted, isolated
+management LAN. HTTP exposes the bearer and cannot authenticate the AP.
+Verify its private IPv4 address and MAC independently before use.
+
+With Node 24, set `header` to an operator-owned mode 0600 file containing
+the full management header shown [above](#management-api), and `record`
+to a new private path. Use the trusted project pin and `image=slzb-u.ota`
+for a release build. For an owner build use the owner public pin and raw
+candidate application .bin. Owner checks cover the marker and image
+checksum. The separate [owner signature](#optional-signed-maintenance-on-u-boards)
+is still required.
+
+Run this **before Shutdown** while the AP is healthy.
+
+```sh
+node "$ap/check-update.cjs" prepare "$pin" "$image" "$ip" "$header" "$record"
+```
+
+Keep the record private. It contains the AP status, address and image
+digest. Compare the reported target with the intended build. Follow
+the corresponding authorization procedure and attempt the approved
+upload once. Even if the HTTP reply is lost, run the following with
+the same files.
+
+```sh
+node "$ap/check-update.cjs" confirm "$pin" "$image" "$ip" "$header" "$record"
+```
+
+Both commands only read `GET /v1/status`. Confirmation polls for about
+90 seconds. Exit 0 requires the target ELF and applicable build, both
+offsets on the other slot, fresh NWK and APS reservations, the same live
+coordinator and increasing authenticated traffic in both directions.
+Check actual device state separately. A nonzero exit means the update
+is unconfirmed. Inspect the AP and retain the record for another read.
+The helper cannot upload, retry a write or roll back an AP.
+
 ## Optional signed maintenance on U boards
 
 Boards running a build without the maintenance routes need a separately

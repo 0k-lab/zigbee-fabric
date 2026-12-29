@@ -26,6 +26,19 @@ function image(gbl) {
     return data;
 }
 const current = image(), next = image(), mac = "020000000001";
+const {plan} = require("../check-update.cjs");
+const before = {schema:1,role:"router",started:true,startup_block:null,
+    peers:[{nwk:0,live:true,eui64:"0200000000000001"}],
+    backbone:{authenticated:true,rx_auth_failed:0,rx_malformed:0,tx_ok:10,rx_ok:1},
+    nwk_reserved_through:4096,aps_reserved_through:4096,
+    owner_update:{running_offset:0x420000,boot_offset:0x420000,largest_psram:next.length+64,
+        elf_sha256:checkImage(current,pin).toString("hex")}};
+const expected = plan(before,pin,next);
+assert.equal(expected.slot,0x20000);
+assert.equal(expected.target.elf,checkImage(next,pin).toString("hex"));
+assert.throws(()=>plan(before,pin,current),/Already running/);
+assert.throws(()=>plan(before,"04"+"00".repeat(64),next),/wrong owner/);
+assert.throws(()=>plan({...before,owner_update:{...before.owner_update,largest_psram:next.length+63}},pin,next),/memory/);
 const challenge = Buffer.concat([Buffer.from(mac,"hex"),crypto.randomBytes(32),checkImage(current,pin)]);
 const peer = Buffer.alloc(43);
 peer[18] = 1;

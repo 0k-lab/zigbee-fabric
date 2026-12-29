@@ -23,7 +23,7 @@ const check = (body, valid) => execFileSync(host, [], {
 const authorize = (ota, build="00000001") =>
     approve(pin,ota,secret.toString("hex"),challenge,mac,running.toString("hex"),build);
 
-try {
+async function test() {
     execFileSync("cc", ["-std=c17","-Wall","-Wextra","-Werror","-DSLZB_BOARD_U=1",
         '-DFABRIC_RELEASE_KEY="'+pin+'"','-DFABRIC_RELEASE_BUILD="00000001"',
         "-I"+root,"-I"+process.env.MBEDTLS_INCLUDE,path.join(root,"owner.c"),
@@ -44,6 +44,7 @@ try {
     fresh.set(app,0x20000);
     const {ota,usbSignature} = signRelease(key,app,fresh);
     verifyRelease(pin,ota,fresh,usbSignature);
+    await require("./check-update.cjs")(pin,ota,running.toString("hex"));
     assert.throws(()=>signRelease(other,app,fresh));
     assert.throws(()=>verifyRelease(publicPin(other),ota,fresh,usbSignature));
     fresh[1024] ^= 1;
@@ -72,16 +73,17 @@ try {
         const usb = fs.readFileSync(path.join(dir,"fresh-u-public.bin"));
         const signed = signRelease(key,image,usb);
         check(authorize(signed.ota),true);
+        await require("./check-update.cjs")(pin,signed.ota,running.toString("hex"));
         fs.writeFileSync(path.join(tmp,"slzb-u.ota"),signed.ota);
         fs.writeFileSync(path.join(tmp,"fresh-u-public.bin.sig"),signed.usbSignature);
         run("python",["tools/package-slzb-u.py","--signed",pin,tmp]);
         const archive = path.join(tmp,"zigbee-fabric-slzb-06mg24u.tar.gz");
         const members = execFileSync("tar",["-tzf",archive],{encoding:"utf8"}).split("\n");
         assert(members.includes("zigbee-fabric-slzb-06mg24u/slzb-u.ota"));
+        assert(members.includes("zigbee-fabric-slzb-06mg24u/check-update.cjs"));
         assert(members.includes("zigbee-fabric-slzb-06mg24u/fresh-u-public.bin.sig"));
         assert(!members.some(file=>/\.(pem|key|gbl)$/.test(file)));
     }
     console.log("SLZB project signatures, AP consent, expiry, replay and version checks passed");
-} finally {
-    fs.rmSync(tmp,{recursive:true,force:true});
 }
+test().finally(()=>fs.rmSync(tmp,{recursive:true,force:true}));
