@@ -8,10 +8,15 @@ const {createRequire} = require("node:module");
 
 async function main() {
     const {Aedes} = createRequire(process.argv[2] + "/package.json")("aedes");
-    const config = JSON.parse(fs.readFileSync("configuration.yaml"));
+    const config = JSON.parse(fs.readFileSync(process.argv[4] || "configuration.yaml"));
     const base = "test/zigbee2mqtt";
     const broker = await Aedes.createBroker();
-    broker.authenticate = (_, name, secret, done)=>done(null,name==="fabric-test" && secret?.toString()==="synthetic");
+    broker.authenticate = (client, name, secret, done)=>{
+        client.viewer=name==="fabric-view";
+        done(null,client.viewer ? secret?.toString()==="synthetic-view" :
+            name==="fabric-test" && secret?.toString()==="synthetic");
+    };
+    broker.authorizePublish=(client,packet,done)=>done(client?.viewer ? Error("read only") : null);
     const tcp = net.createServer(broker.handle);
     tcp.listen(28884,"127.0.0.1");
     await once(tcp,"listening");

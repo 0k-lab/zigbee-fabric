@@ -94,6 +94,35 @@ tar -xzf "zigbee-fabric-linux-$arch.tar.gz" -C "$HOME/fabric-lab"
 cd "$HOME/fabric-lab/zigbee-fabric-linux-$arch"
 sha256sum -c SHA256SUMS
 cd docker
+```
+
+### Quick setup for a standalone SLZB
+
+For a fresh directory, replace the host IP, AP IP, AP EUI, short address
+and broker settings. Use a dedicated topic and the [read-only panel account](#4-start-the-local-panel).
+The script generates a locally administered coordinator EUI, builds the
+image, initializes the PAN and starts Compose. Enter the bridge password
+first, then the panel password. Neither password belongs on the command
+line. Add `--ha` for HA discovery with the permissions below.
+
+```sh
+sh setup.sh 10.2.3.4 --router-ip 10.2.3.5 --router-eui 0200000000000002 \
+  --router-nwk 3141 --mqtt-server mqtts://broker.example.org:8883 \
+  --mqtt-user fabric --base-topic fabric_lab --panel-user fabric-view
+```
+
+After startup check `docker compose ps`, the MQTT topics in step 3 and
+[the panel](http://127.0.0.1:8787/). Continue at [step 5](#5-connect-the-ap-and-first-device).
+Omit `--panel-user` to skip the panel. Keep the generated `.env`,
+`panel.json` if present and `state/` together. For subsequent starts run
+`docker compose up -d`. If setup stops after provisioning, preserve the
+directory and inspect the logs before taking any recovery action.
+
+### Manual setup with a chosen coordinator EUI
+
+Instead of running the script, use the following commands and steps 3–4.
+
+```sh
 mkdir -m 700 state
 cat > .env <<ENV
 FABRIC_UID=$(id -u)

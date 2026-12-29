@@ -72,7 +72,7 @@ for guide in quick-start.md quick-start.uk.md radios.md; do
         "docs/$guide" > "$bundle/docs/$guide"
 done
 mkdir "$bundle/docker"
-cp integrations/docker/Dockerfile* integrations/docker/compose.yaml integrations/docker/init.py "$bundle/docker/"
+cp integrations/docker/Dockerfile* integrations/docker/compose.yaml integrations/docker/init.py integrations/docker/setup.sh "$bundle/docker/"
 mkdir "$bundle/licenses"
 cp third_party/licenses/*.txt "$bundle/licenses/"
 # Ship the unmodified MPL source alongside its notice, even for offline users.

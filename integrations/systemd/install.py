@@ -122,7 +122,7 @@ def provision(release, pan, args):
         *(["--importer", host] if standalone else []))
 
 
-def mqtt_settings(args):
+def mqtt_settings(args, prompt="MQTT password: "):
     server = args.mqtt_server
     try:
         url = urlsplit(server)
@@ -138,7 +138,7 @@ def mqtt_settings(args):
     mqtt = dict(server=server, base_topic=topic)
     if args.mqtt_user is not None:
         require(args.mqtt_user, "Empty MQTT user")
-        password = getpass.getpass("MQTT password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+        password = getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
         # Zigbee2MQTT interprets embedded '!file key' expressions as YAML references.
         require(password and not any(re.search(r"!.* |[\x00\r\n]", value) for value in (args.mqtt_user, password)),
                 "Expected literal MQTT credentials and a nonempty password")
@@ -421,7 +421,7 @@ def install(args):
         run("systemctl", "is-active", unit)
 
 
-def parse():
+def parse(*, docker=False):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("verify")
@@ -436,6 +436,8 @@ def parse():
     init.add_argument("--probed-ap-eui", help="Logical EUI verified by the Slot 2 radio probe")
     init.add_argument("--mqtt-server", required=True, help="Existing broker URL without credentials")
     init.add_argument("--mqtt-user", help="Read password from the terminal or one line of stdin")
+    if docker:
+        init.add_argument("--panel-user", help="Separate read-only broker account for the lab panel")
     init.add_argument("--base-topic", help="Unused MQTT topic prefix (default: ziggurat_<eui>)")
     init.add_argument("--ha", action="store_true")
     args = parser.parse_args()

@@ -6,6 +6,11 @@ on:
     branches: [main]
     tags: ['v0.1.0-alpha.*']
   workflow_dispatch:
+    inputs:
+      preview:
+        description: Create an unpublished rehearsal draft from main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,6 +70,8 @@ jobs:
           sh tools/test-compat.sh
       - name: Build package and run isolated smoke test
         run: sh tools/package-linux.sh ${{ matrix.arch }}
+      - name: Run the extracted Compose installer with an isolated MQTT broker
+        run: sh tools/test-compose.sh ${{ matrix.arch }}
       - name: Test AP registry, backup and first boot with release kits
         env:
           FABRIC_IMPORTER: ${{ github.workspace }}/coordinator/target/${{ matrix.target }}/release/fabric-coordinator
@@ -75,10 +82,10 @@ jobs:
           python3 -B tools/test_ap_registry.py -v
           sh tools/test-slzb-kit.sh
       - name: Collect project and client sources
-        if: matrix.arch == 'amd64' && github.event_name == 'push' && github.ref_type == 'tag'
+        if: matrix.arch == 'amd64' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview))
         run: sh tools/package-sources.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: &release_kit (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.preview)
         with:
           name: linux-${{ matrix.arch }}
           path: build/release/*.tar.gz
@@ -87,11 +94,13 @@ jobs:
           retention-days: 1
 
   firmware:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: *release_kit
     uses: ./.github/workflows/firmware.yml
+    with:
+      package: true
 
   draft:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: *release_kit
     needs: [linux, firmware]
     permissions:
       contents: write
@@ -108,13 +117,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.0-alpha\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+            name="preview-${GITHUB_SHA:0:12}"
+            target=(--target "$GITHUB_SHA")
+          else
+            [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.0-alpha\.[0-9]+$ ]] || exit 1
+            name="$GITHUB_REF_NAME"
+            target=(--verify-tag)
+          fi
           files=(zigbee-fabric-linux-{amd64,arm64}.tar.gz zigbee-fabric-source.tar.gz
                  zigbee-fabric-slzb-06mg24u.tar.gz
                  zigbee2mqtt-2.14.4-source.tar.gz zigbee2mqtt-windfront-2.15.5-source.tar.gz
                  zigbee-on-host-0.3.4-source.tar.gz zigbee2mqtt-frontend-0.9.21-source.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --draft --prerelease --title "Zigbee Fabric $GITHUB_REF_NAME" \
+          gh release create "$name" --repo "$GITHUB_REPOSITORY" "${target[@]}" \
+            --draft --prerelease --title "Zigbee Fabric $name" \
             --notes "Debian 13. Includes Zigbee2MQTT. Requires an existing MQTT broker. SLZB-06Mg24U r1.73 kit includes a full erase ESP32-S3 USB image for fresh boards only. No owner OTA. MG24 requires a local build. Read docs/radios.md before flashing." \
             SHA256SUMS "${files[@]}"

@@ -62,6 +62,15 @@ A separate [project signing rehearsal](../firmware/esp32-slzb/README.md#project-
 uses an ephemeral key and verifies the OTA and fresh image in a temporary
 directory. Keep that output out of the ordinary release path. The draft
 still uses the plain kit until a production signing process is configured.
+Run `sh tools/test-compose.sh amd64` (or `arm64`) after packaging on a
+matching Docker host as a non-root user. This exercises the extracted
+installer, broker accounts and panel in an isolated network namespace.
+
+To rehearse the full draft from main before choosing a release version, run
+`gh workflow run linux.yml --ref main -f preview=true`. This creates an
+unpublished `preview-<short commit>` draft with the exact commit as its target.
+Keep previews unpublished. Ordinary manual runs only test the builds.
+
 Pushing a tag such as `v0.1.0-alpha.1` collects both Linux packages,
 `zigbee-fabric-slzb-06mg24u.tar.gz`,
 [project and client sources](package-sources.sh) and SHA-256 manifest into
